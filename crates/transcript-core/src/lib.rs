@@ -1,6 +1,4 @@
-use caption_core::Segment;
-
-pub use caption_core::SegmentStatus;
+pub use caption_core::{Segment, SegmentStatus};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TranscriptSession {

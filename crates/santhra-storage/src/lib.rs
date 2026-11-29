@@ -1,0 +1,657 @@
+//! Local SQLite persistence for finished transcript segments. One writer thread owns
+//! the connection; reads use short-lived read-only connections.
+
+use std::fs::{self, OpenOptions};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread::{self, JoinHandle};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result, bail};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use transcript_core::{
+    Segment, SegmentStatus, TranscriptSegment, TranscriptSession, TranslationStatus,
+};
+
+const SCHEMA_VERSION: i64 = 1;
+
+const SCHEMA_V1: &str = "
+CREATE TABLE sessions (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  title           TEXT    NOT NULL,
+  created_at_ms   INTEGER NOT NULL,
+  updated_at_ms   INTEGER NOT NULL,
+  ended_at_ms     INTEGER,
+  source_language TEXT,
+  target_language TEXT,
+  model_id        TEXT    NOT NULL,
+  source_id       TEXT    NOT NULL
+);
+
+CREATE TABLE speakers (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id   INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  label        TEXT    NOT NULL,
+  display_name TEXT
+);
+
+CREATE TABLE transcript_segments (
+  id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id         INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  source_text        TEXT    NOT NULL,
+  translated_text    TEXT,
+  source_language    TEXT,
+  target_language    TEXT,
+  start_ms           INTEGER NOT NULL,
+  end_ms             INTEGER,
+  speaker_id         INTEGER REFERENCES speakers(id) ON DELETE SET NULL,
+  status             INTEGER NOT NULL,
+  confidence         REAL,
+  translation_status INTEGER NOT NULL DEFAULT 0,
+  updated_at_ms      INTEGER NOT NULL,
+  revision           INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE INDEX transcript_segments_by_session ON transcript_segments(session_id, start_ms);
+";
+
+/// Default database location, next to the model cache under the data dir.
+pub fn db_path() -> PathBuf {
+    santhra_models::data_root().join("santhra.db")
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+enum Command {
+    CreateSession {
+        title: String,
+        model_id: String,
+        source_id: String,
+        language: Option<String>,
+        reply: Sender<Result<TranscriptSession>>,
+    },
+    AppendFinal {
+        session_id: i64,
+        segment: Segment,
+        reply: Sender<Result<i64>>,
+    },
+    EndSession {
+        session_id: i64,
+        ended_at_ms: i64,
+        reply: Sender<Result<()>>,
+    },
+    RenameSession {
+        session_id: i64,
+        title: String,
+        reply: Sender<Result<()>>,
+    },
+    DeleteSession {
+        session_id: i64,
+        reply: Sender<Result<()>>,
+    },
+    RecoverInterrupted {
+        reply: Sender<Result<usize>>,
+    },
+    Backup {
+        path: PathBuf,
+        reply: Sender<Result<()>>,
+    },
+    Shutdown,
+}
+
+pub struct Storage {
+    path: PathBuf,
+    tx: Sender<Command>,
+    writer: Option<JoinHandle<()>>,
+}
+
+impl Storage {
+    pub fn open(path: &Path) -> Result<Self> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+        }
+
+        let conn = Connection::open(path)?;
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             PRAGMA synchronous=NORMAL;
+             PRAGMA foreign_keys=ON;
+             PRAGMA busy_timeout=5000;",
+        )?;
+        migrate(&conn)?;
+
+        let (tx, rx) = mpsc::channel();
+        let writer = thread::Builder::new()
+            .name("santhra-storage".into())
+            .spawn(move || run_writer(conn, rx))?;
+        Ok(Self {
+            path: path.to_path_buf(),
+            tx,
+            writer: Some(writer),
+        })
+    }
+
+    pub fn open_default() -> Result<Self> {
+        Self::open(&db_path())
+    }
+
+    fn call<T>(&self, build: impl FnOnce(Sender<Result<T>>) -> Command) -> Result<T> {
+        let (reply, rx) = mpsc::channel();
+        self.tx
+            .send(build(reply))
+            .context("transcript writer is gone")?;
+        rx.recv()
+            .context("transcript writer stopped without a result")?
+    }
+
+    pub fn create_session(
+        &self,
+        title: &str,
+        model_id: &str,
+        source_id: &str,
+        language: Option<String>,
+    ) -> Result<TranscriptSession> {
+        self.call(|reply| Command::CreateSession {
+            title: title.to_owned(),
+            model_id: model_id.to_owned(),
+            source_id: source_id.to_owned(),
+            language,
+            reply,
+        })
+    }
+
+    /// Persist one ASR final. `id` is assigned by SQLite and returned.
+    pub fn append_final(&self, session_id: i64, segment: &Segment) -> Result<i64> {
+        self.call(|reply| Command::AppendFinal {
+            session_id,
+            segment: segment.clone(),
+            reply,
+        })
+    }
+
+    pub fn end_session(&self, session_id: i64, ended_at_ms: i64) -> Result<()> {
+        self.call(|reply| Command::EndSession {
+            session_id,
+            ended_at_ms,
+            reply,
+        })
+    }
+
+    pub fn rename_session(&self, session_id: i64, title: &str) -> Result<()> {
+        self.call(|reply| Command::RenameSession {
+            session_id,
+            title: title.to_owned(),
+            reply,
+        })
+    }
+
+    pub fn delete_session(&self, session_id: i64) -> Result<()> {
+        self.call(|reply| Command::DeleteSession { session_id, reply })
+    }
+
+    /// Close sessions left open by an interrupted run. Returns the number closed.
+    pub fn recover_interrupted(&self) -> Result<usize> {
+        self.call(|reply| Command::RecoverInterrupted { reply })
+    }
+
+    /// `VACUUM INTO`; the destination must not exist yet.
+    pub fn backup_to(&self, path: &Path) -> Result<()> {
+        self.call(|reply| Command::Backup {
+            path: path.to_path_buf(),
+            reply,
+        })
+    }
+
+    fn reader(&self) -> Result<Connection> {
+        Connection::open_with_flags(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .context("open transcript database for reading")
+    }
+
+    pub fn session(&self, id: i64) -> Result<Option<TranscriptSession>> {
+        let conn = self.reader()?;
+        conn.query_row(
+            "SELECT id, title, created_at_ms, updated_at_ms, ended_at_ms,
+                    source_language, target_language, model_id, source_id
+             FROM sessions WHERE id = ?1",
+            params![id],
+            session_from_row,
+        )
+        .optional()
+        .context("read session")
+    }
+
+    pub fn sessions(&self, limit: u32) -> Result<Vec<TranscriptSession>> {
+        let conn = self.reader()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, title, created_at_ms, updated_at_ms, ended_at_ms,
+                    source_language, target_language, model_id, source_id
+             FROM sessions ORDER BY updated_at_ms DESC, id DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit], session_from_row)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .context("list sessions")
+    }
+
+    pub fn segments(&self, session_id: i64) -> Result<Vec<TranscriptSegment>> {
+        let conn = self.reader()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, session_id, source_text, translated_text, source_language,
+                    target_language, start_ms, end_ms, speaker_id, status, confidence,
+                    translation_status, updated_at_ms, revision
+             FROM transcript_segments WHERE session_id = ?1
+             ORDER BY start_ms, id",
+        )?;
+        let rows = stmt.query_map(params![session_id], segment_from_row)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .context("read transcript segments")
+    }
+}
+
+impl Drop for Storage {
+    fn drop(&mut self) {
+        let _ = self.tx.send(Command::Shutdown);
+        if let Some(writer) = self.writer.take() {
+            let _ = writer.join();
+        }
+    }
+}
+
+fn migrate(conn: &Connection) -> Result<()> {
+    let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    match version {
+        0 => {
+            conn.execute_batch(SCHEMA_V1).context("create schema v1")?;
+            conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        }
+        SCHEMA_VERSION => {}
+        newer => bail!("database schema v{newer} is newer than this build (v{SCHEMA_VERSION})"),
+    }
+    Ok(())
+}
+
+fn run_writer(mut conn: Connection, rx: Receiver<Command>) {
+    for command in rx {
+        match command {
+            Command::CreateSession {
+                title,
+                model_id,
+                source_id,
+                language,
+                reply,
+            } => {
+                let result = insert_session(&conn, &title, &model_id, &source_id, language);
+                let _ = reply.send(result);
+            }
+            Command::AppendFinal {
+                session_id,
+                segment,
+                reply,
+            } => {
+                let result = insert_final(&mut conn, session_id, &segment);
+                let _ = reply.send(result);
+            }
+            Command::EndSession {
+                session_id,
+                ended_at_ms,
+                reply,
+            } => {
+                let result = conn
+                    .execute(
+                        "UPDATE sessions SET ended_at_ms = ?1, updated_at_ms = ?1 WHERE id = ?2",
+                        params![ended_at_ms, session_id],
+                    )
+                    .map(|_| ())
+                    .context("end session");
+                let _ = reply.send(result);
+            }
+            Command::RenameSession {
+                session_id,
+                title,
+                reply,
+            } => {
+                let result = conn
+                    .execute(
+                        "UPDATE sessions SET title = ?1, updated_at_ms = ?2 WHERE id = ?3",
+                        params![title, now_ms(), session_id],
+                    )
+                    .map(|_| ())
+                    .context("rename session");
+                let _ = reply.send(result);
+            }
+            Command::DeleteSession { session_id, reply } => {
+                let result = conn
+                    .execute("DELETE FROM sessions WHERE id = ?1", params![session_id])
+                    .map(|_| ())
+                    .context("delete session");
+                let _ = reply.send(result);
+            }
+            Command::RecoverInterrupted { reply } => {
+                let result = conn
+                    .execute(
+                        "UPDATE sessions SET ended_at_ms = updated_at_ms WHERE ended_at_ms IS NULL",
+                        [],
+                    )
+                    .context("recover interrupted sessions");
+                let _ = reply.send(result);
+            }
+            Command::Backup { path, reply } => {
+                let result = conn
+                    .execute("VACUUM INTO ?1", params![path.to_string_lossy()])
+                    .map(|_| ())
+                    .context("back up transcript database");
+                let _ = reply.send(result);
+            }
+            Command::Shutdown => break,
+        }
+    }
+}
+
+fn insert_session(
+    conn: &Connection,
+    title: &str,
+    model_id: &str,
+    source_id: &str,
+    language: Option<String>,
+) -> Result<TranscriptSession> {
+    let now = now_ms();
+    conn.execute(
+        "INSERT INTO sessions (title, created_at_ms, updated_at_ms, ended_at_ms,
+                                source_language, target_language, model_id, source_id)
+         VALUES (?1, ?2, ?2, NULL, ?3, NULL, ?4, ?5)",
+        params![title, now, language, model_id, source_id],
+    )
+    .context("create session")?;
+    Ok(TranscriptSession {
+        id: conn.last_insert_rowid(),
+        title: title.to_owned(),
+        created_at_ms: now,
+        updated_at_ms: now,
+        ended_at_ms: None,
+        source_language: language,
+        target_language: None,
+        model_id: model_id.to_owned(),
+        source_id: source_id.to_owned(),
+    })
+}
+
+fn insert_final(conn: &mut Connection, session_id: i64, segment: &Segment) -> Result<i64> {
+    let now = now_ms();
+    // `id` is assigned by SQLite; `from_segment` is only used to map the ASR fields.
+    let row = TranscriptSegment::from_segment(session_id, 0, segment, now);
+    let tx = conn.transaction()?;
+    tx.execute(
+        "INSERT INTO transcript_segments (session_id, source_text, translated_text,
+                source_language, target_language, start_ms, end_ms, speaker_id,
+                status, confidence, translation_status, updated_at_ms, revision)
+         VALUES (?1, ?2, NULL, NULL, NULL, ?3, ?4, NULL, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            session_id,
+            row.source_text,
+            row.start_ms,
+            row.end_ms,
+            encode_status(row.status),
+            row.confidence,
+            encode_translation(row.translation_status),
+            now,
+            row.revision,
+        ],
+    )
+    .context("append transcript segment")?;
+    let id = tx.last_insert_rowid();
+    tx.execute(
+        "UPDATE sessions SET updated_at_ms = ?1 WHERE id = ?2",
+        params![now, session_id],
+    )
+    .context("touch session")?;
+    tx.commit()?;
+    Ok(id)
+}
+
+fn encode_status(status: SegmentStatus) -> i64 {
+    match status {
+        SegmentStatus::Partial => 0,
+        SegmentStatus::Final => 1,
+    }
+}
+
+fn decode_status(code: i64) -> SegmentStatus {
+    match code {
+        0 => SegmentStatus::Partial,
+        _ => SegmentStatus::Final,
+    }
+}
+
+fn encode_translation(status: TranslationStatus) -> i64 {
+    match status {
+        TranslationStatus::NotRequested => 0,
+        TranslationStatus::Pending => 1,
+        TranslationStatus::Completed => 2,
+        TranslationStatus::Failed => 3,
+    }
+}
+
+fn decode_translation(code: i64) -> TranslationStatus {
+    match code {
+        1 => TranslationStatus::Pending,
+        2 => TranslationStatus::Completed,
+        3 => TranslationStatus::Failed,
+        _ => TranslationStatus::NotRequested,
+    }
+}
+
+fn session_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TranscriptSession> {
+    Ok(TranscriptSession {
+        id: row.get(0)?,
+        title: row.get(1)?,
+        created_at_ms: row.get(2)?,
+        updated_at_ms: row.get(3)?,
+        ended_at_ms: row.get(4)?,
+        source_language: row.get(5)?,
+        target_language: row.get(6)?,
+        model_id: row.get(7)?,
+        source_id: row.get(8)?,
+    })
+}
+
+fn segment_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TranscriptSegment> {
+    Ok(TranscriptSegment {
+        id: row.get(0)?,
+        session_id: row.get(1)?,
+        source_text: row.get(2)?,
+        translated_text: row.get(3)?,
+        source_language: row.get(4)?,
+        target_language: row.get(5)?,
+        start_ms: row.get(6)?,
+        end_ms: row.get(7)?,
+        speaker_id: row.get(8)?,
+        status: decode_status(row.get::<_, i64>(9)?),
+        confidence: row.get(10)?,
+        translation_status: decode_translation(row.get::<_, i64>(11)?),
+        updated_at_ms: row.get(12)?,
+        revision: row.get(13)?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn segment(text: &str, start_ms: u64, end_ms: Option<u64>) -> Segment {
+        Segment {
+            text: text.into(),
+            start_ms,
+            end_ms,
+            status: SegmentStatus::Final,
+            confidence: Some(0.5),
+        }
+    }
+
+    fn temp_db() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("santhra.db");
+        (dir, path)
+    }
+
+    #[test]
+    fn round_trip_session_and_segments() {
+        let (_dir, path) = temp_db();
+        let storage = Storage::open(&path).unwrap();
+        let session = storage
+            .create_session("A tab", "zipformer-en-20m", "app:7", Some("en".into()))
+            .unwrap();
+        assert_eq!(session.title, "A tab");
+        assert_eq!(session.source_language.as_deref(), Some("en"));
+        assert_eq!(session.ended_at_ms, None);
+
+        let first = storage
+            .append_final(session.id, &segment("hello", 100, Some(900)))
+            .unwrap();
+        let second = storage
+            .append_final(session.id, &segment("world", 900, None))
+            .unwrap();
+        assert!(first > 0 && second > first);
+
+        let rows = storage.segments(session.id).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].source_text, "hello");
+        assert_eq!(rows[0].start_ms, 100);
+        assert_eq!(rows[0].end_ms, Some(900));
+        assert_eq!(rows[0].status, SegmentStatus::Final);
+        assert_eq!(rows[0].confidence, Some(0.5));
+        assert_eq!(rows[1].source_text, "world");
+        assert_eq!(rows[1].end_ms, None);
+        assert_eq!(rows[1].translation_status, TranslationStatus::NotRequested);
+
+        let listed = storage.sessions(10).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, session.id);
+        assert!(listed[0].updated_at_ms >= session.updated_at_ms);
+    }
+
+    #[test]
+    fn delete_session_cascades_to_segments() {
+        let (_dir, path) = temp_db();
+        let storage = Storage::open(&path).unwrap();
+        let session = storage.create_session("s", "m", "default", None).unwrap();
+        storage
+            .append_final(session.id, &segment("gone", 0, Some(1)))
+            .unwrap();
+        storage.delete_session(session.id).unwrap();
+        assert!(storage.session(session.id).unwrap().is_none());
+        assert!(storage.segments(session.id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn reopen_keeps_data_and_schema_version() {
+        let (_dir, path) = temp_db();
+        let session_id = {
+            let storage = Storage::open(&path).unwrap();
+            let session = storage.create_session("s", "m", "default", None).unwrap();
+            storage
+                .append_final(session.id, &segment("kept", 5, Some(50)))
+                .unwrap();
+            storage.end_session(session.id, 1234).unwrap();
+            session.id
+        };
+        let storage = Storage::open(&path).unwrap();
+        let reopened = storage.session(session_id).unwrap().unwrap();
+        assert_eq!(reopened.ended_at_ms, Some(1234));
+        assert_eq!(storage.segments(session_id).unwrap().len(), 1);
+        let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let version: i64 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn database_file_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_dir, path) = temp_db();
+        let _storage = Storage::open(&path).unwrap();
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    #[test]
+    fn recovery_closes_only_open_sessions() {
+        let (_dir, path) = temp_db();
+        let storage = Storage::open(&path).unwrap();
+        let open = storage
+            .create_session("open", "m", "default", None)
+            .unwrap();
+        let closed = storage
+            .create_session("closed", "m", "default", None)
+            .unwrap();
+        storage.end_session(closed.id, 777).unwrap();
+        assert_eq!(storage.recover_interrupted().unwrap(), 1);
+        assert_eq!(storage.recover_interrupted().unwrap(), 0);
+        assert!(
+            storage
+                .session(open.id)
+                .unwrap()
+                .unwrap()
+                .ended_at_ms
+                .is_some()
+        );
+        assert_eq!(
+            storage.session(closed.id).unwrap().unwrap().ended_at_ms,
+            Some(777)
+        );
+    }
+
+    #[test]
+    fn backup_contains_rows() {
+        let (_dir, path) = temp_db();
+        let backup = path.with_extension("backup.db");
+        let session_id = {
+            let storage = Storage::open(&path).unwrap();
+            let session = storage.create_session("s", "m", "default", None).unwrap();
+            storage
+                .append_final(session.id, &segment("backed up", 0, Some(10)))
+                .unwrap();
+            storage.backup_to(&backup).unwrap();
+            session.id
+        };
+        let conn = Connection::open_with_flags(&backup, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let count: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM transcript_segments WHERE session_id = ?1",
+                params![session_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn status_codes_round_trip() {
+        for status in [SegmentStatus::Partial, SegmentStatus::Final] {
+            assert_eq!(decode_status(encode_status(status)), status);
+        }
+        for status in [
+            TranslationStatus::NotRequested,
+            TranslationStatus::Pending,
+            TranslationStatus::Completed,
+            TranslationStatus::Failed,
+        ] {
+            assert_eq!(decode_translation(encode_translation(status)), status);
+        }
+    }
+}

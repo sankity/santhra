@@ -51,6 +51,11 @@ separately. Find the serial with `pw-dump` or the desktop Audio source list (lab
 `App — tab title`). If the stream disappears before capture starts, Santhra falls back to the
 default sink.
 
+Live sessions save final segments to `~/.local/share/santhra/santhra.db` (or
+`$XDG_DATA_HOME/santhra/santhra.db`), file mode `0600`. Partials are never written. Use
+`live --no-save` to disable persistence for a session. `transcribe` and `transcribe-batch`
+never touch the database.
+
 Other flags: `--no-partial`, `--max-lines <n>`, `--model-dir <path>`, `--threads <n>`,
 `--language <id>`, `--model <id>`, `--buffer-ms <n>`. Supported recognition languages: English,
 Mandarin Chinese, Spanish, Hindi, Indonesian, French, German, Japanese, Portuguese, Russian.

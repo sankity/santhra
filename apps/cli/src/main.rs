@@ -62,6 +62,8 @@ enum Command {
             help = "Sink node name or app:<object.serial>; default is the default sink's audio"
         )]
         target: Option<String>,
+        #[arg(long, help = "Do not write the session to the transcript database")]
+        no_save: bool,
         #[command(flatten)]
         common: Common,
     },
@@ -194,11 +196,16 @@ impl Common {
         })
     }
 
-    fn session_options(&self, target: Option<String>) -> Result<SessionOptions> {
+    fn session_options(&self, target: Option<String>, save: bool) -> Result<SessionOptions> {
         Ok(SessionOptions {
             target: Target::from_key(target.as_deref()),
             model_dir: self.model_dir()?,
             model_kind: self.model_kind().as_str().to_owned(),
+            model_id: self
+                .selected()?
+                .map(|item| item.id.to_owned())
+                .unwrap_or_else(|| "custom".into()),
+            save_transcripts: save,
             chunk_ms: self.chunk_ms,
             buffer_ms: self.buffer_ms,
             language: self.whisper_language(),
@@ -515,8 +522,8 @@ fn transcribe_batch(
     Ok(())
 }
 
-fn live(target: Option<String>, common: Common) -> Result<()> {
-    let session = Session::start(common.session_options(target)?)?;
+fn live(target: Option<String>, save: bool, common: Common) -> Result<()> {
+    let session = Session::start(common.session_options(target, save)?)?;
     let mut printer = Printer::default();
     for message in session.messages() {
         match message {
@@ -627,7 +634,11 @@ fn run(cli: Cli) -> Result<()> {
             output,
             timeout,
         } => transcribe_batch(common, manifest, output, timeout),
-        Command::Live { target, common } => live(target, common),
+        Command::Live {
+            target,
+            no_save,
+            common,
+        } => live(target, !no_save, common),
     }
 }
 

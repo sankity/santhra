@@ -501,10 +501,7 @@ pub fn default_for_id(language: &str) -> Option<&'static ModelEntry> {
     })
 }
 
-pub fn models_root() -> PathBuf {
-    if let Some(dir) = std::env::var_os("SANTHRA_MODELS_DIR") {
-        return PathBuf::from(dir);
-    }
+pub fn data_root() -> PathBuf {
     let base = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
@@ -512,7 +509,14 @@ pub fn models_root() -> PathBuf {
             std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local").join("share"))
         })
         .unwrap_or_else(|| PathBuf::from("."));
-    base.join("santhra").join("models")
+    base.join("santhra")
+}
+
+pub fn models_root() -> PathBuf {
+    if let Some(dir) = std::env::var_os("SANTHRA_MODELS_DIR") {
+        return PathBuf::from(dir);
+    }
+    data_root().join("models")
 }
 
 pub fn model_dir(id: &str) -> Result<PathBuf> {

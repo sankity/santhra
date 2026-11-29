@@ -182,6 +182,10 @@ impl Settings {
             target: Target::from_key(self.target.as_deref()),
             model_dir,
             model_kind,
+            model_id: selected
+                .map(|entry| entry.id.to_owned())
+                .unwrap_or_else(|| "custom".into()),
+            save_transcripts: true,
             chunk_ms: self.chunk_ms,
             buffer_ms: self.buffer_ms,
             language: whisper_language,

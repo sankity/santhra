@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use audio_linux::{AppStream, Target};
@@ -13,6 +14,8 @@ pub struct SessionOptions {
     pub target: Target,
     pub model_dir: PathBuf,
     pub model_kind: String,
+    pub model_id: String,
+    pub save_transcripts: bool,
     pub chunk_ms: u32,
     pub buffer_ms: u32,
     pub language: Option<String>,
@@ -64,6 +67,8 @@ impl Session {
             Err(err) => return Err(err),
         };
         let source_label = label_for(&target, &apps);
+        let session_title = source_label.clone();
+        let source_id = target.key().unwrap_or_else(|| "default".into());
         let dropped = capture.dropped.clone();
         let (tx, rx) = mpsc::channel();
 
@@ -91,12 +96,46 @@ impl Session {
                     max_lines: opts.max_lines,
                     show_partial: opts.show_partial,
                 });
+
+                // A database failure must never stop captioning.
+                let mut storage = None;
+                let mut session_id = None;
+                if opts.save_transcripts {
+                    match santhra_storage::Storage::open_default() {
+                        Ok(store) => {
+                            if let Err(err) = store.recover_interrupted() {
+                                eprintln!("transcript recovery failed: {err:#}");
+                            }
+                            match store.create_session(
+                                &session_title,
+                                &opts.model_id,
+                                &source_id,
+                                opts.language.clone(),
+                            ) {
+                                Ok(session) => {
+                                    session_id = Some(session.id);
+                                    storage = Some(store);
+                                }
+                                Err(err) => eprintln!("transcript session not started: {err:#}"),
+                            }
+                        }
+                        Err(err) => eprintln!("transcript database unavailable: {err:#}"),
+                    }
+                }
+
                 let mut feed = |events: speech_sherpa::Events| {
                     if let Some(partial) = &events.partial {
                         captions.set_partial(partial);
                     }
                     for segment in &events.finals {
-                        captions.add_final(segment);
+                        if let Some(caption_core::CaptionEvent::Final { segment, .. }) =
+                            captions.add_final(segment)
+                            && let Some(store) = storage.as_ref()
+                            && let Some(id) = session_id
+                            && let Err(err) = store.append_final(id, &segment)
+                        {
+                            eprintln!("transcript write failed: {err:#}");
+                        }
                     }
                     let _ = tx.send(Message::Captions(captions.snapshot()));
                 };
@@ -104,6 +143,11 @@ impl Session {
                     feed(transcriber.push(&chunk));
                 }
                 feed(transcriber.finish());
+                if let (Some(store), Some(id)) = (storage.as_ref(), session_id)
+                    && let Err(err) = store.end_session(id, now_ms())
+                {
+                    eprintln!("transcript session could not be closed: {err:#}");
+                }
                 let _ = tx.send(Message::Stopped {
                     dropped: dropped.load(Ordering::Relaxed),
                 });
@@ -129,6 +173,13 @@ impl Session {
     pub fn messages(&self) -> impl Iterator<Item = Message> + '_ {
         self.rx.iter()
     }
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 fn asr_options(opts: &SessionOptions) -> AsrOptions {
@@ -198,6 +249,8 @@ mod tests {
             target: Target::Default,
             model_dir: PathBuf::from("models"),
             model_kind: "zipformer".into(),
+            model_id: "zipformer-en-20m".into(),
+            save_transcripts: true,
             chunk_ms: 60,
             buffer_ms: 2500,
             language: None,

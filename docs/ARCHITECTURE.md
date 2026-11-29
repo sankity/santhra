@@ -7,15 +7,16 @@ is in `README.md`. This is the only developer document.
 
 | Crate | LOC | Owns / public API | Consumers | Depends on | Tests |
 |---|---:|---|---|---|---:|
-| `santhra-models` | 740 | Catalog, language metadata, data-dir resolution, SHA256/size verification: `catalog`, `entry`, `ModelKind`, `SpeechLanguage`, `matches_language_id`, `default_for_id`, `models_root`, `model_dir`, `verify_file`, `resolve` | `speech-sherpa`, `santhra-download`, CLI, desktop | `anyhow`, `sha2` | 7 |
+| `santhra-models` | 744 | Catalog, language metadata, data-dir resolution, SHA256/size verification: `catalog`, `entry`, `ModelKind`, `SpeechLanguage`, `matches_language_id`, `default_for_id`, `data_root`, `models_root`, `model_dir`, `verify_file`, `resolve` | `speech-sherpa`, `santhra-download`, `santhra-storage`, CLI, desktop | `anyhow`, `sha2` | 7 |
 | `speech-sherpa` | 712 | sherpa-onnx loading, streaming/offline ASR: `ModelFiles`, `AsrOptions`, `Transcriber`, `Events`, `transcribe` | `app-core`, CLI, desktop | `sherpa-onnx`, `santhra-models`, `caption-core` | 7 |
 | `audio-linux` | 498 | PipeWire capture, sink/app enumeration, mono downmix: `Target`, `Capture`, `spawn`, `list_targets`, `resolve_target`, `to_mono` | `app-core`, CLI, desktop | `pipewire`, `serde_json` | 8 |
 | `caption-core` | 268 | Partial + last-N timed finals: `Captions`, `CaptionSnapshot`, `CaptionLine`, `CaptionEvent`, `Segment`, `SegmentStatus` | `app-core`, CLI, desktop, `speech-sherpa`, `transcript-core` | none | 9 |
-| `transcript-core` | 165 | Persistable transcript domain: `TranscriptSession`, `TranscriptSegment`, `Speaker`, `TranslationStatus`, `TranscriptEvent` | `santhra-storage` (Phase 1.2) | `caption-core` | 4 |
-| `app-core` | 211 | Capture + ASR threads, session lifecycle, messages: `Session`, `SessionOptions`, `Message` | CLI, desktop | `audio-linux`, `caption-core`, `speech-sherpa` | 2 |
+| `transcript-core` | 156 | Persistable transcript domain: `TranscriptSession`, `TranscriptSegment`, `Speaker`, `TranslationStatus`, `TranscriptEvent`, re-exports `Segment` | `santhra-storage` | `caption-core` | 4 |
+| `santhra-storage` | 657 | SQLite persistence: `Storage`, `db_path`, session CRUD, `append_final`, `recover_interrupted`, `backup_to` | `app-core`, later history/export | `rusqlite` (bundled), `transcript-core`, `santhra-models` | 7 |
+| `app-core` | 264 | Capture + ASR threads, session lifecycle, messages, transcript writes: `Session`, `SessionOptions`, `Message` | CLI, desktop | `audio-linux`, `caption-core`, `speech-sherpa`, `santhra-storage` | 2 |
 | `santhra-download` | 151 | Downloads with progress/cancel: `download_all`, `Progress` | CLI, desktop | `santhra-models`, `ureq`, `sha2` | 2 |
-| `santhra-cli` | 639 | `live`, `transcribe`, `transcribe-batch`, `models *` | end users | all core crates, `clap`, `serde_json` | via scripts |
-| `santhra-desktop` | 2221 | Rune UI, settings, overlay, pickers | end users | all core crates, `rune`, `rune-kit`, `toml` | 16 |
+| `santhra-cli` | 650 | `live` (with `--no-save`), `transcribe`, `transcribe-batch`, `models *` | end users | all core crates, `clap`, `serde_json` | via scripts |
+| `santhra-desktop` | 2225 | Rune UI, settings, overlay, pickers | end users | all core crates, `rune`, `rune-kit`, `toml` | 16 |
 
 Live path:
 
@@ -25,6 +26,7 @@ target (default sink monitor, named sink monitor, or one app stream by object.se
   -> bounded channel (64 x 100 ms)          drop + count on overflow
   -> app-core ASR thread: speech-sherpa OnlineRecognizer (greedy, endpointing on)
   -> caption-core: partial + last N finals
+  -> santhra-storage: one session row + one row per accepted final
   -> CaptionSnapshot messages (GUI) or printed text (CLI)
 ```
 
@@ -38,11 +40,13 @@ Streaming models are transducers; Nemotron takes a per-stream `language` option 
 ```text
 santhra-desktop ──> app-core ──> audio-linux (pipewire)
        │              │            caption-core
-       │              └──────────> speech-sherpa ──> santhra-models
-       │                                  │
+       │              ├──────────> speech-sherpa ──> santhra-models
+       │              │                  │
+       │              ├──────────> santhra-storage ──> transcript-core ──> caption-core
+       │              │                             └──> santhra-models, rusqlite (bundled)
+       │              │
        ├──> caption-core                  └──> sherpa-onnx 2.0.3
        ├──> speech-sherpa                       (sherpa-onnx-sys downloads prebuilt libs)
-       ├──> transcript-core ──> caption-core
        ├──> santhra-models
        ├──> santhra-download ──> santhra-models, ureq
        └──> rune + rune-kit (git rev 4918969)
@@ -113,6 +117,19 @@ programmatically. No verified Rune UI path for Android exists in this rev.
 
 `sherpa-onnx-sys` downloads prebuilt archives into `target/sherpa-onnx-prebuilt` at build
 time (including Android JNI libs), so CI needs network on a cold cache. `DOCS_RS=1` skips it.
+
+### rusqlite 0.43
+
+| Capability | API | Used | Phase |
+|---|---|---|---|
+| Bundled SQLite | `features = ["bundled", "fallible_uint"]` | yes | 1.2 |
+| WAL / pragmas | `PRAGMA journal_mode=WAL`, `synchronous=NORMAL`, `foreign_keys=ON` | yes | 1.2 |
+| Backup | `VACUUM INTO` | yes | 1.2 |
+| Migrations | `PRAGMA user_version` (no migration crate) | yes | 1.2 |
+| FTS5 (`unicode61`, `trigram`) | bundled build defines `SQLITE_ENABLE_FTS5` | no | 1.3 |
+
+MSRV 1.89 (workspace pins 1.99.1). `bundled` compiles SQLite from source in ~30–60 s on a cold
+cache and needs no system SQLite package; CI already has a C compiler.
 
 ## 5. Contracts
 
@@ -237,6 +254,34 @@ pub enum TranscriptEvent {
 Partials stay in memory; only finals are persisted. `TranscriptSegment::from_segment`
 maps the Phase 0.5 ASR `Segment` without losing time, status or confidence.
 
+### Storage (Phase 1.2)
+
+```rust
+// santhra-storage
+pub fn db_path() -> PathBuf;                 // <data-root>/santhra.db
+pub struct Storage { /* one writer thread + read-only connections */ }
+impl Storage {
+    pub fn open(path: &Path) -> Result<Self>;
+    pub fn open_default() -> Result<Self>;
+    pub fn create_session(&self, title: &str, model_id: &str, source_id: &str,
+                          language: Option<String>) -> Result<TranscriptSession>;
+    pub fn append_final(&self, session_id: i64, segment: &Segment) -> Result<i64>;
+    pub fn end_session(&self, session_id: i64, ended_at_ms: i64) -> Result<()>;
+    pub fn rename_session(&self, session_id: i64, title: &str) -> Result<()>;
+    pub fn delete_session(&self, session_id: i64) -> Result<()>;
+    pub fn recover_interrupted(&self) -> Result<usize>;
+    pub fn backup_to(&self, path: &Path) -> Result<()>;   // VACUUM INTO
+    pub fn session(&self, id: i64) -> Result<Option<TranscriptSession>>;
+    pub fn sessions(&self, limit: u32) -> Result<Vec<TranscriptSession>>;
+    pub fn segments(&self, session_id: i64) -> Result<Vec<TranscriptSegment>>;
+}
+```
+
+DB at `~/.local/share/santhra/santhra.db` (or `XDG_DATA_HOME`), mode `0600`, WAL, schema v1
+(`sessions`, `transcript_segments`, `speakers`). `app-core` creates a session after the model
+loads and appends only finals that `caption-core` accepted; `CLI live --no-save` opts out.
+`transcribe`/`transcribe-batch` never touch the DB.
+
 ## 6. Known coupling and gaps
 
 | Coupling | Impact | Disposition |
@@ -245,11 +290,11 @@ maps the Phase 0.5 ASR `Segment` without losing time, status or confidence.
 | `settings.rs` → `rune::Color`, `rune_kit::Hsv`, `audio_linux::Target`, `app_core::SessionOptions` | settings not reusable by CLI/Android | phase 5+, see Decisions |
 | Legacy `Language` (4) beside `SpeechLanguage` (10) in the catalog | registry refactor for categories/translation | Phase 2/3 |
 | `chunk_ms` now flows from `SessionOptions`/`Settings` | latency presets still need UI knobs | Phase 3.3 |
-| `Segment` now maps to `TranscriptSegment` in `transcript-core` | storage is the first real consumer | Phase 1.2 |
-| `transcript-core` has no consumer yet | domain types compile, nothing persists until 1.2 | Phase 1.2 |
+| `app-core` now depends on `santhra-storage` | live sessions write to SQLite on every final | accepted in 1.2 |
+| No DB path setting or transcript UI until 1.3 | users can only opt out with `live --no-save` | Phase 1.3 |
 | Downloads have no HTTP range resume | interrupted file restarts at byte 0 | Phase 2.4 |
 
-Also missing: transcript storage/history/search/export (Phase 1), translation (Phase 2),
+Also missing: history/search/export/editing UI (Phase 1.3–1.5), translation (Phase 2),
 VAD/LID/punctuation/diarization integration (Phase 3), Mac/Windows/Android audio (Phase 4–6).
 `start_on_launch` is stored and toggled but never read. `list_targets()` blocks up to 2 s on
 the UI thread. The overlay uses a transparent `WindowSpec`, not `rune::Overlay`.
@@ -288,3 +333,9 @@ the UI thread. The overlay uses a transparent `WindowSpec`, not `rune::Overlay`.
    times are `i64` milliseconds; segment offsets stay `u64` milliseconds from session start.
    `serde` derives wait for JSON export (1.4); `updated_at_ms` and `revision` are in the domain
    now so the 1.2 schema does not need a later migration.
+8. **Storage (Phase 1.2).** `rusqlite` with `bundled` avoids system SQLite differences and a new
+   CI package; `fallible_uint` keeps `u64` timestamps checked. One dedicated writer thread owns
+   the connection; reads open short-lived read-only connections. WAL + `synchronous=NORMAL`,
+   schema migrations via `PRAGMA user_version`, backups via `VACUUM INTO`, DB mode `0600`.
+   Only final segments accepted by `caption-core` are written; a DB error is logged but never
+   stops captioning. Interrupted sessions are closed on the next session start, not deleted.
