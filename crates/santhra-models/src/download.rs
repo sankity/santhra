@@ -4,8 +4,8 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::{ModelEntry, RemoteFile, model_dir, verify_file};
 use anyhow::{Context, Result, bail};
-use santhra_models::{ModelEntry, RemoteFile, model_dir, verify_file};
 use sha2::{Digest, Sha256};
 
 #[derive(Clone, Debug)]
@@ -129,11 +129,11 @@ mod tests {
     #[test]
     #[ignore = "network; downloads a real model from Hugging Face"]
     fn downloads_and_verifies_a_real_model() {
-        let entry = santhra_models::entry("zipformer-en-20m").unwrap();
+        let entry = crate::entry("zipformer-en-20m").unwrap();
         let cancel = AtomicBool::new(false);
         download_all(entry, &cancel, |_| {}).expect("download");
-        let dir = santhra_models::model_dir(entry.id).unwrap();
-        santhra_models::resolve(entry, &dir).expect("verify");
+        let dir = crate::model_dir(entry.id).unwrap();
+        crate::resolve(entry, &dir).expect("verify");
     }
 
     #[test]

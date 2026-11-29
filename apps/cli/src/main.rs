@@ -4,18 +4,18 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use app_core::{Message, Session, SessionOptions};
-use audio_linux::Target;
-use caption_core::{CaptionConfig, CaptionSnapshot, Captions, SegmentStatus};
 use clap::{Args, Parser, Subcommand};
-use santhra_download::{Progress, download_all};
 use santhra_models::{
     ModelKind as CatalogKind, default_for_id, entry, model_dir, models_root, speech_language,
     whisper_language_code,
 };
+use santhra_models::{Progress, download_all};
+use santhra_runtime::Target;
+use santhra_runtime::{AsrOptions, ModelFiles, ModelKind, Transcriber};
+use santhra_runtime::{Message, Session, SessionOptions};
+use santhra_transcript::{CaptionConfig, CaptionSnapshot, Captions, SegmentStatus};
 use serde_json::{Value, json};
 use sherpa_onnx::Wave;
-use speech_sherpa::{AsrOptions, ModelFiles, ModelKind, Transcriber};
 
 const DEFAULT_MODEL_DIR: &str = "models/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17";
 
@@ -272,7 +272,7 @@ fn transcribe_wav(wav: PathBuf, common: Common) -> Result<()> {
         .with_context(|| format!("cannot read WAV: {}", wav.display()))?;
     let mut captions = common.captions();
     let mut printer = Printer::default();
-    speech_sherpa::transcribe(&wave, &model, &common.options(), |events| {
+    santhra_runtime::transcribe(&wave, &model, &common.options(), |events| {
         if let Some(partial) = &events.partial {
             captions.set_partial(partial);
         }
@@ -337,12 +337,12 @@ fn run_sample(transcriber: &mut Transcriber, opts: &AsrOptions, path: &Path) -> 
             );
         }
     };
-    if wave.sample_rate() != speech_sherpa::SAMPLE_RATE {
+    if wave.sample_rate() != santhra_runtime::SAMPLE_RATE {
         return SampleOutcome::failed(
             "audio_error",
             format!(
                 "expected {} Hz audio, got {} Hz",
-                speech_sherpa::SAMPLE_RATE,
+                santhra_runtime::SAMPLE_RATE,
                 wave.sample_rate()
             ),
         );
@@ -359,7 +359,7 @@ fn run_sample(transcriber: &mut Transcriber, opts: &AsrOptions, path: &Path) -> 
         final_caption_ms: None,
         error: None,
     };
-    let result = speech_sherpa::transcribe_with(transcriber, &wave, opts, |events| {
+    let result = santhra_runtime::transcribe_with(transcriber, &wave, opts, |events| {
         if events
             .partial
             .as_deref()
@@ -649,7 +649,7 @@ fn models_command(action: ModelsCommand) -> Result<()> {
 fn history_command(action: HistoryCommand) -> Result<()> {
     match action {
         HistoryCommand::List { limit, json } => {
-            let storage = santhra_storage::Storage::open_default()?;
+            let storage = santhra_transcript::Storage::open_default()?;
             let sessions = storage.sessions(limit)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&sessions)?);
@@ -667,15 +667,15 @@ fn history_command(action: HistoryCommand) -> Result<()> {
 }
 
 fn export_command(session_id: i64, format: &str, out: &Path) -> Result<()> {
-    let Some(format) = transcript_export::ExportFormat::parse(format) else {
+    let Some(format) = santhra_transcript::ExportFormat::parse(format) else {
         bail!("unknown export format: {format}");
     };
-    let storage = santhra_storage::Storage::open_default()?;
+    let storage = santhra_transcript::Storage::open_default()?;
     let session = storage
         .session(session_id)?
         .with_context(|| format!("session {session_id} not found"))?;
     let segments = storage.segments(session_id)?;
-    let text = transcript_export::render(format, &session, &segments);
+    let text = santhra_transcript::render(format, &session, &segments);
     if let Some(parent) = out.parent() {
         fs::create_dir_all(parent)?;
     }

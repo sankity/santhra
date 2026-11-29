@@ -6,7 +6,7 @@ speech (CC-BY-4.0), not music or singing. Its per-language test archive can be l
 downloading it requires an explicit opt-in.
 
 ASR inference always goes through `santhra-cli transcribe-batch`, which loads the model
-once per batch and reuses the production `speech-sherpa` path.
+once per batch and reuses the production `santhra-runtime` ASR path.
 """
 from __future__ import annotations
 

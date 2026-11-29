@@ -1,8 +1,0 @@
-[package]
-name = "caption-core"
-edition.workspace = true
-version.workspace = true
-license.workspace = true
-
-[dependencies]
-serde = { version = "1", features = ["derive"] }

@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use audio_linux::Target;
+use santhra_runtime::Target;
 use serde::{Deserialize, Serialize};
 
 /// Fallback only; the default model is resolved against the data dir so the app works when
@@ -161,7 +161,7 @@ impl Settings {
         fs::write(path, text).with_context(|| format!("cannot write {}", path.display()))
     }
 
-    pub fn session_options(&self) -> app_core::SessionOptions {
+    pub fn session_options(&self) -> santhra_runtime::SessionOptions {
         let selected = self.model_id.as_deref().and_then(santhra_models::entry);
         let model_dir = selected
             .map(|entry| {
@@ -178,7 +178,7 @@ impl Settings {
             .as_deref()
             .and_then(santhra_models::whisper_language_code)
             .map(str::to_owned);
-        app_core::SessionOptions {
+        santhra_runtime::SessionOptions {
             target: Target::from_key(self.target.as_deref()),
             model_dir,
             model_kind,

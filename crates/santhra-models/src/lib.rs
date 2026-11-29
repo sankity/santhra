@@ -1,3 +1,7 @@
+pub mod download;
+
+pub use download::{Progress, download_all};
+
 use std::fmt;
 use std::fs::File;
 use std::io::Read;

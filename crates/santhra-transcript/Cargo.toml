@@ -1,5 +1,5 @@
 [package]
-name = "santhra-storage"
+name = "santhra-transcript"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
@@ -7,8 +7,9 @@ license.workspace = true
 [dependencies]
 anyhow = "1"
 rusqlite = { version = "0.43", features = ["bundled", "fallible_uint"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 santhra-models = { path = "../santhra-models" }
-transcript-core = { path = "../transcript-core" }
 
 [dev-dependencies]
 tempfile = "3"

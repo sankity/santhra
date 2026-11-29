@@ -54,7 +54,7 @@ pub(crate) fn recognition_body(
     let targets = {
         let mut guard = shared.targets.lock().unwrap();
         if guard.is_none() {
-            *guard = Some(audio_linux::list_targets());
+            *guard = Some(santhra_runtime::list_targets());
         }
         guard.clone().unwrap_or_default()
     };

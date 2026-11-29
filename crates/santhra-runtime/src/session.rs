@@ -4,10 +4,10 @@ use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::asr::{AsrOptions, ModelFiles, ModelKind, Transcriber};
+use crate::audio::{AppStream, Target};
 use anyhow::Result;
-use audio_linux::{AppStream, Target};
-use caption_core::{CaptionConfig, CaptionSnapshot, Captions};
-use speech_sherpa::{AsrOptions, ModelFiles, ModelKind, Transcriber};
+use santhra_transcript::{CaptionConfig, CaptionSnapshot, Captions};
 
 #[derive(Clone, Debug)]
 pub struct SessionOptions {
@@ -52,17 +52,17 @@ impl Session {
 
     pub fn start(opts: SessionOptions) -> Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
-        let apps = audio_linux::list_targets().apps;
-        let mut target = audio_linux::resolve_target(opts.target.clone(), &apps);
+        let apps = crate::audio::list_targets().apps;
+        let mut target = crate::audio::resolve_target(opts.target.clone(), &apps);
         let mut fell_back = target != opts.target;
 
-        let capture = match audio_linux::spawn(target.clone(), stop.clone()) {
+        let capture = match crate::audio::spawn(target.clone(), stop.clone()) {
             Ok(capture) => capture,
             // The app stream vanished after resolution: fall back to the default sink.
             Err(_) if matches!(target, Target::App(_)) => {
                 fell_back = true;
                 target = Target::Default;
-                audio_linux::spawn(target.clone(), stop.clone())?
+                crate::audio::spawn(target.clone(), stop.clone())?
             }
             Err(err) => return Err(err),
         };
@@ -100,7 +100,7 @@ impl Session {
                 let mut storage = None;
                 let mut session_id = None;
                 if opts.save_transcripts {
-                    match santhra_storage::Storage::open_default() {
+                    match santhra_transcript::Storage::open_default() {
                         Ok(store) => {
                             if let Err(err) = store.recover_interrupted() {
                                 eprintln!("transcript recovery failed: {err:#}");
@@ -122,12 +122,12 @@ impl Session {
                     }
                 }
 
-                let mut feed = |events: speech_sherpa::Events| {
+                let mut feed = |events: crate::asr::Events| {
                     if let Some(partial) = &events.partial {
                         captions.set_partial(partial);
                     }
                     for segment in &events.finals {
-                        if let Some(caption_core::CaptionEvent::Final { segment, .. }) =
+                        if let Some(santhra_transcript::CaptionEvent::Final { segment, .. }) =
                             captions.add_final(segment)
                             && let Some(store) = storage.as_ref()
                             && let Some(id) = session_id

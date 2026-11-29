@@ -11,9 +11,9 @@ use rune_kit::{
     glyphs,
 };
 use santhra_models::speech_languages;
-use santhra_storage::SessionQuery;
-use transcript_core::{TranscriptSegment, TranscriptSession};
-use transcript_export::ExportFormat;
+use santhra_transcript::ExportFormat;
+use santhra_transcript::SessionQuery;
+use santhra_transcript::{TranscriptSegment, TranscriptSession};
 
 use crate::app::{Shared, State, with_history};
 
@@ -285,7 +285,7 @@ fn copy_selected(s: &mut State, tx: &mut Tx) {
         s.history.notice = Some("No segments selected".into());
         return;
     }
-    tx.copy(transcript_export::render(
+    tx.copy(santhra_transcript::render(
         ExportFormat::Txt,
         &open.session,
         &selected,
@@ -400,7 +400,7 @@ fn save_export(s: &mut State, result: FileDialogResult, format: ExportFormat) {
                 .history
                 .open
                 .as_ref()
-                .map(|open| transcript_export::render(format, &open.session, &open.segments));
+                .map(|open| santhra_transcript::render(format, &open.session, &open.segments));
             match rendered {
                 Some(text) => match std::fs::write(&path, text) {
                     Ok(()) => s.history.notice = Some(format!("Saved to {}", path.display())),
@@ -416,7 +416,7 @@ fn save_export(s: &mut State, result: FileDialogResult, format: ExportFormat) {
 
 fn copy_all(s: &mut State, tx: &mut Tx) {
     if let Some(open) = &s.history.open {
-        tx.copy(transcript_export::render(
+        tx.copy(santhra_transcript::render(
             ExportFormat::Txt,
             &open.session,
             &open.segments,

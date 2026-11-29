@@ -7,3 +7,4 @@ license.workspace = true
 [dependencies]
 anyhow = "1"
 sha2 = "0.10"
+ureq = { version = "2", default-features = false, features = ["tls"] }

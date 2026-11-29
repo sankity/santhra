@@ -225,17 +225,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
-name = "app-core"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "audio-linux",
- "caption-core",
- "santhra-storage",
- "speech-sherpa",
-]
-
-[[package]]
 name = "ar_archive_writer"
 version = "0.5.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -467,15 +456,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "audio-linux"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "pipewire",
- "serde_json",
-]
-
-[[package]]
 name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -687,13 +667,6 @@ dependencies = [
  "rustix 0.38.44",
  "wayland-backend",
  "wayland-client",
-]
-
-[[package]]
-name = "caption-core"
-version = "0.1.0"
-dependencies = [
- "serde",
 ]
 
 [[package]]
@@ -3688,17 +3661,12 @@ name = "santhra-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "app-core",
- "audio-linux",
- "caption-core",
  "clap",
- "santhra-download",
  "santhra-models",
- "santhra-storage",
+ "santhra-runtime",
+ "santhra-transcript",
  "serde_json",
  "sherpa-onnx",
- "speech-sherpa",
- "transcript-export",
 ]
 
 [[package]]
@@ -3706,29 +3674,13 @@ name = "santhra-desktop"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "app-core",
- "audio-linux",
- "caption-core",
  "rune",
  "rune-kit",
- "santhra-download",
  "santhra-models",
- "santhra-storage",
+ "santhra-runtime",
+ "santhra-transcript",
  "serde",
- "speech-sherpa",
  "toml",
- "transcript-core",
- "transcript-export",
-]
-
-[[package]]
-name = "santhra-download"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "santhra-models",
- "sha2 0.10.9",
- "ureq",
 ]
 
 [[package]]
@@ -3737,17 +3689,31 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "sha2 0.10.9",
+ "ureq",
 ]
 
 [[package]]
-name = "santhra-storage"
+name = "santhra-runtime"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "pipewire",
+ "santhra-models",
+ "santhra-transcript",
+ "serde_json",
+ "sherpa-onnx",
+]
+
+[[package]]
+name = "santhra-transcript"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "rusqlite",
  "santhra-models",
+ "serde",
+ "serde_json",
  "tempfile",
- "transcript-core",
 ]
 
 [[package]]
@@ -4019,16 +3985,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dd538fb6910ac1099850255cf94a94df6551fbdd602454387d0adb2d1ca6dead"
 dependencies = [
  "serde",
-]
-
-[[package]]
-name = "speech-sherpa"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "caption-core",
- "santhra-models",
- "sherpa-onnx",
 ]
 
 [[package]]
@@ -4508,23 +4464,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a"
 dependencies = [
  "once_cell",
-]
-
-[[package]]
-name = "transcript-core"
-version = "0.1.0"
-dependencies = [
- "caption-core",
- "serde",
-]
-
-[[package]]
-name = "transcript-export"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "transcript-core",
 ]
 
 [[package]]

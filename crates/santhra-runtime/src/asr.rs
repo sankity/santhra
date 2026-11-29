@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-pub use caption_core::{Segment, SegmentStatus};
 pub use santhra_models::ModelKind;
+pub use santhra_transcript::{Segment, SegmentStatus};
 use sherpa_onnx::{
     OfflineRecognizer, OfflineRecognizerConfig, OnlineRecognizer, OnlineRecognizerConfig,
     OnlineStream, Wave,

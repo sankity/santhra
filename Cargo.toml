@@ -2,15 +2,9 @@
 members = [
     "apps/cli",
     "apps/desktop",
-    "crates/app-core",
-    "crates/audio-linux",
-    "crates/caption-core",
-    "crates/transcript-core",
-    "crates/transcript-export",
-    "crates/santhra-storage",
-    "crates/speech-sherpa",
+    "crates/santhra-runtime",
+    "crates/santhra-transcript",
     "crates/santhra-models",
-    "crates/santhra-download",
 ]
 resolver = "3"
 

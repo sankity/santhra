@@ -12,7 +12,7 @@ Linux is the only target for now; Windows, macOS, and Android are planned.
 - Saved transcript history with offline search and filters in the desktop app.
 - CLI for terminal use, desktop GUI with an optional floating overlay.
 - Everything runs locally: no network calls at runtime.
-- Caption state, capture, and inference are separate crates (see `docs/ARCHITECTURE.md`).
+- Caption/transcript state, capture, and inference live in three local crates with internal modules (`docs/ARCHITECTURE.md`).
 
 ## Requirements
 
@@ -185,7 +185,7 @@ GitHub Actions runs the Rust checks plus the Python unit tests on `ubuntu-latest
 
 `scripts/test-asr-language.py` measures the catalog on Google FLEURS read speech. Every sample
 goes through the production `santhra-cli transcribe-batch` path, which loads a model once per
-batch and uses the same `speech-sherpa` code as the live session. Python 3.10+, standard library
+batch and uses the same `santhra-runtime` ASR code as the live session. Python 3.10+, standard library
 only.
 
 | Stage | Samples per model/language | Purpose |

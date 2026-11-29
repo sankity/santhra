@@ -4,12 +4,12 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::domain::{
+    Bookmark, Segment, SegmentStatus, TranscriptSegment, TranscriptSession, TranslationStatus,
+};
 use anyhow::{Context, Result, bail};
 use rusqlite::types::Value;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params, params_from_iter};
-use transcript_core::{
-    Bookmark, Segment, SegmentStatus, TranscriptSegment, TranscriptSession, TranslationStatus,
-};
 
 const SCHEMA_VERSION: i64 = 3;
 

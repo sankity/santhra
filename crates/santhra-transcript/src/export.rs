@@ -1,5 +1,5 @@
+use crate::domain::{TranscriptSegment, TranscriptSession};
 use serde::Serialize;
-use transcript_core::{TranscriptSegment, TranscriptSession};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExportFormat {
@@ -143,7 +143,7 @@ fn render_vtt(segments: &[TranscriptSegment]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use transcript_core::SegmentStatus;
+    use crate::domain::SegmentStatus;
 
     fn session() -> TranscriptSession {
         TranscriptSession {
@@ -173,7 +173,7 @@ mod tests {
             speaker_id: None,
             status: SegmentStatus::Final,
             confidence: None,
-            translation_status: transcript_core::TranslationStatus::NotRequested,
+            translation_status: crate::domain::TranslationStatus::NotRequested,
             updated_at_ms: 0,
             revision: 1,
         }

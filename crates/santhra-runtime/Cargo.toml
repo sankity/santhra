@@ -1,5 +1,5 @@
 [package]
-name = "audio-linux"
+name = "santhra-runtime"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
@@ -8,3 +8,6 @@ license.workspace = true
 anyhow = "1"
 pipewire = { version = "0.10", features = ["v0_3_44"] }
 serde_json = "1"
+sherpa-onnx = "2.0.3"
+santhra-models = { path = "../santhra-models" }
+santhra-transcript = { path = "../santhra-transcript" }

@@ -1,4 +1,4 @@
-pub use caption_core::{Segment, SegmentStatus};
+pub use crate::caption::{Segment, SegmentStatus};
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct TranscriptSession {

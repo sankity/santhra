@@ -2,8 +2,6 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use app_core::{Message, Session};
-use caption_core::CaptionSnapshot;
 use rune::{
     Cx, El, Family, Icon, ScrollSpec, TextEdit, TextStyle, Tx, Waker, WindowHandle, col, el, row,
     text,
@@ -13,8 +11,10 @@ use rune_kit::{
     Kit, Loader, ScrollBar, Sidebar, SidebarRow, SidebarSection, Switch, Toolbar, glyphs, root,
     shell::{PaneState, SplitView},
 };
-use santhra_storage::Storage;
-use speech_sherpa::ModelKind;
+use santhra_runtime::ModelKind;
+use santhra_runtime::{Message, Session};
+use santhra_transcript::CaptionSnapshot;
+use santhra_transcript::Storage;
 
 use crate::history_view::HistoryState;
 use crate::settings::Settings;
@@ -45,7 +45,7 @@ pub struct Shared {
     pub revision: AtomicUsize,
     pub wakers: Mutex<Vec<(&'static str, Waker)>>,
     pub overlay: Mutex<Option<WindowHandle>>,
-    pub targets: Mutex<Option<audio_linux::Targets>>,
+    pub targets: Mutex<Option<santhra_runtime::Targets>>,
     pub model_ok: AtomicBool,
     pub running: AtomicBool,
     pub font: Mutex<FontChoice>,
@@ -224,9 +224,9 @@ pub fn model_ready(settings: &Settings) -> bool {
             santhra_models::model_dir(entry.id)
                 .map(|dir| santhra_models::files_present(entry, &dir))
                 .unwrap_or(false)
-                || speech_sherpa::ModelFiles::load_kind(legacy, model_kind(entry.kind)).is_ok()
+                || santhra_runtime::ModelFiles::load_kind(legacy, model_kind(entry.kind)).is_ok()
         }
-        None => speech_sherpa::ModelFiles::load(legacy).is_ok(),
+        None => santhra_runtime::ModelFiles::load(legacy).is_ok(),
     }
 }
 
@@ -382,7 +382,7 @@ pub fn refresh_model(s: &mut State) {
     let settings = shared.settings();
     let ok = model_ready(&settings);
     shared.model_ok.store(ok, Ordering::Relaxed);
-    *shared.targets.lock().unwrap() = Some(audio_linux::list_targets());
+    *shared.targets.lock().unwrap() = Some(santhra_runtime::list_targets());
     shared.publish();
     let _ = s;
 }
@@ -571,7 +571,7 @@ fn nav_row(label: &str, icon: &'static Icon, section: Section, s: &State, kit: &
         .selected(s.section == section)
         .on_select(move |s: &mut State, tx: &mut Tx| {
             if section == Section::Recognition {
-                *Shared::get().targets.lock().unwrap() = Some(audio_linux::list_targets());
+                *Shared::get().targets.lock().unwrap() = Some(santhra_runtime::list_targets());
             }
             if section == Section::History {
                 s.history.dirty = true;
@@ -670,8 +670,8 @@ pub fn start_download(id: &str) {
     shared.publish();
     let cancel = shared.download_cancel.clone();
     std::thread::spawn(move || {
-        let result = santhra_download::download_all(entry, &cancel, |progress| {
-            use santhra_download::Progress;
+        let result = santhra_models::download_all(entry, &cancel, |progress| {
+            use santhra_models::Progress;
             if cancel.load(Ordering::Relaxed) {
                 return;
             }
@@ -744,7 +744,7 @@ pub fn on_close() {
 
 /// Headless tooling scene: caption text without a running audio/ASR session.
 pub fn scene_captions(s: &mut State) {
-    use caption_core::{CaptionLine, SegmentStatus};
+    use santhra_transcript::{CaptionLine, SegmentStatus};
 
     s.section = Section::Captions;
     let shared = Shared::get();
