@@ -9,6 +9,7 @@ Linux is the only target for now; Windows, macOS, and Android are planned.
 ## Features
 
 - Real-time partial captions plus the last N finalized lines.
+- Saved transcript history with offline search and filters in the desktop app.
 - CLI for terminal use, desktop GUI with an optional floating overlay.
 - Everything runs locally: no network calls at runtime.
 - Caption state, capture, and inference are separate crates (see `docs/ARCHITECTURE.md`).
@@ -81,6 +82,12 @@ same manager with progress and cancellation.
 ```bash
 cargo run -p santhra-desktop
 ```
+
+Open **History** in the sidebar to browse saved sessions. Search matches both session titles and
+transcript text (including Chinese/Japanese phrases); time range and language filters narrow the
+list. Opening a session shows its timed segments — when opened from a search, only matching
+segments appear until you choose **Show all**. Rename and Delete live in the opened transcript;
+Delete asks for confirmation. Search and filtering are local and work offline.
 
 Settings live in `~/.config/santhra/config.toml`; delete it to reset. An unsupported saved
 language falls back to English and an incompatible/stale model id is repaired to the default

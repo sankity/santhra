@@ -1,6 +1,3 @@
-//! Local SQLite persistence for finished transcript segments. One writer thread owns
-//! the connection; reads use short-lived read-only connections.
-
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -8,12 +5,13 @@ use std::thread::{self, JoinHandle};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rusqlite::types::Value;
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params, params_from_iter};
 use transcript_core::{
     Segment, SegmentStatus, TranscriptSegment, TranscriptSession, TranslationStatus,
 };
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 const SCHEMA_V1: &str = "
 CREATE TABLE sessions (
@@ -55,7 +53,42 @@ CREATE TABLE transcript_segments (
 CREATE INDEX transcript_segments_by_session ON transcript_segments(session_id, start_ms);
 ";
 
-/// Default database location, next to the model cache under the data dir.
+const SCHEMA_V2: &str = "
+CREATE VIRTUAL TABLE transcript_fts USING fts5(
+  source_text, translated_text,
+  content='transcript_segments', content_rowid='id',
+  tokenize='trigram'
+);
+
+CREATE TRIGGER transcript_segments_ai AFTER INSERT ON transcript_segments BEGIN
+  INSERT INTO transcript_fts(rowid, source_text, translated_text)
+  VALUES (new.id, new.source_text, new.translated_text);
+END;
+
+CREATE TRIGGER transcript_segments_ad AFTER DELETE ON transcript_segments BEGIN
+  INSERT INTO transcript_fts(transcript_fts, rowid, source_text, translated_text)
+  VALUES ('delete', old.id, old.source_text, old.translated_text);
+END;
+
+CREATE TRIGGER transcript_segments_au AFTER UPDATE ON transcript_segments BEGIN
+  INSERT INTO transcript_fts(transcript_fts, rowid, source_text, translated_text)
+  VALUES ('delete', old.id, old.source_text, old.translated_text);
+  INSERT INTO transcript_fts(rowid, source_text, translated_text)
+  VALUES (new.id, new.source_text, new.translated_text);
+END;
+
+INSERT INTO transcript_fts(transcript_fts) VALUES('rebuild');
+";
+
+#[derive(Clone, Debug, Default)]
+pub struct SessionQuery {
+    pub search: Option<String>,
+    pub language: Option<String>,
+    pub from_ms: Option<i64>,
+    pub to_ms: Option<i64>,
+    pub limit: u32,
+}
+
 pub fn db_path() -> PathBuf {
     santhra_models::data_root().join("santhra.db")
 }
@@ -128,10 +161,10 @@ impl Storage {
 
         let conn = Connection::open(path)?;
         conn.execute_batch(
-            "PRAGMA journal_mode=WAL;
+            "PRAGMA busy_timeout=5000;
+             PRAGMA journal_mode=WAL;
              PRAGMA synchronous=NORMAL;
-             PRAGMA foreign_keys=ON;
-             PRAGMA busy_timeout=5000;",
+             PRAGMA foreign_keys=ON;",
         )?;
         migrate(&conn)?;
 
@@ -175,7 +208,6 @@ impl Storage {
         })
     }
 
-    /// Persist one ASR final. `id` is assigned by SQLite and returned.
     pub fn append_final(&self, session_id: i64, segment: &Segment) -> Result<i64> {
         self.call(|reply| Command::AppendFinal {
             session_id,
@@ -204,12 +236,10 @@ impl Storage {
         self.call(|reply| Command::DeleteSession { session_id, reply })
     }
 
-    /// Close sessions left open by an interrupted run. Returns the number closed.
     pub fn recover_interrupted(&self) -> Result<usize> {
         self.call(|reply| Command::RecoverInterrupted { reply })
     }
 
-    /// `VACUUM INTO`; the destination must not exist yet.
     pub fn backup_to(&self, path: &Path) -> Result<()> {
         self.call(|reply| Command::Backup {
             path: path.to_path_buf(),
@@ -247,6 +277,58 @@ impl Storage {
             .context("list sessions")
     }
 
+    pub fn find_sessions(&self, query: &SessionQuery) -> Result<Vec<TranscriptSession>> {
+        let conn = self.reader()?;
+        let search = query.search.as_deref().filter(|s| !s.is_empty());
+        let like_term = search.map(|s| format!("%{}%", escape_like(s)));
+        let fts_term = search
+            .filter(|s| s.chars().count() >= 3)
+            .map(|s| format!("\"{}\"", s.replace('"', "\"\"")));
+
+        let search_clause = if fts_term.is_some() {
+            "AND (s.title LIKE ?5 ESCAPE '\\'
+                 OR s.id IN (SELECT rowid FROM transcript_fts WHERE transcript_fts MATCH ?6)
+                 OR s.id IN (SELECT session_id FROM transcript_segments
+                             WHERE source_text LIKE ?5 ESCAPE '\\'))"
+        } else if like_term.is_some() {
+            "AND (s.title LIKE ?5 ESCAPE '\\'
+                 OR s.id IN (SELECT session_id FROM transcript_segments
+                             WHERE source_text LIKE ?5 ESCAPE '\\'))"
+        } else {
+            ""
+        };
+        let sql = format!(
+            "SELECT s.id, s.title, s.created_at_ms, s.updated_at_ms, s.ended_at_ms,
+                    s.source_language, s.target_language, s.model_id, s.source_id
+             FROM sessions s
+             WHERE (?1 IS NULL OR s.source_language = ?1)
+               AND (?2 IS NULL OR s.updated_at_ms >= ?2)
+               AND (?3 IS NULL OR s.updated_at_ms < ?3)
+               {search_clause}
+             ORDER BY s.updated_at_ms DESC, s.id DESC LIMIT ?4"
+        );
+        let mut values = vec![
+            query
+                .language
+                .as_deref()
+                .map(|s| Value::Text(s.to_owned()))
+                .unwrap_or(Value::Null),
+            query.from_ms.map(Value::Integer).unwrap_or(Value::Null),
+            query.to_ms.map(Value::Integer).unwrap_or(Value::Null),
+            Value::Integer(if query.limit == 0 { 200 } else { query.limit } as i64),
+        ];
+        if let Some(term) = like_term {
+            values.push(Value::Text(term));
+        }
+        if let Some(term) = fts_term {
+            values.push(Value::Text(term));
+        }
+        let mut stmt = conn.prepare(&sql)?;
+        stmt.query_map(params_from_iter(values), session_from_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .context("search sessions")
+    }
+
     pub fn segments(&self, session_id: i64) -> Result<Vec<TranscriptSegment>> {
         let conn = self.reader()?;
         let mut stmt = conn.prepare(
@@ -276,12 +358,24 @@ fn migrate(conn: &Connection) -> Result<()> {
     match version {
         0 => {
             conn.execute_batch(SCHEMA_V1).context("create schema v1")?;
-            conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            conn.execute_batch(SCHEMA_V2).context("create schema v2")?;
         }
+        1 => conn
+            .execute_batch(SCHEMA_V2)
+            .context("upgrade to schema v2")?,
         SCHEMA_VERSION => {}
         newer => bail!("database schema v{newer} is newer than this build (v{SCHEMA_VERSION})"),
     }
+    if version < SCHEMA_VERSION {
+        conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    }
     Ok(())
+}
+
+fn escape_like(s: &str) -> String {
+    s.replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
 }
 
 fn run_writer(mut conn: Connection, rx: Receiver<Command>) {
@@ -391,7 +485,6 @@ fn insert_session(
 
 fn insert_final(conn: &mut Connection, session_id: i64, segment: &Segment) -> Result<i64> {
     let now = now_ms();
-    // `id` is assigned by SQLite; `from_segment` is only used to map the ASR fields.
     let row = TranscriptSegment::from_segment(session_id, 0, segment, now);
     let tx = conn.transaction()?;
     tx.execute(
@@ -638,6 +731,171 @@ mod tests {
             )
             .unwrap();
         assert_eq!(count, 1);
+    }
+
+    fn find(search: &str, storage: &Storage) -> Vec<TranscriptSession> {
+        storage
+            .find_sessions(&SessionQuery {
+                search: Some(search.into()),
+                limit: 20,
+                ..SessionQuery::default()
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn fts_finds_latin_and_cjk_substrings() {
+        let (_dir, path) = temp_db();
+        let storage = Storage::open(&path).unwrap();
+        let session = storage
+            .create_session("A tab", "m", "default", None)
+            .unwrap();
+        storage
+            .append_final(session.id, &segment("the quick brown fox", 0, Some(10)))
+            .unwrap();
+        storage
+            .append_final(session.id, &segment("今天天气很好", 10, Some(20)))
+            .unwrap();
+        for term in ["quick", "uick bro", "天气很"] {
+            let found = find(term, &storage);
+            assert_eq!(found.len(), 1, "term {term}");
+            assert_eq!(found[0].id, session.id);
+        }
+    }
+
+    #[test]
+    fn short_query_uses_like_fallback() {
+        let (_dir, path) = temp_db();
+        let storage = Storage::open(&path).unwrap();
+        let session = storage
+            .create_session("A tab", "m", "default", None)
+            .unwrap();
+        storage
+            .append_final(session.id, &segment("今天天气很好", 0, Some(10)))
+            .unwrap();
+        assert_eq!(find("天气", &storage).len(), 1);
+        assert_eq!(find("ui", &storage).len(), 0);
+        storage
+            .append_final(session.id, &segment("quick", 10, Some(20)))
+            .unwrap();
+        assert_eq!(find("ui", &storage).len(), 1);
+        assert!(find("%", &storage).is_empty(), "LIKE wildcards are escaped");
+    }
+
+    #[test]
+    fn filters_by_language_and_time() {
+        let (_dir, path) = temp_db();
+        let storage = Storage::open(&path).unwrap();
+        let en = storage
+            .create_session("en tab", "m", "default", Some("en".into()))
+            .unwrap();
+        let id = storage
+            .create_session("id tab", "m", "default", Some("id".into()))
+            .unwrap();
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute(
+                "UPDATE sessions SET updated_at_ms = 1000 WHERE id = ?1",
+                params![en.id],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE sessions SET updated_at_ms = 9000 WHERE id = ?1",
+                params![id.id],
+            )
+            .unwrap();
+        }
+
+        let only_en = storage
+            .find_sessions(&SessionQuery {
+                language: Some("en".into()),
+                limit: 20,
+                ..SessionQuery::default()
+            })
+            .unwrap();
+        assert_eq!(only_en.len(), 1);
+        assert_eq!(only_en[0].id, en.id);
+
+        let recent = storage
+            .find_sessions(&SessionQuery {
+                from_ms: Some(5000),
+                limit: 20,
+                ..SessionQuery::default()
+            })
+            .unwrap();
+        assert_eq!(recent.len(), 1);
+        assert_eq!(recent[0].id, id.id);
+
+        let empty = storage
+            .find_sessions(&SessionQuery {
+                to_ms: Some(5000),
+                limit: 20,
+                ..SessionQuery::default()
+            })
+            .unwrap();
+        assert_eq!(empty.len(), 1);
+        assert_eq!(empty[0].id, en.id);
+    }
+
+    #[test]
+    fn rename_updates_title_search() {
+        let (_dir, path) = temp_db();
+        let storage = Storage::open(&path).unwrap();
+        let session = storage
+            .create_session("before", "m", "default", None)
+            .unwrap();
+        assert_eq!(find("before", &storage).len(), 1);
+        storage.rename_session(session.id, "after").unwrap();
+        assert!(find("before", &storage).is_empty());
+        assert_eq!(find("after", &storage).len(), 1);
+    }
+
+    #[test]
+    fn deleted_session_disappears_from_search() {
+        let (_dir, path) = temp_db();
+        let storage = Storage::open(&path).unwrap();
+        let session = storage
+            .create_session("doomed", "m", "default", None)
+            .unwrap();
+        storage
+            .append_final(session.id, &segment("needle in haystack", 0, Some(10)))
+            .unwrap();
+        assert_eq!(find("needle", &storage).len(), 1);
+        storage.delete_session(session.id).unwrap();
+        assert!(find("needle", &storage).is_empty());
+    }
+
+    #[test]
+    fn v1_database_upgrades_and_backfills_fts() {
+        let (_dir, path) = temp_db();
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(SCHEMA_V1).unwrap();
+            conn.pragma_update(None, "user_version", 1).unwrap();
+            let now = now_ms();
+            conn.execute(
+                "INSERT INTO sessions (id, title, created_at_ms, updated_at_ms, ended_at_ms,
+                                       source_language, target_language, model_id, source_id)
+                 VALUES (1, 'legacy', ?1, ?1, ?1, NULL, NULL, 'm', 'default')",
+                params![now],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO transcript_segments (session_id, source_text, translated_text,
+                        source_language, target_language, start_ms, end_ms, speaker_id,
+                        status, confidence, translation_status, updated_at_ms, revision)
+                 VALUES (1, 'legacy needle', NULL, NULL, NULL, 0, NULL, NULL, 1, NULL, 0, ?1, 1)",
+                params![now],
+            )
+            .unwrap();
+        }
+        let storage = Storage::open(&path).unwrap();
+        assert_eq!(find("needle", &storage).len(), 1);
+        let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let version: i64 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
     }
 
     #[test]

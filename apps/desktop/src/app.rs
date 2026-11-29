@@ -13,8 +13,10 @@ use rune_kit::{
     Kit, Loader, ScrollBar, Sidebar, SidebarRow, SidebarSection, Switch, Toolbar, glyphs, root,
     shell::{PaneState, SplitView},
 };
+use santhra_storage::Storage;
 use speech_sherpa::ModelKind;
 
+use crate::history_view::HistoryState;
 use crate::settings::Settings;
 
 pub struct FontChoice {
@@ -48,6 +50,7 @@ pub struct Shared {
     pub running: AtomicBool,
     pub font: Mutex<FontChoice>,
     pub repaint_until: Mutex<Option<Instant>>,
+    pub history_db: Mutex<Option<Storage>>,
 }
 
 impl Shared {
@@ -72,6 +75,7 @@ impl Shared {
                 model_ok: AtomicBool::new(model_ok),
                 running: AtomicBool::new(false),
                 repaint_until: Mutex::new(None),
+                history_db: Mutex::new(None),
                 font,
             }
         })
@@ -139,9 +143,18 @@ pub fn leaked_family(name: &str) -> &'static str {
     Box::leak(name.to_owned().into_boxed_str())
 }
 
+pub fn with_history<T>(f: impl FnOnce(&Storage) -> anyhow::Result<T>) -> anyhow::Result<T> {
+    let mut db = Shared::get().history_db.lock().unwrap();
+    if db.is_none() {
+        *db = Some(Storage::open_default()?);
+    }
+    f(db.as_ref().expect("database just opened"))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
     Captions,
+    History,
     Recognition,
     Appearance,
     About,
@@ -166,6 +179,7 @@ pub struct State {
     pub source_combo: ComboboxState,
     pub language_combo: ComboboxState,
     pub model_combo: ComboboxState,
+    pub history: HistoryState,
 }
 
 impl State {
@@ -198,6 +212,7 @@ impl State {
             source_combo: ComboboxState::default(),
             language_combo: ComboboxState::default(),
             model_combo: ComboboxState::default(),
+            history: HistoryState::default(),
         }
     }
 }
@@ -264,6 +279,7 @@ pub fn poll_main(s: &mut State, _: f64, tx: &mut rune::Tx) -> bool {
                         "Idle".into()
                     };
                     s.session = None;
+                    s.history.dirty = true;
                     Shared::get().running.store(false, Ordering::Relaxed);
                 }
                 Message::Failed(err) => {
@@ -281,8 +297,12 @@ pub fn poll_main(s: &mut State, _: f64, tx: &mut rune::Tx) -> bool {
     if message_changed {
         Shared::get().publish();
     }
+    let history_loaded = s.section == Section::History && s.history.dirty && {
+        crate::history_view::refresh(s);
+        true
+    };
     let external = seen_revision(s);
-    message_changed || external
+    message_changed || history_loaded || external
 }
 
 pub fn poll_readonly(s: &mut State, _: f64, tx: &mut rune::Tx) -> bool {
@@ -380,6 +400,7 @@ pub fn view_main(s: &State, cx: &mut Cx<State>) -> El {
 
     let content = match s.section {
         Section::Captions => captions_body(s, shared, &settings, &kit, narrow),
+        Section::History => crate::history_view::history_body(s, &kit, &mut overlays, narrow),
         Section::Recognition => {
             crate::settings_view::recognition_body(s, &settings, &kit, &mut overlays, narrow)
         }
@@ -447,6 +468,7 @@ fn header(s: &State, kit: &Kit, running: bool, failed: bool) -> Toolbar {
 fn section_title(section: Section) -> &'static str {
     match section {
         Section::Captions => "Captions",
+        Section::History => "History",
         Section::Recognition => "Recognition",
         Section::Appearance => "Appearance",
         Section::About => "About",
@@ -507,13 +529,21 @@ fn sidebar(s: &State, kit: &Kit, settings: &Settings, running: bool, model_ok: b
 }
 
 fn view_section(s: &State, kit: &Kit) -> SidebarSection {
-    SidebarSection::new("View").row(
-        SidebarRow::new("Captions")
-            .icon(&glyphs::MIC)
-            .selected(s.section == Section::Captions)
-            .on_select(|s: &mut State, _: &mut Tx| s.section = Section::Captions)
-            .build(kit),
-    )
+    SidebarSection::new("View")
+        .row(
+            SidebarRow::new("Captions")
+                .icon(&glyphs::MIC)
+                .selected(s.section == Section::Captions)
+                .on_select(|s: &mut State, _: &mut Tx| s.section = Section::Captions)
+                .build(kit),
+        )
+        .row(nav_row(
+            "History",
+            &glyphs::FILE_TEXT,
+            Section::History,
+            s,
+            kit,
+        ))
 }
 
 fn settings_section(s: &State, kit: &Kit) -> SidebarSection {
@@ -539,11 +569,15 @@ fn nav_row(label: &str, icon: &'static Icon, section: Section, s: &State, kit: &
     SidebarRow::new(label)
         .icon(icon)
         .selected(s.section == section)
-        .on_select(move |s: &mut State, _: &mut Tx| {
+        .on_select(move |s: &mut State, tx: &mut Tx| {
             if section == Section::Recognition {
                 *Shared::get().targets.lock().unwrap() = Some(audio_linux::list_targets());
             }
+            if section == Section::History {
+                s.history.dirty = true;
+            }
             s.section = section;
+            tx.instant();
         })
         .build(kit)
 }
@@ -753,6 +787,11 @@ pub fn scene_appearance(s: &mut State) {
 
 pub fn scene_about(s: &mut State) {
     s.section = Section::About;
+}
+
+pub fn scene_history(s: &mut State) {
+    s.section = Section::History;
+    s.history.dirty = true;
 }
 
 /// Headless tooling scene: open the Font dropdown.

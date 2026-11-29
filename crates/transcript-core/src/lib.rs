@@ -49,9 +49,6 @@ pub struct TranscriptSegment {
 }
 
 impl TranscriptSegment {
-    /// Map a final `Segment` from the ASR boundary into a persistable row.
-    /// `id` and `updated_at_ms` come from the caller because the storage layer
-    /// assigns both at insert time.
     pub fn from_segment(session_id: i64, id: i64, segment: &Segment, updated_at_ms: i64) -> Self {
         Self {
             id,

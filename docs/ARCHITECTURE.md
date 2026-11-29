@@ -12,11 +12,11 @@ is in `README.md`. This is the only developer document.
 | `audio-linux` | 498 | PipeWire capture, sink/app enumeration, mono downmix: `Target`, `Capture`, `spawn`, `list_targets`, `resolve_target`, `to_mono` | `app-core`, CLI, desktop | `pipewire`, `serde_json` | 8 |
 | `caption-core` | 268 | Partial + last-N timed finals: `Captions`, `CaptionSnapshot`, `CaptionLine`, `CaptionEvent`, `Segment`, `SegmentStatus` | `app-core`, CLI, desktop, `speech-sherpa`, `transcript-core` | none | 9 |
 | `transcript-core` | 156 | Persistable transcript domain: `TranscriptSession`, `TranscriptSegment`, `Speaker`, `TranslationStatus`, `TranscriptEvent`, re-exports `Segment` | `santhra-storage` | `caption-core` | 4 |
-| `santhra-storage` | 657 | SQLite persistence: `Storage`, `db_path`, session CRUD, `append_final`, `recover_interrupted`, `backup_to` | `app-core`, later history/export | `rusqlite` (bundled), `transcript-core`, `santhra-models` | 7 |
+| `santhra-storage` | 929 | SQLite persistence: `Storage`, `db_path`, session CRUD, `append_final`, `find_sessions` (FTS5), `recover_interrupted`, `backup_to` | `app-core`, desktop, later export | `rusqlite` (bundled), `transcript-core`, `santhra-models` | 13 |
 | `app-core` | 264 | Capture + ASR threads, session lifecycle, messages, transcript writes: `Session`, `SessionOptions`, `Message` | CLI, desktop | `audio-linux`, `caption-core`, `speech-sherpa`, `santhra-storage` | 2 |
 | `santhra-download` | 151 | Downloads with progress/cancel: `download_all`, `Progress` | CLI, desktop | `santhra-models`, `ureq`, `sha2` | 2 |
 | `santhra-cli` | 650 | `live` (with `--no-save`), `transcribe`, `transcribe-batch`, `models *` | end users | all core crates, `clap`, `serde_json` | via scripts |
-| `santhra-desktop` | 2225 | Rune UI, settings, overlay, pickers | end users | all core crates, `rune`, `rune-kit`, `toml` | 16 |
+| `santhra-desktop` | 2797 | Rune UI, settings, overlay, pickers, history/search | end users | all core crates, `rune`, `rune-kit`, `toml` | 16 |
 
 Live path:
 
@@ -99,7 +99,7 @@ Verified against `Cargo.lock` and `apps/desktop/Cargo.toml`; later phases reuse 
 | Tray | `rune::Tray`, `TraySpec`, `TrayEvent` | no | 5 |
 | Global shortcuts | `El::global_shortcut`, `global_shortcut_named` | no | 5 |
 | Notifications / i18n | `rune-notify`, `rune-i18n` (separate crates, same rev) | no | 5 |
-| List virtualization | `El::virtualize`, `El::virtual_rows`, `El::virtual_items` | no | 1.3 |
+| List virtualization | `El::virtualize`, `El::virtual_rows`, `El::virtual_items` | yes (transcript segments) | 1.3 |
 
 Caveats: `drag_resize_window` is ignored in overlays; `OverlayHandle::resize` works
 programmatically. No verified Rune UI path for Android exists in this rev.
@@ -126,7 +126,7 @@ time (including Android JNI libs), so CI needs network on a cold cache. `DOCS_RS
 | WAL / pragmas | `PRAGMA journal_mode=WAL`, `synchronous=NORMAL`, `foreign_keys=ON` | yes | 1.2 |
 | Backup | `VACUUM INTO` | yes | 1.2 |
 | Migrations | `PRAGMA user_version` (no migration crate) | yes | 1.2 |
-| FTS5 (`unicode61`, `trigram`) | bundled build defines `SQLITE_ENABLE_FTS5` | no | 1.3 |
+| FTS5 (`unicode61`, `trigram`) | bundled build defines `SQLITE_ENABLE_FTS5` | yes (`trigram`) | 1.3 |
 
 MSRV 1.89 (workspace pins 1.99.1). `bundled` compiles SQLite from source in ~30–60 s on a cold
 cache and needs no system SQLite package; CI already has a C compiler.
@@ -273,14 +273,36 @@ impl Storage {
     pub fn backup_to(&self, path: &Path) -> Result<()>;   // VACUUM INTO
     pub fn session(&self, id: i64) -> Result<Option<TranscriptSession>>;
     pub fn sessions(&self, limit: u32) -> Result<Vec<TranscriptSession>>;
+    pub fn find_sessions(&self, query: &SessionQuery) -> Result<Vec<TranscriptSession>>;
     pub fn segments(&self, session_id: i64) -> Result<Vec<TranscriptSegment>>;
+}
+
+pub struct SessionQuery {           // Default = all sessions, limit 200
+    pub search: Option<String>,    // titles + transcript text
+    pub language: Option<String>,
+    pub from_ms: Option<i64>,      // inclusive, over updated_at_ms
+    pub to_ms: Option<i64>,        // exclusive
+    pub limit: u32,
 }
 ```
 
-DB at `~/.local/share/santhra/santhra.db` (or `XDG_DATA_HOME`), mode `0600`, WAL, schema v1
-(`sessions`, `transcript_segments`, `speakers`). `app-core` creates a session after the model
-loads and appends only finals that `caption-core` accepted; `CLI live --no-save` opts out.
-`transcribe`/`transcribe-batch` never touch the DB.
+DB at `~/.local/share/santhra/santhra.db` (or `XDG_DATA_HOME`), mode `0600`, WAL, schema v2
+(`sessions`, `transcript_segments`, `speakers`, `transcript_fts` + triggers). v2 adds an FTS5
+external-content table tokenized with `trigram` (Latin and CJK substrings); terms under three
+characters fall back to `LIKE`, and titles always use `LIKE`. v1 databases upgrade and rebuild
+the index on open. `app-core` creates a session after the model loads and appends only finals
+that `caption-core` accepted; `CLI live --no-save` opts out. `transcribe`/`transcribe-batch`
+never touch the DB.
+
+### History UI (Phase 1.3)
+
+`apps/desktop/src/history_view.rs` owns `HistoryState` and both views. The session list is capped
+at 200 rows (eager); opening a session loads its segments and renders them with
+`El::virtual_rows` inside a `.scroll()` viewport, so long transcripts only build visible rows.
+Search, time-range (all / 24 h / 7 d / 30 d) and language filters set `dirty`; `poll_main` runs
+`find_sessions` on the next frame and views stay read-only. Rename is inline; Delete uses a
+`Dialog` confirmation. The desktop lazily opens its own `Storage` handle in `Shared::history_db`
+for reads and these two writes (the ASR thread keeps its own handle).
 
 ## 6. Known coupling and gaps
 
@@ -291,10 +313,11 @@ loads and appends only finals that `caption-core` accepted; `CLI live --no-save`
 | Legacy `Language` (4) beside `SpeechLanguage` (10) in the catalog | registry refactor for categories/translation | Phase 2/3 |
 | `chunk_ms` now flows from `SessionOptions`/`Settings` | latency presets still need UI knobs | Phase 3.3 |
 | `app-core` now depends on `santhra-storage` | live sessions write to SQLite on every final | accepted in 1.2 |
-| No DB path setting or transcript UI until 1.3 | users can only opt out with `live --no-save` | Phase 1.3 |
+| No DB path setting | DB location follows `data_root()`; CLI can only opt out with `live --no-save` | phase 5+ |
+| Desktop opens a second `Storage` handle | two writer connections in one process; WAL + `busy_timeout` cover normal use | share one `Arc<Storage>` if contention appears |
 | Downloads have no HTTP range resume | interrupted file restarts at byte 0 | Phase 2.4 |
 
-Also missing: history/search/export/editing UI (Phase 1.3–1.5), translation (Phase 2),
+Also missing: export/editing UI (Phase 1.4–1.5), translation (Phase 2),
 VAD/LID/punctuation/diarization integration (Phase 3), Mac/Windows/Android audio (Phase 4–6).
 `start_on_launch` is stored and toggled but never read. `list_targets()` blocks up to 2 s on
 the UI thread. The overlay uses a transparent `WindowSpec`, not `rune::Overlay`.
@@ -339,3 +362,9 @@ the UI thread. The overlay uses a transparent `WindowSpec`, not `rune::Overlay`.
    schema migrations via `PRAGMA user_version`, backups via `VACUUM INTO`, DB mode `0600`.
    Only final segments accepted by `caption-core` are written; a DB error is logged but never
    stops captioning. Interrupted sessions are closed on the next session start, not deleted.
+9. **History search (Phase 1.3).** FTS5 uses `trigram` because bundled `unicode61` does not
+   tokenize CJK; queries under three characters use `LIKE` with escaped wildcards. Search filters
+   the session list; opening a session from a search shows only matching segments until the user
+   asks for all of them. Session times are relative (`SystemTime` only), so no date crate is
+   needed. The desktop accepts a second writer connection rather than refactoring `app-core`;
+   revisit only if SQLite ever reports contention.

@@ -1,4 +1,5 @@
 mod app;
+mod history_view;
 mod overlay;
 mod settings;
 mod settings_view;
@@ -39,6 +40,7 @@ fn main_spec() -> AppSpec<State> {
         }),
         scenes: &[
             ("captions", app::scene_captions),
+            ("history", app::scene_history),
             ("recognition", app::scene_recognition),
             ("appearance", app::scene_appearance),
             ("about", app::scene_about),

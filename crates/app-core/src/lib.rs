@@ -97,7 +97,6 @@ impl Session {
                     show_partial: opts.show_partial,
                 });
 
-                // A database failure must never stop captioning.
                 let mut storage = None;
                 let mut session_id = None;
                 if opts.save_transcripts {

@@ -3681,9 +3681,11 @@ dependencies = [
  "rune-kit",
  "santhra-download",
  "santhra-models",
+ "santhra-storage",
  "serde",
  "speech-sherpa",
  "toml",
+ "transcript-core",
 ]
 
 [[package]]
