@@ -609,6 +609,19 @@ fn transcript_body(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
             .visible
             .iter()
             .all(|seg| s.history.selected.contains(&seg.id));
+    let edit_actions = if s.history.editing.is_some() {
+        row()
+            .gap(8.0)
+            .center_y()
+            .child(Button::new("Save").on_press(save_edit).build(kit))
+            .child(
+                Button::new("Cancel")
+                    .on_press(|s: &mut State| s.history.editing = None)
+                    .build(kit),
+            )
+    } else {
+        el()
+    };
 
     let mut header = col().w_full().gap(6.0).child(
         row().gap(8.0).center_y().flex_wrap().child(
@@ -687,6 +700,7 @@ fn transcript_body(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
                         })
                         .build(kit),
                 )
+                .child(edit_actions)
                 .child(
                     Button::new("Rename")
                         .on_press(|s: &mut State| {
@@ -813,7 +827,7 @@ fn transcript_body(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
         .growth(GrowthSpec::default())
         .virtual_rows(
             open.visible.len(),
-            48.0,
+            64.0,
             |s: &State, i| {
                 format!(
                     "seg-{}",
@@ -832,53 +846,53 @@ fn transcript_body(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
                     .as_ref()
                     .is_some_and(|(edit_id, _)| *edit_id == id);
                 let kit = Kit::neutral(true);
-                let mut body = row()
+                let checkbox = Checkbox::new(selected)
+                    .label("Select segment")
+                    .hide_label()
+                    .on_toggle(move |s: &mut State| toggle_selection(s, id))
+                    .build(&kit);
+                let stamp = text(clock(seg.start_ms))
+                    .font(kit.ty.small)
+                    .color(kit.c.text_faint)
+                    .min_w(48.0);
+                let star_icon = if bookmarked {
+                    &glyphs::STAR_FILLED
+                } else {
+                    &glyphs::STAR
+                };
+                let star = IconButton::new(star_icon)
+                    .on_press(move |s: &mut State| toggle_bookmark(s, id))
+                    .build(&kit);
+                let edit_text = seg.source_text.clone();
+                let edit_button = IconButton::new(&glyphs::CURSOR_TEXT)
+                    .on_press(move |s: &mut State| {
+                        s.history.editing = Some((id, TextEdit::new(edit_text.clone())));
+                    })
+                    .build(&kit);
+                let editor = if editing {
+                    rune::text_input(
+                        &s.history.editing.as_ref().expect("editing").1,
+                        Shared::get().caption_style(false),
+                    )
+                    .on_edit(|s: &mut State| &mut s.history.editing.as_mut().expect("editing").1)
+                    .caret(kit.c.text_base, kit.selection())
+                    .on_submit(|s: &mut State, _| save_edit(s))
+                } else {
+                    text(seg.source_text.clone())
+                };
+                row()
                     .key(id.to_string())
                     .w_full()
                     .gap(12.0)
                     .items_start()
+                    .child(checkbox)
+                    .child(stamp)
                     .child(
-                        Checkbox::new(selected)
-                            .label("Select segment")
-                            .hide_label()
-                            .on_toggle(move |s: &mut State| toggle_selection(s, id))
-                            .build(&kit),
-                    )
-                    .child(
-                        text(clock(seg.start_ms))
-                            .font(kit.ty.small)
-                            .color(kit.c.text_faint)
-                            .min_w(48.0),
-                    );
-                body = if editing {
-                    let input = TextInput::new(&s.history.editing.as_ref().expect("editing").1)
-                        .placeholder("Segment text")
-                        .on_edit(|s: &mut State| {
-                            &mut s.history.editing.as_mut().expect("editing").1
-                        })
-                        .on_submit(|s: &mut State, _| save_edit(s))
-                        .build(&kit)
-                        .grow(1.0);
-                    body.child(
-                        row()
-                            .gap(8.0)
-                            .center_y()
-                            .flex_wrap()
-                            .child(input)
-                            .child(Button::new("Save").on_press(save_edit).build(&kit))
-                            .child(
-                                Button::new("Cancel")
-                                    .on_press(|s: &mut State| {
-                                        s.history.editing = None;
-                                    })
-                                    .build(&kit),
-                            ),
-                    )
-                } else {
-                    body.child(
-                        text(seg.source_text.clone())
-                            .wrap()
-                            .font(Shared::get().caption_style(false))
+                        editor
+                            .wrap_anywhere()
+                            .shrink()
+                            .grow(1.0)
+                            .min_w(0.0)
                             .color(kit.c.text_base),
                     )
                     .child({
@@ -889,25 +903,8 @@ fn transcript_body(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
                             })
                             .build(&kit)
                     })
-                };
-                body.child({
-                    let star = if bookmarked {
-                        &glyphs::STAR_FILLED
-                    } else {
-                        &glyphs::STAR
-                    };
-                    IconButton::new(star)
-                        .on_press(move |s: &mut State| toggle_bookmark(s, id))
-                        .build(&kit)
-                })
-                .child({
-                    let edit_text = seg.source_text.clone();
-                    IconButton::new(&glyphs::CURSOR_TEXT)
-                        .on_press(move |s: &mut State| {
-                            s.history.editing = Some((id, TextEdit::new(edit_text.clone())));
-                        })
-                        .build(&kit)
-                })
+                    .child(star)
+                    .child(edit_button)
             },
         );
 
