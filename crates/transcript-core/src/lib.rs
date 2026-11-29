@@ -11,6 +11,15 @@ pub struct TranscriptSession {
     pub target_language: Option<String>,
     pub model_id: String,
     pub source_id: String,
+    pub notes: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Bookmark {
+    pub id: i64,
+    pub session_id: i64,
+    pub segment_id: i64,
+    pub created_at_ms: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]

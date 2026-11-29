@@ -104,6 +104,12 @@ In an opened transcript, use **Export** to save TXT, Markdown, JSON, SRT or WebV
 system Save dialog. **Copy all** copies the whole transcript as timed text, and the copy icon on a
 segment copies just that line.
 
+The pencil icon edits a segment's text; its timing is never changed. Use the star to bookmark a
+line and **Bookmarks only** to show just those lines. Checkboxes select multiple segments for
+**Copy selected** or **Bookmark selected**; selection does not change what Export writes (always
+the full transcript). **Notes** stores free-form text for the session and is included in JSON
+export. Bookmarks and notes survive a restart.
+
 Settings live in `~/.config/santhra/config.toml`; delete it to reset. An unsupported saved
 language falls back to English and an incompatible/stale model id is repaired to the default
 for the selected language. Fonts come from fontconfig (`~/.local/share/fonts` after `fc-cache -f`).

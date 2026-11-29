@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rune::{
@@ -5,8 +6,9 @@ use rune::{
     row, text,
 };
 use rune_kit::{
-    Badge, BadgeVariant, Button, ButtonVariant, Combobox, ComboboxOption, ComboboxState, Dialog,
-    IconButton, Kit, ScrollBar, SegmentedControl, Select, TextInput, glyphs,
+    Badge, BadgeVariant, Button, ButtonVariant, Checkbox, Combobox, ComboboxOption, ComboboxState,
+    Dialog, IconButton, Kit, ScrollBar, SegmentedControl, Select, Switch, TextArea, TextInput,
+    glyphs,
 };
 use santhra_models::speech_languages;
 use santhra_storage::SessionQuery;
@@ -34,7 +36,13 @@ pub struct HistoryState {
     pub dirty: bool,
     pub error: Option<String>,
     pub export_open: bool,
-    pub export_notice: Option<String>,
+    pub notice: Option<String>,
+    pub editing: Option<(i64, TextEdit)>,
+    pub selected: HashSet<i64>,
+    pub bookmarks: HashSet<i64>,
+    pub bookmarks_only: bool,
+    pub notes: TextEdit,
+    pub notes_open: bool,
     pub open: Option<OpenTranscript>,
 }
 
@@ -114,17 +122,23 @@ pub fn refresh(s: &mut State) {
 }
 
 fn open_session(s: &mut State, id: i64) {
-    let result = with_history(|db| Ok((db.session(id)?, db.segments(id)?)));
+    let result = with_history(|db| Ok((db.session(id)?, db.segments(id)?, db.bookmarks(id)?)));
     match result {
-        Ok((Some(session), segments)) => {
+        Ok((Some(session), segments, bookmarks)) => {
             let query = s.history.query.text.trim().to_owned();
             let filter = (!query.is_empty()).then(|| query.to_lowercase());
             let visible = matching(&segments, filter.as_deref())
                 .into_iter()
                 .cloned()
                 .collect();
-            s.history.export_notice = None;
+            s.history.notice = None;
             s.history.export_open = false;
+            s.history.editing = None;
+            s.history.selected.clear();
+            s.history.bookmarks = bookmarks.into_iter().map(|b| b.segment_id).collect();
+            s.history.bookmarks_only = false;
+            s.history.notes = TextEdit::new(session.notes.clone());
+            s.history.notes_open = false;
             s.history.open = Some(OpenTranscript {
                 session,
                 segments,
@@ -136,7 +150,7 @@ fn open_session(s: &mut State, id: i64) {
                 confirm_delete: false,
             });
         }
-        Ok((None, _)) => {
+        Ok((None, _, _)) => {
             s.history.dirty = true;
             s.history.error = Some("That transcript no longer exists".into());
         }
@@ -180,7 +194,161 @@ fn delete_session(s: &mut State) {
 fn show_all(s: &mut State) {
     if let Some(open) = &mut s.history.open {
         open.show_all = true;
-        open.visible = open.segments.clone();
+    }
+    apply_filter(s);
+}
+
+fn apply_filter(s: &mut State) {
+    let bookmarks = s.history.bookmarks.clone();
+    let bookmarks_only = s.history.bookmarks_only;
+    let Some(open) = &mut s.history.open else {
+        return;
+    };
+    let query = match (&open.filter, open.show_all) {
+        (Some(q), false) => Some(q.clone()),
+        _ => None,
+    };
+    open.visible = open
+        .segments
+        .iter()
+        .filter(|seg| {
+            query
+                .as_ref()
+                .is_none_or(|q| seg.source_text.to_lowercase().contains(q))
+        })
+        .filter(|seg| !bookmarks_only || bookmarks.contains(&seg.id))
+        .cloned()
+        .collect();
+}
+
+fn refresh_bookmarks(s: &mut State) {
+    let Some(session_id) = s.history.open.as_ref().map(|open| open.session.id) else {
+        return;
+    };
+    match with_history(|db| db.bookmarks(session_id)) {
+        Ok(items) => {
+            s.history.bookmarks = items.into_iter().map(|b| b.segment_id).collect();
+        }
+        Err(err) => s.history.notice = Some(format!("{err:#}")),
+    }
+}
+
+fn toggle_bookmark(s: &mut State, segment_id: i64) {
+    let Some(session_id) = s.history.open.as_ref().map(|open| open.session.id) else {
+        return;
+    };
+    let result = if s.history.bookmarks.contains(&segment_id) {
+        with_history(|db| db.remove_bookmark(session_id, segment_id))
+    } else {
+        with_history(|db| db.add_bookmark(session_id, segment_id))
+    };
+    match result {
+        Ok(()) => {
+            refresh_bookmarks(s);
+            apply_filter(s);
+        }
+        Err(err) => s.history.notice = Some(format!("{err:#}")),
+    }
+}
+
+fn toggle_selection(s: &mut State, segment_id: i64) {
+    if !s.history.selected.remove(&segment_id) {
+        s.history.selected.insert(segment_id);
+    }
+}
+
+fn toggle_select_all(s: &mut State) {
+    let Some(open) = &s.history.open else { return };
+    let all = !open.visible.is_empty()
+        && open
+            .visible
+            .iter()
+            .all(|seg| s.history.selected.contains(&seg.id));
+    if all {
+        s.history.selected.clear();
+    } else {
+        for seg in &open.visible {
+            s.history.selected.insert(seg.id);
+        }
+    }
+}
+
+fn copy_selected(s: &mut State, tx: &mut Tx) {
+    let Some(open) = &s.history.open else { return };
+    let selected: Vec<TranscriptSegment> = open
+        .segments
+        .iter()
+        .filter(|seg| s.history.selected.contains(&seg.id))
+        .cloned()
+        .collect();
+    if selected.is_empty() {
+        s.history.notice = Some("No segments selected".into());
+        return;
+    }
+    tx.copy(transcript_export::render(
+        ExportFormat::Txt,
+        &open.session,
+        &selected,
+    ));
+}
+
+fn bookmark_selected(s: &mut State) {
+    let ids: Vec<i64> = s.history.selected.iter().copied().collect();
+    let Some(session_id) = s.history.open.as_ref().map(|open| open.session.id) else {
+        return;
+    };
+    for id in ids {
+        if let Err(err) = with_history(|db| db.add_bookmark(session_id, id)) {
+            s.history.notice = Some(format!("{err:#}"));
+            return;
+        }
+    }
+    refresh_bookmarks(s);
+    apply_filter(s);
+    s.history.notice = Some("Bookmarks added".into());
+}
+
+fn save_edit(s: &mut State) {
+    let Some((id, edit)) = &s.history.editing else {
+        return;
+    };
+    let id = *id;
+    let text = edit.text.trim().to_owned();
+    if text.is_empty() {
+        s.history.notice = Some("Segment text cannot be empty".into());
+        return;
+    }
+    let update = text.clone();
+    match with_history(|db| db.update_segment_text(id, &update)) {
+        Ok(()) => {
+            if let Some(open) = &mut s.history.open
+                && let Some(seg) = open.segments.iter_mut().find(|seg| seg.id == id)
+            {
+                seg.source_text = text;
+                seg.revision += 1;
+            }
+            s.history.editing = None;
+            s.history.notice = Some("Segment updated".into());
+            apply_filter(s);
+        }
+        Err(err) => s.history.notice = Some(format!("{err:#}")),
+    }
+}
+
+fn save_notes(s: &mut State) {
+    let Some(session_id) = s.history.open.as_ref().map(|open| open.session.id) else {
+        return;
+    };
+    let notes = s.history.notes.text.clone();
+    match with_history(|db| db.set_session_notes(session_id, &notes)) {
+        Ok(()) => {
+            if let Some(open) = &mut s.history.open {
+                open.session.notes = notes;
+            }
+            s.history.notes_open = false;
+            s.history.notice = Some("Notes saved".into());
+        }
+        Err(err) => s.history.notice = Some(format!("{err:#}")),
     }
 }
 
@@ -235,16 +403,14 @@ fn save_export(s: &mut State, result: FileDialogResult, format: ExportFormat) {
                 .map(|open| transcript_export::render(format, &open.session, &open.segments));
             match rendered {
                 Some(text) => match std::fs::write(&path, text) {
-                    Ok(()) => {
-                        s.history.export_notice = Some(format!("Saved to {}", path.display()))
-                    }
-                    Err(err) => s.history.export_notice = Some(format!("Could not save: {err}")),
+                    Ok(()) => s.history.notice = Some(format!("Saved to {}", path.display())),
+                    Err(err) => s.history.notice = Some(format!("Could not save: {err}")),
                 },
-                None => s.history.export_notice = Some("Transcript is no longer open".into()),
+                None => s.history.notice = Some("Transcript is no longer open".into()),
             }
         }
         Ok(None) => {}
-        Err(err) => s.history.export_notice = Some(err.to_string()),
+        Err(err) => s.history.notice = Some(err.to_string()),
     }
 }
 
@@ -438,6 +604,11 @@ fn transcript_body(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
         open.session.source_language.as_deref().unwrap_or("unknown"),
         clock((duration / 1000).max(0) as u64),
     );
+    let all_selected = !open.visible.is_empty()
+        && open
+            .visible
+            .iter()
+            .all(|seg| s.history.selected.contains(&seg.id));
 
     let mut header = col().w_full().gap(6.0).child(
         row().gap(8.0).center_y().flex_wrap().child(
@@ -485,6 +656,38 @@ fn transcript_body(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
                 )
                 .child(Button::new("Copy all").on_press_tx(copy_all).build(kit))
                 .child(
+                    Checkbox::new(all_selected)
+                        .label("Select all")
+                        .on_toggle(|s: &mut State| toggle_select_all(s))
+                        .build(kit),
+                )
+                .child(
+                    Button::new("Copy selected")
+                        .on_press_tx(copy_selected)
+                        .build(kit),
+                )
+                .child(
+                    Button::new("Bookmark selected")
+                        .on_press(bookmark_selected)
+                        .build(kit),
+                )
+                .child(
+                    Switch::new(s.history.bookmarks_only)
+                        .label("Bookmarks only")
+                        .on_toggle(|s: &mut State| {
+                            s.history.bookmarks_only = !s.history.bookmarks_only;
+                            apply_filter(s);
+                        })
+                        .build(kit),
+                )
+                .child(
+                    Button::new("Notes")
+                        .on_press(|s: &mut State| {
+                            s.history.notes_open = true;
+                        })
+                        .build(kit),
+                )
+                .child(
                     Button::new("Rename")
                         .on_press(|s: &mut State| {
                             if let Some(open) = &mut s.history.open {
@@ -512,6 +715,13 @@ fn transcript_body(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
             .color(kit.c.text_muted)
             .truncate(),
     );
+    if !s.history.selected.is_empty() {
+        header = header.child(
+            Badge::new(format!("{} selected", s.history.selected.len()))
+                .variant(BadgeVariant::Accent)
+                .build(kit),
+        );
+    }
 
     let mut page = col()
         .key("history-transcript")
@@ -530,7 +740,7 @@ fn transcript_body(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
                 .color(kit.c.danger.fg),
         );
     }
-    if let Some(notice) = &s.history.export_notice {
+    if let Some(notice) = &s.history.notice {
         page = page.child(
             text(notice)
                 .font(kit.ty.small)
@@ -583,6 +793,20 @@ fn transcript_body(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
         )
         .build(kit, overlays);
 
+    Dialog::new("session-notes", "Session notes")
+        .open(s.history.notes_open)
+        .on_close(|s: &mut State| s.history.notes_open = false)
+        .fit()
+        .child(
+            TextArea::new(&s.history.notes)
+                .placeholder("Notes for this session")
+                .rows(6)
+                .on_edit(|s: &mut State| &mut s.history.notes)
+                .build(kit),
+        )
+        .child(Button::new("Save").on_press(save_notes).build(kit))
+        .build(kit, overlays);
+
     let rows = col()
         .key("history-segments")
         .w_full()
@@ -599,19 +823,59 @@ fn transcript_body(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
             },
             |s: &State, i| {
                 let seg = &s.history.open.as_ref().expect("open").visible[i];
+                let id = seg.id;
+                let selected = s.history.selected.contains(&id);
+                let bookmarked = s.history.bookmarks.contains(&id);
+                let editing = s
+                    .history
+                    .editing
+                    .as_ref()
+                    .is_some_and(|(edit_id, _)| *edit_id == id);
                 let kit = Kit::neutral(true);
-                row()
-                    .key(seg.id.to_string())
+                let mut body = row()
+                    .key(id.to_string())
                     .w_full()
                     .gap(12.0)
                     .items_start()
+                    .child(
+                        Checkbox::new(selected)
+                            .label("Select segment")
+                            .hide_label()
+                            .on_toggle(move |s: &mut State| toggle_selection(s, id))
+                            .build(&kit),
+                    )
                     .child(
                         text(clock(seg.start_ms))
                             .font(kit.ty.small)
                             .color(kit.c.text_faint)
                             .min_w(48.0),
+                    );
+                body = if editing {
+                    let input = TextInput::new(&s.history.editing.as_ref().expect("editing").1)
+                        .placeholder("Segment text")
+                        .on_edit(|s: &mut State| {
+                            &mut s.history.editing.as_mut().expect("editing").1
+                        })
+                        .on_submit(|s: &mut State, _| save_edit(s))
+                        .build(&kit)
+                        .grow(1.0);
+                    body.child(
+                        row()
+                            .gap(8.0)
+                            .center_y()
+                            .flex_wrap()
+                            .child(input)
+                            .child(Button::new("Save").on_press(save_edit).build(&kit))
+                            .child(
+                                Button::new("Cancel")
+                                    .on_press(|s: &mut State| {
+                                        s.history.editing = None;
+                                    })
+                                    .build(&kit),
+                            ),
                     )
-                    .child(
+                } else {
+                    body.child(
                         text(seg.source_text.clone())
                             .wrap()
                             .font(Shared::get().caption_style(false))
@@ -625,6 +889,25 @@ fn transcript_body(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
                             })
                             .build(&kit)
                     })
+                };
+                body.child({
+                    let star = if bookmarked {
+                        &glyphs::STAR_FILLED
+                    } else {
+                        &glyphs::STAR
+                    };
+                    IconButton::new(star)
+                        .on_press(move |s: &mut State| toggle_bookmark(s, id))
+                        .build(&kit)
+                })
+                .child({
+                    let edit_text = seg.source_text.clone();
+                    IconButton::new(&glyphs::CURSOR_TEXT)
+                        .on_press(move |s: &mut State| {
+                            s.history.editing = Some((id, TextEdit::new(edit_text.clone())));
+                        })
+                        .build(&kit)
+                })
             },
         );
 

@@ -11,13 +11,13 @@ is in `README.md`. This is the only developer document.
 | `speech-sherpa` | 712 | sherpa-onnx loading, streaming/offline ASR: `ModelFiles`, `AsrOptions`, `Transcriber`, `Events`, `transcribe` | `app-core`, CLI, desktop | `sherpa-onnx`, `santhra-models`, `caption-core` | 7 |
 | `audio-linux` | 498 | PipeWire capture, sink/app enumeration, mono downmix: `Target`, `Capture`, `spawn`, `list_targets`, `resolve_target`, `to_mono` | `app-core`, CLI, desktop | `pipewire`, `serde_json` | 8 |
 | `caption-core` | 269 | Partial + last-N timed finals: `Captions`, `CaptionSnapshot`, `CaptionLine`, `CaptionEvent`, `Segment`, `SegmentStatus` | `app-core`, CLI, desktop, `speech-sherpa`, `transcript-core`, `transcript-export` | `serde` | 9 |
-| `transcript-core` | 154 | Persistable transcript domain: `TranscriptSession`, `TranscriptSegment`, `Speaker`, `TranslationStatus`, `TranscriptEvent`, re-exports `Segment` | `santhra-storage`, `transcript-export` | `caption-core`, `serde` | 4 |
-| `santhra-storage` | 929 | SQLite persistence: `Storage`, `db_path`, session CRUD, `append_final`, `find_sessions` (FTS5), `recover_interrupted`, `backup_to` | `app-core`, desktop, CLI | `rusqlite` (bundled), `transcript-core`, `santhra-models` | 13 |
+| `transcript-core` | 163 | Persistable transcript domain: `TranscriptSession`, `TranscriptSegment`, `Bookmark`, `Speaker`, `TranslationStatus`, `TranscriptEvent`, re-exports `Segment` | `santhra-storage`, `transcript-export` | `caption-core`, `serde` | 4 |
+| `santhra-storage` | 1179 | SQLite persistence: `Storage`, `db_path`, session CRUD, `append_final`, `find_sessions` (FTS5), segment edit, notes, bookmarks, `recover_interrupted`, `backup_to` | `app-core`, desktop, CLI | `rusqlite` (bundled), `transcript-core`, `santhra-models` | 18 |
 | `transcript-export` | 271 | Offline rendering: `ExportFormat`, `render` (TXT, Markdown, JSON, SRT, WebVTT) | CLI, desktop | `transcript-core`, `serde`, `serde_json` | 7 |
 | `app-core` | 264 | Capture + ASR threads, session lifecycle, messages, transcript writes: `Session`, `SessionOptions`, `Message` | CLI, desktop | `audio-linux`, `caption-core`, `speech-sherpa`, `santhra-storage` | 2 |
 | `santhra-download` | 151 | Downloads with progress/cancel: `download_all`, `Progress` | CLI, desktop | `santhra-models`, `ureq`, `sha2` | 2 |
 | `santhra-cli` | 716 | `live` (with `--no-save`), `transcribe`, `transcribe-batch`, `models *`, `history list`, `export` | end users | all core crates, `clap`, `serde_json` | via scripts |
-| `santhra-desktop` | 2909 | Rune UI, settings, overlay, pickers, history/search, export/copy | end users | all core crates, `rune` (`native-file-dialog`), `rune-kit`, `toml` | 16 |
+| `santhra-desktop` | 3192 | Rune UI, settings, overlay, pickers, history/search, export/copy, edit/bookmark/selection/notes | end users | all core crates, `rune` (`native-file-dialog`), `rune-kit`, `toml` | 16 |
 
 Live path:
 
@@ -270,6 +270,11 @@ impl Storage {
     pub fn end_session(&self, session_id: i64, ended_at_ms: i64) -> Result<()>;
     pub fn rename_session(&self, session_id: i64, title: &str) -> Result<()>;
     pub fn delete_session(&self, session_id: i64) -> Result<()>;
+    pub fn update_segment_text(&self, segment_id: i64, text: &str) -> Result<()>;
+    pub fn set_session_notes(&self, session_id: i64, notes: &str) -> Result<()>;
+    pub fn add_bookmark(&self, session_id: i64, segment_id: i64) -> Result<()>;
+    pub fn remove_bookmark(&self, session_id: i64, segment_id: i64) -> Result<()>;
+    pub fn bookmarks(&self, session_id: i64) -> Result<Vec<Bookmark>>;
     pub fn recover_interrupted(&self) -> Result<usize>;
     pub fn backup_to(&self, path: &Path) -> Result<()>;   // VACUUM INTO
     pub fn session(&self, id: i64) -> Result<Option<TranscriptSession>>;
@@ -287,13 +292,16 @@ pub struct SessionQuery {           // Default = all sessions, limit 200
 }
 ```
 
-DB at `~/.local/share/santhra/santhra.db` (or `XDG_DATA_HOME`), mode `0600`, WAL, schema v2
-(`sessions`, `transcript_segments`, `speakers`, `transcript_fts` + triggers). v2 adds an FTS5
-external-content table tokenized with `trigram` (Latin and CJK substrings); terms under three
-characters fall back to `LIKE`, and titles always use `LIKE`. v1 databases upgrade and rebuild
-the index on open. `app-core` creates a session after the model loads and appends only finals
-that `caption-core` accepted; `CLI live --no-save` opts out. `transcribe`/`transcribe-batch`
-never touch the DB.
+DB at `~/.local/share/santhra/santhra.db` (or `XDG_DATA_HOME`), mode `0600`, WAL, schema v3
+(`sessions` with `notes`, `transcript_segments`, `speakers`, `transcript_fts` + triggers,
+`bookmarks`). v2 added an FTS5 external-content table tokenized with `trigram` (Latin and CJK
+substrings); terms under three characters fall back to `LIKE`, and titles always use `LIKE`.
+v3 added `sessions.notes` and the unique `(session_id, segment_id)` bookmark table. Older
+databases upgrade in order and rebuild the index on open. Editing a segment updates only
+`source_text`, bumps `revision` and `updated_at_ms`, and leaves timing/status untouched; the v2
+update trigger keeps FTS in sync. `app-core` creates a session after the model loads and appends
+only finals that `caption-core` accepted; `CLI live --no-save` opts out. `transcribe`/
+`transcribe-batch` never touch the DB.
 
 ### History UI (Phase 1.3)
 
@@ -333,6 +341,17 @@ Desktop: a `Select` picks the format, `Tx::save_file` writes through the native 
 Copy all and the per-segment copy icon. `caption-core`/`transcript-core` gained `serde` derives;
 the evaluator's `transcribe-batch` path is unchanged.
 
+### Editing and bookmarks (Phase 1.5)
+
+The opened transcript keeps `editing: Option<(i64, TextEdit)>`, `selected: HashSet<i64>` and
+`bookmarks: HashSet<i64>` in `HistoryState`. Inline editing changes only `source_text`; Save
+updates the local row and revision and re-runs `apply_filter`, so an active search can drop a row
+whose new text no longer matches. Every virtual-row handler carries the segment **id**, not its
+index, and looks the row up by id. Star toggles a persisted bookmark; **Bookmarks only** adds a
+second filter on top of the search filter. Checkboxes select visible rows for bulk Copy and
+Bookmark; Export still renders the entire transcript. Session notes are edited in a `Dialog` with
+`TextArea` and are serialised into JSON export by the existing `serde` derive.
+
 ## 6. Known coupling and gaps
 
 | Coupling | Impact | Disposition |
@@ -347,8 +366,8 @@ the evaluator's `transcribe-batch` path is unchanged.
 | Downloads have no HTTP range resume | interrupted file restarts at byte 0 | Phase 2.4 |
 | Save dialog needs Rune `native-file-dialog` | transitive `rfd` and an XDG portal FileChooser on Linux | accepted in 1.4 |
 
-Also missing: editing UI (Phase 1.5), translation (Phase 2),
-VAD/LID/punctuation/diarization integration (Phase 3), Mac/Windows/Android audio (Phase 4–6).
+Also missing: translation (Phase 2), VAD/LID/punctuation/diarization integration (Phase 3),
+Mac/Windows/Android audio (Phase 4–6).
 `start_on_launch` is stored and toggled but never read. `list_targets()` blocks up to 2 s on
 the UI thread. The overlay uses a transparent `WindowSpec`, not `rune::Overlay`.
 `models list --json` has no category filter, so non-ASR models would break the evaluator.
@@ -404,3 +423,9 @@ the UI thread. The overlay uses a transparent `WindowSpec`, not `rune::Overlay`.
     (`rfd`) and an XDG portal requirement; the previous Rune default cannot show file dialogs at
     all. No translated-text column is added: JSON already carries one if Phase 2 fills it.
     Code added in this phase has no comments.
+11. **Editing (Phase 1.5).** Users edit text only: timing, status and confidence are ASR output and
+    stay immutable, matching the roadmap's "preserve original timestamps". `revision` is the only
+    audit trail; full undo/diff is deferred until there is a real request. Selection means a set
+    of segment ids with bulk actions, not Rune's native text selection, because a view cannot read
+    the selected text. Bookmarks and notes live in SQLite (v3) so they survive restarts. Code
+    added in this phase has no comments.

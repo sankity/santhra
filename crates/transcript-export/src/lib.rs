@@ -156,6 +156,7 @@ mod tests {
             target_language: None,
             model_id: "zipformer".into(),
             source_id: "app:1".into(),
+            notes: String::new(),
         }
     }
 

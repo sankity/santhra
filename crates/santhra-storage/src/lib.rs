@@ -8,10 +8,10 @@ use anyhow::{Context, Result, bail};
 use rusqlite::types::Value;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params, params_from_iter};
 use transcript_core::{
-    Segment, SegmentStatus, TranscriptSegment, TranscriptSession, TranslationStatus,
+    Bookmark, Segment, SegmentStatus, TranscriptSegment, TranscriptSession, TranslationStatus,
 };
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 const SCHEMA_V1: &str = "
 CREATE TABLE sessions (
@@ -80,6 +80,20 @@ END;
 INSERT INTO transcript_fts(transcript_fts) VALUES('rebuild');
 ";
 
+const SCHEMA_V3: &str = "
+ALTER TABLE sessions ADD COLUMN notes TEXT NOT NULL DEFAULT '';
+
+CREATE TABLE bookmarks (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id    INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  segment_id    INTEGER NOT NULL REFERENCES transcript_segments(id) ON DELETE CASCADE,
+  created_at_ms INTEGER NOT NULL,
+  UNIQUE (session_id, segment_id)
+);
+
+CREATE INDEX bookmarks_by_session ON bookmarks(session_id, created_at_ms);
+";
+
 #[derive(Clone, Debug, Default)]
 pub struct SessionQuery {
     pub search: Option<String>,
@@ -125,6 +139,26 @@ enum Command {
     },
     DeleteSession {
         session_id: i64,
+        reply: Sender<Result<()>>,
+    },
+    UpdateSegmentText {
+        segment_id: i64,
+        text: String,
+        reply: Sender<Result<()>>,
+    },
+    SetSessionNotes {
+        session_id: i64,
+        notes: String,
+        reply: Sender<Result<()>>,
+    },
+    AddBookmark {
+        session_id: i64,
+        segment_id: i64,
+        reply: Sender<Result<()>>,
+    },
+    RemoveBookmark {
+        session_id: i64,
+        segment_id: i64,
         reply: Sender<Result<()>>,
     },
     RecoverInterrupted {
@@ -236,6 +270,38 @@ impl Storage {
         self.call(|reply| Command::DeleteSession { session_id, reply })
     }
 
+    pub fn update_segment_text(&self, segment_id: i64, text: &str) -> Result<()> {
+        self.call(|reply| Command::UpdateSegmentText {
+            segment_id,
+            text: text.to_owned(),
+            reply,
+        })
+    }
+
+    pub fn set_session_notes(&self, session_id: i64, notes: &str) -> Result<()> {
+        self.call(|reply| Command::SetSessionNotes {
+            session_id,
+            notes: notes.to_owned(),
+            reply,
+        })
+    }
+
+    pub fn add_bookmark(&self, session_id: i64, segment_id: i64) -> Result<()> {
+        self.call(|reply| Command::AddBookmark {
+            session_id,
+            segment_id,
+            reply,
+        })
+    }
+
+    pub fn remove_bookmark(&self, session_id: i64, segment_id: i64) -> Result<()> {
+        self.call(|reply| Command::RemoveBookmark {
+            session_id,
+            segment_id,
+            reply,
+        })
+    }
+
     pub fn recover_interrupted(&self) -> Result<usize> {
         self.call(|reply| Command::RecoverInterrupted { reply })
     }
@@ -256,7 +322,7 @@ impl Storage {
         let conn = self.reader()?;
         conn.query_row(
             "SELECT id, title, created_at_ms, updated_at_ms, ended_at_ms,
-                    source_language, target_language, model_id, source_id
+                    source_language, target_language, model_id, source_id, notes
              FROM sessions WHERE id = ?1",
             params![id],
             session_from_row,
@@ -269,7 +335,7 @@ impl Storage {
         let conn = self.reader()?;
         let mut stmt = conn.prepare(
             "SELECT id, title, created_at_ms, updated_at_ms, ended_at_ms,
-                    source_language, target_language, model_id, source_id
+                    source_language, target_language, model_id, source_id, notes
              FROM sessions ORDER BY updated_at_ms DESC, id DESC LIMIT ?1",
         )?;
         let rows = stmt.query_map(params![limit], session_from_row)?;
@@ -299,7 +365,7 @@ impl Storage {
         };
         let sql = format!(
             "SELECT s.id, s.title, s.created_at_ms, s.updated_at_ms, s.ended_at_ms,
-                    s.source_language, s.target_language, s.model_id, s.source_id
+                    s.source_language, s.target_language, s.model_id, s.source_id, s.notes
              FROM sessions s
              WHERE (?1 IS NULL OR s.source_language = ?1)
                AND (?2 IS NULL OR s.updated_at_ms >= ?2)
@@ -342,6 +408,24 @@ impl Storage {
         rows.collect::<rusqlite::Result<Vec<_>>>()
             .context("read transcript segments")
     }
+
+    pub fn bookmarks(&self, session_id: i64) -> Result<Vec<Bookmark>> {
+        let conn = self.reader()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, session_id, segment_id, created_at_ms
+             FROM bookmarks WHERE session_id = ?1 ORDER BY created_at_ms, id",
+        )?;
+        let rows = stmt.query_map(params![session_id], |row| {
+            Ok(Bookmark {
+                id: row.get(0)?,
+                session_id: row.get(1)?,
+                segment_id: row.get(2)?,
+                created_at_ms: row.get(3)?,
+            })
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .context("read bookmarks")
+    }
 }
 
 impl Drop for Storage {
@@ -359,10 +443,17 @@ fn migrate(conn: &Connection) -> Result<()> {
         0 => {
             conn.execute_batch(SCHEMA_V1).context("create schema v1")?;
             conn.execute_batch(SCHEMA_V2).context("create schema v2")?;
+            conn.execute_batch(SCHEMA_V3).context("create schema v3")?;
         }
-        1 => conn
-            .execute_batch(SCHEMA_V2)
-            .context("upgrade to schema v2")?,
+        1 => {
+            conn.execute_batch(SCHEMA_V2)
+                .context("upgrade to schema v2")?;
+            conn.execute_batch(SCHEMA_V3)
+                .context("upgrade to schema v3")?;
+        }
+        2 => conn
+            .execute_batch(SCHEMA_V3)
+            .context("upgrade to schema v3")?,
         SCHEMA_VERSION => {}
         newer => bail!("database schema v{newer} is newer than this build (v{SCHEMA_VERSION})"),
     }
@@ -434,6 +525,65 @@ fn run_writer(mut conn: Connection, rx: Receiver<Command>) {
                     .context("delete session");
                 let _ = reply.send(result);
             }
+            Command::UpdateSegmentText {
+                segment_id,
+                text,
+                reply,
+            } => {
+                let result = conn
+                    .execute(
+                        "UPDATE transcript_segments
+                         SET source_text = ?1, updated_at_ms = ?2, revision = revision + 1
+                         WHERE id = ?3",
+                        params![text, now_ms(), segment_id],
+                    )
+                    .map(|_| ())
+                    .context("update transcript segment");
+                let _ = reply.send(result);
+            }
+            Command::SetSessionNotes {
+                session_id,
+                notes,
+                reply,
+            } => {
+                let result = conn
+                    .execute(
+                        "UPDATE sessions SET notes = ?1, updated_at_ms = ?2 WHERE id = ?3",
+                        params![notes, now_ms(), session_id],
+                    )
+                    .map(|_| ())
+                    .context("set session notes");
+                let _ = reply.send(result);
+            }
+            Command::AddBookmark {
+                session_id,
+                segment_id,
+                reply,
+            } => {
+                let result = conn
+                    .execute(
+                        "INSERT OR IGNORE INTO bookmarks (session_id, segment_id, created_at_ms)
+                         VALUES (?1, ?2, ?3)",
+                        params![session_id, segment_id, now_ms()],
+                    )
+                    .map(|_| ())
+                    .context("add bookmark");
+                let _ = reply.send(result);
+            }
+            Command::RemoveBookmark {
+                session_id,
+                segment_id,
+                reply,
+            } => {
+                let result = conn
+                    .execute(
+                        "DELETE FROM bookmarks WHERE session_id = ?1 AND segment_id = ?2",
+                        params![session_id, segment_id],
+                    )
+                    .map(|_| ())
+                    .context("remove bookmark");
+                let _ = reply.send(result);
+            }
             Command::RecoverInterrupted { reply } => {
                 let result = conn
                     .execute(
@@ -480,6 +630,7 @@ fn insert_session(
         target_language: None,
         model_id: model_id.to_owned(),
         source_id: source_id.to_owned(),
+        notes: String::new(),
     })
 }
 
@@ -558,6 +709,7 @@ fn session_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TranscriptSessi
         target_language: row.get(6)?,
         model_id: row.get(7)?,
         source_id: row.get(8)?,
+        notes: row.get(9)?,
     })
 }
 
@@ -896,6 +1048,118 @@ mod tests {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
         assert_eq!(version, SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn edit_updates_text_revision_and_fts() {
+        let (_dir, path) = temp_db();
+        let storage = Storage::open(&path).unwrap();
+        let session = storage.create_session("s", "m", "default", None).unwrap();
+        let id = storage
+            .append_final(session.id, &segment("before needle", 100, Some(900)))
+            .unwrap();
+        let before = storage.segments(session.id).unwrap().remove(0);
+        storage.update_segment_text(id, "after needle").unwrap();
+        let after = storage.segments(session.id).unwrap().remove(0);
+        assert_eq!(after.source_text, "after needle");
+        assert_eq!(after.revision, before.revision + 1);
+        assert_eq!(
+            (after.start_ms, after.end_ms),
+            (before.start_ms, before.end_ms)
+        );
+        assert!(find("before", &storage).is_empty());
+        assert_eq!(find("after", &storage).len(), 1);
+    }
+
+    #[test]
+    fn notes_round_trip_and_survive_reopen() {
+        let (_dir, path) = temp_db();
+        let session_id = {
+            let storage = Storage::open(&path).unwrap();
+            let session = storage.create_session("s", "m", "default", None).unwrap();
+            assert!(session.notes.is_empty());
+            storage.set_session_notes(session.id, "my note").unwrap();
+            assert_eq!(
+                storage.session(session.id).unwrap().unwrap().notes,
+                "my note"
+            );
+            assert_eq!(storage.sessions(10).unwrap()[0].notes, "my note");
+            session.id
+        };
+        let storage = Storage::open(&path).unwrap();
+        assert_eq!(
+            storage.session(session_id).unwrap().unwrap().notes,
+            "my note"
+        );
+    }
+
+    #[test]
+    fn bookmarks_are_idempotent_and_cascade() {
+        let (_dir, path) = temp_db();
+        let storage = Storage::open(&path).unwrap();
+        let session = storage.create_session("s", "m", "default", None).unwrap();
+        let first = storage
+            .append_final(session.id, &segment("first", 0, Some(10)))
+            .unwrap();
+        let second = storage
+            .append_final(session.id, &segment("second", 10, Some(20)))
+            .unwrap();
+        storage.add_bookmark(session.id, first).unwrap();
+        storage.add_bookmark(session.id, first).unwrap();
+        storage.add_bookmark(session.id, second).unwrap();
+        assert_eq!(storage.bookmarks(session.id).unwrap().len(), 2);
+        storage.remove_bookmark(session.id, first).unwrap();
+        let remaining = storage.bookmarks(session.id).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].segment_id, second);
+        storage.delete_session(session.id).unwrap();
+        assert!(storage.bookmarks(session.id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn v2_database_upgrades_to_v3() {
+        let (_dir, path) = temp_db();
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(SCHEMA_V1).unwrap();
+            conn.execute_batch(SCHEMA_V2).unwrap();
+            conn.pragma_update(None, "user_version", 2).unwrap();
+            let now = now_ms();
+            conn.execute(
+                "INSERT INTO sessions (id, title, created_at_ms, updated_at_ms, ended_at_ms,
+                                       source_language, target_language, model_id, source_id)
+                 VALUES (1, 'legacy', ?1, ?1, ?1, NULL, NULL, 'm', 'default')",
+                params![now],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO transcript_segments (session_id, source_text, translated_text,
+                        source_language, target_language, start_ms, end_ms, speaker_id,
+                        status, confidence, translation_status, updated_at_ms, revision)
+                 VALUES (1, 'legacy needle', NULL, NULL, NULL, 0, NULL, NULL, 1, NULL, 0, ?1, 1)",
+                params![now],
+            )
+            .unwrap();
+        }
+        let storage = Storage::open(&path).unwrap();
+        assert_eq!(storage.session(1).unwrap().unwrap().notes, "");
+        assert!(storage.bookmarks(1).unwrap().is_empty());
+        assert_eq!(find("needle", &storage).len(), 1);
+        let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let version: i64 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn missing_ids_are_noops() {
+        let (_dir, path) = temp_db();
+        let storage = Storage::open(&path).unwrap();
+        storage.update_segment_text(999, "nothing").unwrap();
+        storage.set_session_notes(999, "nothing").unwrap();
+        storage.remove_bookmark(999, 999).unwrap();
+        assert!(storage.bookmarks(999).unwrap().is_empty());
     }
 
     #[test]
