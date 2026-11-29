@@ -8,13 +8,14 @@ is in `README.md`. This is the only developer document.
 | Crate | LOC | Owns / public API | Consumers | Depends on | Tests |
 |---|---:|---|---|---|---:|
 | `santhra-models` | 740 | Catalog, language metadata, data-dir resolution, SHA256/size verification: `catalog`, `entry`, `ModelKind`, `SpeechLanguage`, `matches_language_id`, `default_for_id`, `models_root`, `model_dir`, `verify_file`, `resolve` | `speech-sherpa`, `santhra-download`, CLI, desktop | `anyhow`, `sha2` | 7 |
-| `speech-sherpa` | 565 | sherpa-onnx loading, streaming/offline ASR: `ModelFiles`, `AsrOptions`, `Transcriber`, `Events`, `transcribe` | `app-core`, CLI, desktop | `sherpa-onnx`, `santhra-models` | 4 |
+| `speech-sherpa` | 712 | sherpa-onnx loading, streaming/offline ASR: `ModelFiles`, `AsrOptions`, `Transcriber`, `Events`, `transcribe` | `app-core`, CLI, desktop | `sherpa-onnx`, `santhra-models`, `caption-core` | 7 |
 | `audio-linux` | 498 | PipeWire capture, sink/app enumeration, mono downmix: `Target`, `Capture`, `spawn`, `list_targets`, `resolve_target`, `to_mono` | `app-core`, CLI, desktop | `pipewire`, `serde_json` | 8 |
-| `caption-core` | 193 | Partial + last-N finals: `Captions`, `CaptionSnapshot`, `CaptionLine`, `CaptionEvent` | `app-core`, CLI, desktop | none | 6 |
-| `app-core` | 189 | Capture + ASR threads, session lifecycle, messages: `Session`, `SessionOptions`, `Message` | CLI, desktop | `audio-linux`, `caption-core`, `speech-sherpa` | 1 |
+| `caption-core` | 268 | Partial + last-N timed finals: `Captions`, `CaptionSnapshot`, `CaptionLine`, `CaptionEvent`, `Segment`, `SegmentStatus` | `app-core`, CLI, desktop, `speech-sherpa`, `transcript-core` | none | 9 |
+| `transcript-core` | 165 | Persistable transcript domain: `TranscriptSession`, `TranscriptSegment`, `Speaker`, `TranslationStatus`, `TranscriptEvent` | `santhra-storage` (Phase 1.2) | `caption-core` | 4 |
+| `app-core` | 211 | Capture + ASR threads, session lifecycle, messages: `Session`, `SessionOptions`, `Message` | CLI, desktop | `audio-linux`, `caption-core`, `speech-sherpa` | 2 |
 | `santhra-download` | 151 | Downloads with progress/cancel: `download_all`, `Progress` | CLI, desktop | `santhra-models`, `ureq`, `sha2` | 2 |
-| `santhra-cli` | 623 | `live`, `transcribe`, `transcribe-batch`, `models *` | end users | all core crates, `clap`, `serde_json` | via scripts |
-| `santhra-desktop` | 2201 | Rune UI, settings, overlay, pickers | end users | all core crates, `rune`, `rune-kit`, `toml` | 15 |
+| `santhra-cli` | 639 | `live`, `transcribe`, `transcribe-batch`, `models *` | end users | all core crates, `clap`, `serde_json` | via scripts |
+| `santhra-desktop` | 2221 | Rune UI, settings, overlay, pickers | end users | all core crates, `rune`, `rune-kit`, `toml` | 16 |
 
 Live path:
 
@@ -41,6 +42,7 @@ santhra-desktop ──> app-core ──> audio-linux (pipewire)
        │                                  │
        ├──> caption-core                  └──> sherpa-onnx 2.0.3
        ├──> speech-sherpa                       (sherpa-onnx-sys downloads prebuilt libs)
+       ├──> transcript-core ──> caption-core
        ├──> santhra-models
        ├──> santhra-download ──> santhra-models, ureq
        └──> rune + rune-kit (git rev 4918969)
@@ -200,25 +202,40 @@ pub struct TranslationRequest {
     pub text: String,
 }
 
-// Transcript — Phase 1, with transcript-core
+// transcript-core (compiled in Phase 1.1; consumer: santhra-storage in 1.2)
 pub struct TranscriptSession {
-    pub id: String, pub title: String, pub created_at: i64, pub updated_at: i64,
+    pub id: i64, pub title: String,
+    pub created_at_ms: i64, pub updated_at_ms: i64, pub ended_at_ms: Option<i64>,
     pub source_language: Option<String>, pub target_language: Option<String>,
-    pub model_id: String, pub source_id: String, pub ended_at: Option<i64>,
+    pub model_id: String, pub source_id: String,
+}
+pub struct Speaker {
+    pub id: i64, pub session_id: i64,
+    pub label: String, pub display_name: Option<String>,
 }
 pub struct TranscriptSegment {
-    pub id: String, pub session_id: String,
+    pub id: i64, pub session_id: i64,
     pub source_text: String, pub translated_text: Option<String>,
     pub source_language: Option<String>, pub target_language: Option<String>,
-    pub start_ms: u64, pub end_ms: Option<u64>, pub speaker_id: Option<String>,
+    pub start_ms: u64, pub end_ms: Option<u64>, pub speaker_id: Option<i64>,
     pub status: SegmentStatus, pub confidence: Option<f32>,
-    pub translation_status: TranslationStatus, pub updated_at: i64, pub revision: u32,
+    pub translation_status: TranslationStatus,
+    pub updated_at_ms: i64, pub revision: u32,
 }
-pub enum SegmentStatus { Partial, Final }
+// SegmentStatus is re-exported from caption-core — one definition in the workspace.
 pub enum TranslationStatus { NotRequested, Pending, Completed, Failed }
+pub enum TranscriptEvent {
+    SessionStarted(TranscriptSession), SessionUpdated(TranscriptSession),
+    SessionEnded { session_id: i64, ended_at_ms: i64 },
+    SessionDeleted { session_id: i64 },
+    SegmentAdded(TranscriptSegment), SegmentUpdated(TranscriptSegment),
+    SegmentDeleted { session_id: i64, segment_id: i64 },
+    SpeakerUpdated(Speaker),
+}
 ```
 
-Partials stay in memory; only finals are persisted.
+Partials stay in memory; only finals are persisted. `TranscriptSegment::from_segment`
+maps the Phase 0.5 ASR `Segment` without losing time, status or confidence.
 
 ## 6. Known coupling and gaps
 
@@ -228,7 +245,8 @@ Partials stay in memory; only finals are persisted.
 | `settings.rs` → `rune::Color`, `rune_kit::Hsv`, `audio_linux::Target`, `app_core::SessionOptions` | settings not reusable by CLI/Android | phase 5+, see Decisions |
 | Legacy `Language` (4) beside `SpeechLanguage` (10) in the catalog | registry refactor for categories/translation | Phase 2/3 |
 | `chunk_ms` now flows from `SessionOptions`/`Settings` | latency presets still need UI knobs | Phase 3.3 |
-| `Segment` carries time/status/confidence | Phase 1 can map it to `TranscriptSegment` | Phase 1 |
+| `Segment` now maps to `TranscriptSegment` in `transcript-core` | storage is the first real consumer | Phase 1.2 |
+| `transcript-core` has no consumer yet | domain types compile, nothing persists until 1.2 | Phase 1.2 |
 | Downloads have no HTTP range resume | interrupted file restarts at byte 0 | Phase 2.4 |
 
 Also missing: transcript storage/history/search/export (Phase 1), translation (Phase 2),
@@ -264,3 +282,9 @@ the UI thread. The overlay uses a transparent `WindowSpec`, not `rune::Overlay`.
    to a sample-count clock (16 kHz → 1 ms per 16 samples). The clock keeps a session offset
    across endpoint resets; `reset()` restarts it for per-sample batch runs. Confidence stays
    `None`.
+7. **Transcript domain (Phase 1.1).** Put persisted types in a new `transcript-core` crate and
+   reuse `SegmentStatus` from `caption-core` rather than duplicating it. IDs are `i64` because
+   the only store is a local SQLite database; add an external id only if sync appears. Epoch
+   times are `i64` milliseconds; segment offsets stay `u64` milliseconds from session start.
+   `serde` derives wait for JSON export (1.4); `updated_at_ms` and `revision` are in the domain
+   now so the 1.2 schema does not need a later migration.

@@ -5,6 +5,7 @@ members = [
     "crates/app-core",
     "crates/audio-linux",
     "crates/caption-core",
+    "crates/transcript-core",
     "crates/speech-sherpa",
     "crates/santhra-models",
     "crates/santhra-download",
