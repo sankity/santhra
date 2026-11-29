@@ -62,6 +62,17 @@ Other flags: `--no-partial`, `--max-lines <n>`, `--model-dir <path>`, `--threads
 Mandarin Chinese, Spanish, Hindi, Indonesian, French, German, Japanese, Portuguese, Russian.
 Language IDs are passed to the selected model; automatic language detection is not offered yet.
 
+Saved transcripts can be listed and exported from the CLI:
+
+```bash
+cargo run -p santhra-cli -- history list [--limit <n>] [--json]
+cargo run -p santhra-cli -- export --session <id> --format <txt|md|json|srt|vtt> --out <path>
+```
+
+Find the session id with `history list`. TXT and Markdown include `mm:ss` timestamps; SRT and
+WebVTT use full `HH:MM:SS,mmm` / `HH:MM:SS.mmm` timings. JSON contains all session metadata and
+segment fields.
+
 Model management:
 
 ```bash
@@ -88,6 +99,10 @@ transcript text (including Chinese/Japanese phrases); time range and language fi
 list. Opening a session shows its timed segments — when opened from a search, only matching
 segments appear until you choose **Show all**. Rename and Delete live in the opened transcript;
 Delete asks for confirmation. Search and filtering are local and work offline.
+
+In an opened transcript, use **Export** to save TXT, Markdown, JSON, SRT or WebVTT through the
+system Save dialog. **Copy all** copies the whole transcript as timed text, and the copy icon on a
+segment copies just that line.
 
 Settings live in `~/.config/santhra/config.toml`; delete it to reset. An unsupported saved
 language falls back to English and an incompatible/stale model id is repaired to the default

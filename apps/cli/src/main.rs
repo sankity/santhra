@@ -1,4 +1,4 @@
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -32,6 +32,18 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    History {
+        #[command(subcommand)]
+        action: HistoryCommand,
+    },
+    Export {
+        #[arg(long)]
+        session: i64,
+        #[arg(long, value_parser = ["txt", "md", "json", "srt", "vtt"])]
+        format: String,
+        #[arg(long)]
+        out: PathBuf,
+    },
     Models {
         #[command(subcommand)]
         action: ModelsCommand,
@@ -66,6 +78,16 @@ enum Command {
         no_save: bool,
         #[command(flatten)]
         common: Common,
+    },
+}
+
+#[derive(Subcommand)]
+enum HistoryCommand {
+    List {
+        #[arg(long, default_value_t = 20)]
+        limit: u32,
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -624,8 +646,52 @@ fn models_command(action: ModelsCommand) -> Result<()> {
     Ok(())
 }
 
+fn history_command(action: HistoryCommand) -> Result<()> {
+    match action {
+        HistoryCommand::List { limit, json } => {
+            let storage = santhra_storage::Storage::open_default()?;
+            let sessions = storage.sessions(limit)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&sessions)?);
+            } else {
+                for session in sessions {
+                    println!(
+                        "{}\t{}\t{}",
+                        session.id, session.updated_at_ms, session.title
+                    );
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+fn export_command(session_id: i64, format: &str, out: &Path) -> Result<()> {
+    let Some(format) = transcript_export::ExportFormat::parse(format) else {
+        bail!("unknown export format: {format}");
+    };
+    let storage = santhra_storage::Storage::open_default()?;
+    let session = storage
+        .session(session_id)?
+        .with_context(|| format!("session {session_id} not found"))?;
+    let segments = storage.segments(session_id)?;
+    let text = transcript_export::render(format, &session, &segments);
+    if let Some(parent) = out.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(out, text).with_context(|| format!("write {}", out.display()))?;
+    println!("wrote {}", out.display());
+    Ok(())
+}
+
 fn run(cli: Cli) -> Result<()> {
     match cli.command {
+        Command::History { action } => history_command(action),
+        Command::Export {
+            session,
+            format,
+            out,
+        } => export_command(session, &format, &out),
         Command::Models { action } => models_command(action),
         Command::Transcribe { wav, common } => transcribe_wav(wav, common),
         Command::TranscribeBatch {

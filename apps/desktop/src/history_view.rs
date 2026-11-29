@@ -1,13 +1,17 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rune::{Cursor, El, GrowthSpec, ScrollSpec, TextEdit, Tx, col, el, row, text};
+use rune::{
+    Cursor, El, FileDialogOptions, FileDialogResult, GrowthSpec, ScrollSpec, TextEdit, Tx, col, el,
+    row, text,
+};
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, Combobox, ComboboxOption, ComboboxState, Dialog,
-    Kit, ScrollBar, SegmentedControl, TextInput, glyphs,
+    IconButton, Kit, ScrollBar, SegmentedControl, Select, TextInput, glyphs,
 };
 use santhra_models::speech_languages;
 use santhra_storage::SessionQuery;
 use transcript_core::{TranscriptSegment, TranscriptSession};
+use transcript_export::ExportFormat;
 
 use crate::app::{Shared, State, with_history};
 
@@ -29,6 +33,8 @@ pub struct HistoryState {
     pub sessions: Vec<TranscriptSession>,
     pub dirty: bool,
     pub error: Option<String>,
+    pub export_open: bool,
+    pub export_notice: Option<String>,
     pub open: Option<OpenTranscript>,
 }
 
@@ -117,6 +123,8 @@ fn open_session(s: &mut State, id: i64) {
                 .into_iter()
                 .cloned()
                 .collect();
+            s.history.export_notice = None;
+            s.history.export_open = false;
             s.history.open = Some(OpenTranscript {
                 session,
                 segments,
@@ -173,6 +181,80 @@ fn show_all(s: &mut State) {
     if let Some(open) = &mut s.history.open {
         open.show_all = true;
         open.visible = open.segments.clone();
+    }
+}
+
+fn slug(title: &str) -> String {
+    title
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect::<String>()
+        .trim_matches('-')
+        .to_ascii_lowercase()
+}
+
+fn begin_export(s: &mut State, label: &str, tx: &mut Tx) {
+    let Some(format) = ExportFormat::parse(label) else {
+        return;
+    };
+    let Some(open) = s.history.open.as_ref() else {
+        return;
+    };
+    s.history.export_open = false;
+    let name = slug(&open.session.title);
+    let name = if name.is_empty() { "transcript" } else { &name };
+    tx.save_file(
+        FileDialogOptions {
+            title: "Export transcript".into(),
+            file_name: Some(format!(
+                "{}-{}.{}",
+                name,
+                open.session.id,
+                format.extension()
+            )),
+            ..FileDialogOptions::default()
+        }
+        .filter("Transcript", &[format.extension()]),
+        move |s: &mut State, result: FileDialogResult, _| save_export(s, result, format),
+    );
+}
+
+fn save_export(s: &mut State, result: FileDialogResult, format: ExportFormat) {
+    match result {
+        Ok(Some(path)) => {
+            let rendered = s
+                .history
+                .open
+                .as_ref()
+                .map(|open| transcript_export::render(format, &open.session, &open.segments));
+            match rendered {
+                Some(text) => match std::fs::write(&path, text) {
+                    Ok(()) => {
+                        s.history.export_notice = Some(format!("Saved to {}", path.display()))
+                    }
+                    Err(err) => s.history.export_notice = Some(format!("Could not save: {err}")),
+                },
+                None => s.history.export_notice = Some("Transcript is no longer open".into()),
+            }
+        }
+        Ok(None) => {}
+        Err(err) => s.history.export_notice = Some(err.to_string()),
+    }
+}
+
+fn copy_all(s: &mut State, tx: &mut Tx) {
+    if let Some(open) = &s.history.open {
+        tx.copy(transcript_export::render(
+            ExportFormat::Txt,
+            &open.session,
+            &open.segments,
+        ));
     }
 }
 
@@ -387,6 +469,22 @@ fn transcript_body(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
                 .flex_wrap()
                 .child(text(title).font(kit.ty.body_medium).color(kit.c.text_base))
                 .child(
+                    Select::new(
+                        "export-format",
+                        &["TXT", "Markdown", "JSON", "SRT", "WebVTT"],
+                    )
+                    .label("Export format")
+                    .placeholder("Export")
+                    .open(s.history.export_open)
+                    .width(110.0)
+                    .on_toggle(|s: &mut State| {
+                        s.history.export_open = !s.history.export_open;
+                    })
+                    .on_choose(|s: &mut State, label, tx| begin_export(s, label, tx))
+                    .build(kit, overlays),
+                )
+                .child(Button::new("Copy all").on_press_tx(copy_all).build(kit))
+                .child(
                     Button::new("Rename")
                         .on_press(|s: &mut State| {
                             if let Some(open) = &mut s.history.open {
@@ -430,6 +528,17 @@ fn transcript_body(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
             text(format!("History unavailable: {error}"))
                 .font(kit.ty.small)
                 .color(kit.c.danger.fg),
+        );
+    }
+    if let Some(notice) = &s.history.export_notice {
+        page = page.child(
+            text(notice)
+                .font(kit.ty.small)
+                .color(if notice.starts_with("Saved") {
+                    kit.c.success.fg
+                } else {
+                    kit.c.danger.fg
+                }),
         );
     }
     if let Some(filter) = &open.filter
@@ -508,6 +617,14 @@ fn transcript_body(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
                             .font(Shared::get().caption_style(false))
                             .color(kit.c.text_base),
                     )
+                    .child({
+                        let copy_text = seg.source_text.clone();
+                        IconButton::new(&glyphs::COPY)
+                            .on_press_tx(move |_: &mut State, tx: &mut Tx| {
+                                tx.copy(copy_text.clone());
+                            })
+                            .build(&kit)
+                    })
             },
         );
 

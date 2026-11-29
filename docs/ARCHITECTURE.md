@@ -10,13 +10,14 @@ is in `README.md`. This is the only developer document.
 | `santhra-models` | 744 | Catalog, language metadata, data-dir resolution, SHA256/size verification: `catalog`, `entry`, `ModelKind`, `SpeechLanguage`, `matches_language_id`, `default_for_id`, `data_root`, `models_root`, `model_dir`, `verify_file`, `resolve` | `speech-sherpa`, `santhra-download`, `santhra-storage`, CLI, desktop | `anyhow`, `sha2` | 7 |
 | `speech-sherpa` | 712 | sherpa-onnx loading, streaming/offline ASR: `ModelFiles`, `AsrOptions`, `Transcriber`, `Events`, `transcribe` | `app-core`, CLI, desktop | `sherpa-onnx`, `santhra-models`, `caption-core` | 7 |
 | `audio-linux` | 498 | PipeWire capture, sink/app enumeration, mono downmix: `Target`, `Capture`, `spawn`, `list_targets`, `resolve_target`, `to_mono` | `app-core`, CLI, desktop | `pipewire`, `serde_json` | 8 |
-| `caption-core` | 268 | Partial + last-N timed finals: `Captions`, `CaptionSnapshot`, `CaptionLine`, `CaptionEvent`, `Segment`, `SegmentStatus` | `app-core`, CLI, desktop, `speech-sherpa`, `transcript-core` | none | 9 |
-| `transcript-core` | 156 | Persistable transcript domain: `TranscriptSession`, `TranscriptSegment`, `Speaker`, `TranslationStatus`, `TranscriptEvent`, re-exports `Segment` | `santhra-storage` | `caption-core` | 4 |
-| `santhra-storage` | 929 | SQLite persistence: `Storage`, `db_path`, session CRUD, `append_final`, `find_sessions` (FTS5), `recover_interrupted`, `backup_to` | `app-core`, desktop, later export | `rusqlite` (bundled), `transcript-core`, `santhra-models` | 13 |
+| `caption-core` | 269 | Partial + last-N timed finals: `Captions`, `CaptionSnapshot`, `CaptionLine`, `CaptionEvent`, `Segment`, `SegmentStatus` | `app-core`, CLI, desktop, `speech-sherpa`, `transcript-core`, `transcript-export` | `serde` | 9 |
+| `transcript-core` | 154 | Persistable transcript domain: `TranscriptSession`, `TranscriptSegment`, `Speaker`, `TranslationStatus`, `TranscriptEvent`, re-exports `Segment` | `santhra-storage`, `transcript-export` | `caption-core`, `serde` | 4 |
+| `santhra-storage` | 929 | SQLite persistence: `Storage`, `db_path`, session CRUD, `append_final`, `find_sessions` (FTS5), `recover_interrupted`, `backup_to` | `app-core`, desktop, CLI | `rusqlite` (bundled), `transcript-core`, `santhra-models` | 13 |
+| `transcript-export` | 271 | Offline rendering: `ExportFormat`, `render` (TXT, Markdown, JSON, SRT, WebVTT) | CLI, desktop | `transcript-core`, `serde`, `serde_json` | 7 |
 | `app-core` | 264 | Capture + ASR threads, session lifecycle, messages, transcript writes: `Session`, `SessionOptions`, `Message` | CLI, desktop | `audio-linux`, `caption-core`, `speech-sherpa`, `santhra-storage` | 2 |
 | `santhra-download` | 151 | Downloads with progress/cancel: `download_all`, `Progress` | CLI, desktop | `santhra-models`, `ureq`, `sha2` | 2 |
-| `santhra-cli` | 650 | `live` (with `--no-save`), `transcribe`, `transcribe-batch`, `models *` | end users | all core crates, `clap`, `serde_json` | via scripts |
-| `santhra-desktop` | 2797 | Rune UI, settings, overlay, pickers, history/search | end users | all core crates, `rune`, `rune-kit`, `toml` | 16 |
+| `santhra-cli` | 716 | `live` (with `--no-save`), `transcribe`, `transcribe-batch`, `models *`, `history list`, `export` | end users | all core crates, `clap`, `serde_json` | via scripts |
+| `santhra-desktop` | 2909 | Rune UI, settings, overlay, pickers, history/search, export/copy | end users | all core crates, `rune` (`native-file-dialog`), `rune-kit`, `toml` | 16 |
 
 Live path:
 
@@ -304,6 +305,34 @@ Search, time-range (all / 24 h / 7 d / 30 d) and language filters set `dirty`; `
 `Dialog` confirmation. The desktop lazily opens its own `Storage` handle in `Shared::history_db`
 for reads and these two writes (the ASR thread keeps its own handle).
 
+### Export (Phase 1.4)
+
+```rust
+// transcript-export
+pub enum ExportFormat { Txt, Markdown, Json, Srt, Vtt }
+impl ExportFormat {
+    pub fn parse(value: &str) -> Option<Self>;
+    pub fn extension(self) -> &'static str;
+}
+pub fn render(
+    format: ExportFormat,
+    session: &TranscriptSession,
+    segments: &[TranscriptSegment],
+) -> String;
+```
+
+Pure rendering, no I/O. TXT/Markdown include `[mm:ss]` per segment; JSON is pretty-printed from
+`serde::Serialize` on the domain types (all session and segment fields, enum statuses as
+snake_case strings). SRT uses `HH:MM:SS,mmm` with 1-based indices; WebVTT starts with `WEBVTT`
+and uses `HH:MM:SS.mmm` without indices. A missing `end_ms` falls back to the next segment's
+`start_ms`, then to `start_ms + 1 ms`, so both subtitles formats always have `end > start`.
+
+CLI: `history list [--limit n] [--json]` and `export --session id --format fmt --out path`.
+Desktop: a `Select` picks the format, `Tx::save_file` writes through the native Save dialog
+(Rune feature `native-file-dialog`, transitive `rfd`, XDG portal on Linux), `Tx::copy` backs
+Copy all and the per-segment copy icon. `caption-core`/`transcript-core` gained `serde` derives;
+the evaluator's `transcribe-batch` path is unchanged.
+
 ## 6. Known coupling and gaps
 
 | Coupling | Impact | Disposition |
@@ -316,8 +345,9 @@ for reads and these two writes (the ASR thread keeps its own handle).
 | No DB path setting | DB location follows `data_root()`; CLI can only opt out with `live --no-save` | phase 5+ |
 | Desktop opens a second `Storage` handle | two writer connections in one process; WAL + `busy_timeout` cover normal use | share one `Arc<Storage>` if contention appears |
 | Downloads have no HTTP range resume | interrupted file restarts at byte 0 | Phase 2.4 |
+| Save dialog needs Rune `native-file-dialog` | transitive `rfd` and an XDG portal FileChooser on Linux | accepted in 1.4 |
 
-Also missing: export/editing UI (Phase 1.4–1.5), translation (Phase 2),
+Also missing: editing UI (Phase 1.5), translation (Phase 2),
 VAD/LID/punctuation/diarization integration (Phase 3), Mac/Windows/Android audio (Phase 4–6).
 `start_on_launch` is stored and toggled but never read. `list_targets()` blocks up to 2 s on
 the UI thread. The overlay uses a transparent `WindowSpec`, not `rune::Overlay`.
@@ -368,3 +398,9 @@ the UI thread. The overlay uses a transparent `WindowSpec`, not `rune::Overlay`.
    asks for all of them. Session times are relative (`SystemTime` only), so no date crate is
    needed. The desktop accepts a second writer connection rather than refactoring `app-core`;
    revisit only if SQLite ever reports contention.
+10. **Export (Phase 1.4).** Rendering lives in `transcript-export` because both CLI and desktop
+    consume it. `serde` derives stay on the domain types instead of a parallel DTO, so later edits
+    do not need a second field list. The native Save dialog is worth one transitive dependency
+    (`rfd`) and an XDG portal requirement; the previous Rune default cannot show file dialogs at
+    all. No translated-text column is added: JSON already carries one if Phase 2 fills it.
+    Code added in this phase has no comments.

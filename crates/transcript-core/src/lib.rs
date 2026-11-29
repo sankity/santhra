@@ -1,6 +1,6 @@
 pub use caption_core::{Segment, SegmentStatus};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct TranscriptSession {
     pub id: i64,
     pub title: String,
@@ -13,7 +13,7 @@ pub struct TranscriptSession {
     pub source_id: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Speaker {
     pub id: i64,
     pub session_id: i64,
@@ -21,7 +21,8 @@ pub struct Speaker {
     pub display_name: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TranslationStatus {
     #[default]
     NotRequested,
@@ -30,7 +31,7 @@ pub enum TranslationStatus {
     Failed,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct TranscriptSegment {
     pub id: i64,
     pub session_id: i64,
