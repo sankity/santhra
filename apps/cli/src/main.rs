@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -155,6 +156,15 @@ struct Common {
 
     #[arg(long, help = "Only print final segments")]
     no_partial: bool,
+
+    #[arg(
+        long,
+        help = "Translate finals and partials with a local translation model"
+    )]
+    translate: bool,
+
+    #[arg(long, help = "Target language id for translation, e.g. id or en")]
+    target_language: Option<String>,
 }
 
 impl Common {
@@ -207,6 +217,21 @@ impl Common {
             .map(str::to_owned)
     }
 
+    fn translation_model_id(&self, source: &str) -> Option<String> {
+        let target = self.target_language.as_deref()?;
+        santhra_models::for_category(santhra_models::ModelCategory::Translation)
+            .into_iter()
+            .find(|model| {
+                model
+                    .translation_source
+                    .is_some_and(|value| value.eq_ignore_ascii_case(source))
+                    && model
+                        .translation_target
+                        .is_some_and(|value| value.eq_ignore_ascii_case(target))
+            })
+            .map(|model| model.id.to_owned())
+    }
+
     fn options(&self) -> AsrOptions {
         AsrOptions {
             chunk_ms: self.chunk_ms,
@@ -225,6 +250,10 @@ impl Common {
     }
 
     fn session_options(&self, target: Option<String>, save: bool) -> Result<SessionOptions> {
+        let language = self.whisper_language();
+        let translation_model_id = language
+            .as_deref()
+            .and_then(|source| self.translation_model_id(source));
         Ok(SessionOptions {
             target: Target::from_key(target.as_deref()),
             model_dir: self.model_dir()?,
@@ -236,11 +265,14 @@ impl Common {
             save_transcripts: save,
             chunk_ms: self.chunk_ms,
             buffer_ms: self.buffer_ms,
-            language: self.whisper_language(),
+            language,
             threads: self.threads,
             provider: self.provider.clone(),
             max_lines: self.max_lines,
             show_partial: !self.no_partial,
+            translation_enabled: self.translate,
+            translation_model_id,
+            target_language: self.target_language.clone(),
         })
     }
 }
@@ -249,6 +281,8 @@ impl Common {
 struct Printer {
     last_final: u64,
     partial: String,
+    partial_translation: Option<String>,
+    translated: HashSet<u64>,
 }
 
 impl Printer {
@@ -259,6 +293,24 @@ impl Printer {
                 println!("[final] {}", line.text);
                 self.last_final = line.id;
             }
+            if let Some(translated) = &line.translated_text
+                && self.translated.insert(line.id)
+            {
+                print!("\r\x1b[K");
+                println!("  → {translated}");
+            }
+        }
+        if snapshot.partial_translation != self.partial_translation {
+            match &snapshot.partial_translation {
+                Some(text) => {
+                    print!("\r\x1b[K  → {text}");
+                }
+                None => {
+                    print!("\r\x1b[K");
+                }
+            }
+            let _ = io::stdout().flush();
+            self.partial_translation = snapshot.partial_translation.clone();
         }
         if snapshot.partial != self.partial {
             if snapshot.partial.is_empty() {

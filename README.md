@@ -43,6 +43,7 @@ scripts/fetch-model.sh        # ~46 MB, streaming Zipformer English, Apache-2.0
 cargo run -p santhra-cli -- live                              # default output
 cargo run -p santhra-cli -- live --target <sink-name>         # a specific sink
 cargo run -p santhra-cli -- live --target app:<serial>        # one application stream
+cargo run -p santhra-cli -- live --translate --target-language id  # local EN→ID translation
 cargo run -p santhra-cli -- transcribe path/to/file.wav       # 16 kHz mono WAV
 cargo run -p santhra-cli -- transcribe-batch manifest.json    # JSONL batch
 ```
@@ -61,6 +62,10 @@ Other flags: `--no-partial`, `--max-lines <n>`, `--model-dir <path>`, `--threads
 `--language <id>`, `--model <id>`, `--buffer-ms <n>`. Supported recognition languages: English,
 Mandarin Chinese, Spanish, Hindi, Indonesian, French, German, Japanese, Portuguese, Russian.
 Language IDs are passed to the selected model; automatic language detection is not offered yet.
+
+`--translate` enables a bounded local translation worker using a downloaded Opus-MT CT2 model.
+`--target-language` selects the output language (`id` or `en`); the model must match the ASR source
+language. Translation failures never stop captions, and the worker is shut down with the session.
 
 Saved transcripts can be listed and exported from the CLI:
 

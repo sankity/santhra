@@ -181,6 +181,7 @@ pub struct State {
     pub language_combo: ComboboxState,
     pub model_combo: ComboboxState,
     pub translation_combo: ComboboxState,
+    pub target_language_combo: ComboboxState,
     pub threads_field: NumberFieldState,
     pub lines_field: NumberFieldState,
     pub font_field: NumberFieldState,
@@ -218,6 +219,7 @@ impl State {
             language_combo: ComboboxState::default(),
             model_combo: ComboboxState::default(),
             translation_combo: ComboboxState::default(),
+            target_language_combo: ComboboxState::default(),
             threads_field: NumberFieldState::new(Some(settings.threads as f64)),
             lines_field: NumberFieldState::new(Some(settings.max_lines as f64)),
             font_field: NumberFieldState::new(Some(settings.font_size as f64)),
@@ -754,12 +756,13 @@ pub fn on_close() {
 
 /// Headless tooling scene: caption text without a running audio/ASR session.
 pub fn scene_captions(s: &mut State) {
-    use santhra_transcript::{CaptionLine, SegmentStatus};
+    use santhra_transcript::{CaptionLine, SegmentStatus, TranslationStatus};
 
     s.section = Section::Captions;
     let shared = Shared::get();
     *shared.snapshot.lock().unwrap() = CaptionSnapshot {
         partial: String::new(),
+        partial_translation: None,
         finals: vec![
             CaptionLine {
                 id: 1,
@@ -768,6 +771,8 @@ pub fn scene_captions(s: &mut State) {
                 end_ms: Some(1200),
                 status: SegmentStatus::Final,
                 confidence: None,
+                translated_text: None,
+                translation_status: TranslationStatus::NotRequested,
             },
             CaptionLine {
                 id: 2,
@@ -776,6 +781,8 @@ pub fn scene_captions(s: &mut State) {
                 end_ms: Some(4800),
                 status: SegmentStatus::Final,
                 confidence: None,
+                translated_text: None,
+                translation_status: TranslationStatus::NotRequested,
             },
         ],
     };

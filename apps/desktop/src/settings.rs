@@ -40,6 +40,9 @@ pub struct Settings {
     pub model_kind: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub translation_model_id: Option<String>,
+    pub translation_enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_language: Option<String>,
     pub chunk_ms: u32,
     pub buffer_ms: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -66,6 +69,8 @@ impl Default for Settings {
             model_id: Some("zipformer-en-20m".into()),
             model_kind: Some("zipformer".into()),
             translation_model_id: None,
+            translation_enabled: false,
+            target_language: None,
             chunk_ms: 100,
             buffer_ms: 2500,
             threads: 2,
@@ -119,6 +124,18 @@ impl Settings {
             .is_none_or(|model| model.category != santhra_models::ModelCategory::Translation)
         {
             self.translation_model_id = None;
+        }
+        if self
+            .target_language
+            .as_deref()
+            .is_some_and(|id| !matches!(id, "en" | "id"))
+        {
+            self.target_language = None;
+        }
+        if self.translation_enabled
+            && (self.translation_model_id.is_none() || self.target_language.is_none())
+        {
+            self.translation_enabled = false;
         }
         if self
             .language
@@ -204,6 +221,9 @@ impl Settings {
             provider: "cpu".into(),
             max_lines: self.max_lines,
             show_partial: self.show_partial,
+            translation_enabled: self.translation_enabled,
+            translation_model_id: self.translation_model_id.clone(),
+            target_language: self.target_language.clone(),
         }
     }
 

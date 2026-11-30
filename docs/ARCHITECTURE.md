@@ -8,8 +8,8 @@ is in `README.md`. This is the only developer document.
 | Crate | LOC | Owns / public API | Consumers | Depends on | Tests |
 |---|---:|---|---|---|---:|
 | `santhra-models` | 899 | Modules `catalog` + `download`: catalog, language metadata, data-dir resolution, SHA256 verification, HTTPS downloads (`download_all`, `Progress`) | `santhra-runtime`, `santhra-transcript`, CLI, desktop | `anyhow`, `sha2`, `ureq` | 8 |
-| `santhra-transcript` | 1896 | Modules `caption`, `domain`, `export`, `storage`: timed captions, transcript types, `Storage`/FTS5, 5 export formats | `santhra-runtime`, CLI, desktop | `santhra-models`, `serde`, `serde_json`, `rusqlite` (bundled) | 38 |
-| `santhra-runtime` | 1486 | Modules `audio`, `asr`, `session`: PipeWire capture, sherpa-onnx ASR, session threading, `Session`, `SessionOptions`, `Message` | CLI, desktop | `santhra-models`, `santhra-transcript`, `pipewire`, `sherpa-onnx` | 14 |
+| `santhra-transcript` | 1917 | Modules `caption`, `domain`, `export`, `storage`: timed captions + translation fields, transcript types, `Storage`/FTS5, 5 export formats | `santhra-runtime`, CLI, desktop | `santhra-models`, `serde`, `serde_json`, `rusqlite` (bundled) | 38 |
+| `santhra-runtime` | 2164 | Modules `audio`, `asr`, `session`, `translation`: PipeWire capture, sherpa-onnx ASR, CTranslate2 translation queue, session threading, `Session`, `SessionOptions`, `Message` | CLI, desktop | `santhra-models`, `santhra-transcript`, `pipewire`, `sherpa-onnx`, `ct2rs`, `sentencepiece-rust` | 23 |
 | `santhra-cli` | 716 | `live` (with `--no-save`), `transcribe`, `transcribe-batch`, `models *`, `history list`, `export` | end users | all three crates, `clap`, `serde_json` | via scripts |
 | `santhra-desktop` | 3192 | Rune UI, settings, overlay, pickers, history/search, export/copy, edit/bookmark/selection/notes | end users | all three crates, `rune` (`native-file-dialog`), `rune-kit`, `toml` | 16 |
 
@@ -153,7 +153,12 @@ pub struct CaptionLine {
     pub status: SegmentStatus,
     pub confidence: Option<f32>,
 }
-pub struct CaptionSnapshot { pub partial: String, pub finals: Vec<CaptionLine> }
+pub struct CaptionSnapshot {
+    pub partial: String,
+    pub finals: Vec<CaptionLine>,
+    pub partial_translation: Option<String>,
+}
+pub struct CaptionLine { /* ..., translated_text: Option<String>, translation_status: TranslationStatus */ }
 
 // santhra-runtime::session
 pub enum Message {
@@ -259,6 +264,20 @@ rechecked for size and SHA256. Cancellation keeps the `.part` file for a later r
 CLI: `models list [--language] [--category asr|translation|all] [--json]` defaults to `asr`;
 `models uninstall <id>` removes a downloaded model. Desktop Settings shows an ASR picker plus a
 separate Translation model section with download/cancel/uninstall and licence/size/language info.
+
+### Translation pipeline (Phase 2.5)
+
+`Ct2Provider` implements `TranslationProvider` with `ct2rs` and a pure-Rust SentencePiece
+tokenizer (the native `sentencepiece` feature is disabled to avoid duplicate protobuf symbols
+with sherpa-onnx). `TranslationQueue` owns the provider in a worker thread behind an 8-slot
+bounded channel; the ASR thread only calls `try_send`, so capture never blocks. Final segments use
+the caption id, partial previews use a monotonic token with 300 ms debounce and stale-token
+cancellation. Results are merged into `Captions` before each snapshot; provider failures mark the
+line `Failed` and are logged without stopping ASR. Translation is disabled unless a matching model
+and target language are configured and installed.
+
+CLI: `live --translate --target-language <id>` prints translations under original captions.
+Desktop stores translation data in `CaptionSnapshot`; bilingual rendering is Phase 2.6.
 
 ```rust
 // santhra-transcript::domain

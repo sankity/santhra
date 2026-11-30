@@ -1,5 +1,7 @@
 use std::collections::VecDeque;
 
+use crate::domain::TranslationStatus;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CaptionConfig {
     pub max_lines: usize,
@@ -48,17 +50,21 @@ pub struct CaptionLine {
     pub end_ms: Option<u64>,
     pub status: SegmentStatus,
     pub confidence: Option<f32>,
+    pub translated_text: Option<String>,
+    pub translation_status: TranslationStatus,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CaptionSnapshot {
     pub partial: String,
     pub finals: Vec<CaptionLine>,
+    pub partial_translation: Option<String>,
 }
 
 pub struct Captions {
     cfg: CaptionConfig,
     partial: String,
+    partial_translation: Option<String>,
     finals: VecDeque<CaptionLine>,
     next_id: u64,
 }
@@ -69,6 +75,7 @@ impl Captions {
         Self {
             cfg,
             partial: String::new(),
+            partial_translation: None,
             finals: VecDeque::new(),
             next_id: 1,
         }
@@ -112,6 +119,8 @@ impl Captions {
             end_ms: final_segment.end_ms,
             status: final_segment.status,
             confidence: final_segment.confidence,
+            translated_text: None,
+            translation_status: TranslationStatus::NotRequested,
         });
         while self.finals.len() > self.cfg.max_lines {
             self.finals.pop_front();
@@ -130,7 +139,19 @@ impl Captions {
         CaptionSnapshot {
             partial: self.partial.clone(),
             finals: self.finals.iter().cloned().collect(),
+            partial_translation: self.partial_translation.clone(),
         }
+    }
+
+    pub fn set_translation(&mut self, id: u64, text: String, status: TranslationStatus) {
+        if let Some(line) = self.finals.iter_mut().find(|line| line.id == id) {
+            line.translated_text = Some(text);
+            line.translation_status = status;
+        }
+    }
+
+    pub fn set_partial_translation(&mut self, text: Option<String>) {
+        self.partial_translation = text;
     }
 }
 

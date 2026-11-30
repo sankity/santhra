@@ -300,6 +300,21 @@ pub(crate) fn recognition_body(
     .current(settings.translation_model_id.as_deref())
     .on_choose(|s, id, _| select_translation(s, id))
     .build(kit, overlays);
+    let target_options = [
+        ComboboxOption::new("id", "Indonesian"),
+        ComboboxOption::new("en", "English"),
+    ];
+    let target_picker = Combobox::new(
+        "target-language",
+        &s.target_language_combo,
+        &target_options,
+        |s: &mut State| &mut s.target_language_combo,
+    )
+    .label("Target language")
+    .modal_wheel_outside(true)
+    .current(settings.target_language.as_deref())
+    .on_choose(|s, id, _| set_target_language(s, id))
+    .build(kit, overlays);
 
     let translation_download = match &download {
         DownloadStatus::Running {
@@ -367,6 +382,21 @@ pub(crate) fn recognition_body(
             Field::new()
                 .label("Model")
                 .control(translation_picker)
+                .build(kit),
+        )
+        .child(
+            Field::new()
+                .label("Target language")
+                .control(target_picker)
+                .build(kit),
+        )
+        .child(
+            Switch::new(settings.translation_enabled)
+                .label("Enable translation")
+                .on_toggle(|s: &mut State| {
+                    let current = Shared::get().settings().translation_enabled;
+                    set_translation_enabled(s, !current);
+                })
                 .build(kit),
         )
         .child(
@@ -758,6 +788,20 @@ fn target_model(s: &State) -> &'static santhra_models::ModelEntry {
 
 fn download_selected(s: &mut State) {
     start_download(target_model(s).id);
+}
+
+fn set_translation_enabled(s: &mut State, enabled: bool) {
+    let shared = Shared::get();
+    shared.settings.lock().unwrap().translation_enabled = enabled;
+    shared.save_settings();
+    let _ = s;
+}
+
+fn set_target_language(s: &mut State, id: &str) {
+    let shared = Shared::get();
+    shared.settings.lock().unwrap().target_language = Some(id.to_owned());
+    shared.save_settings();
+    let _ = s;
 }
 
 fn translation_model(_s: &State) -> &'static santhra_models::ModelEntry {

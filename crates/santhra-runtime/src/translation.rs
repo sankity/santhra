@@ -1,5 +1,11 @@
+pub mod backend;
+
 use std::fmt;
 use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+use std::thread::{self, JoinHandle};
+
+pub use backend::Ct2Provider;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LanguagePair {
@@ -105,6 +111,136 @@ pub trait TranslationProvider {
     ) -> Result<TranslationResult, TranslationError>;
 }
 
+pub const TRANSLATION_QUEUE_CAPACITY: usize = 8;
+pub const PARTIAL_DEBOUNCE_MS: u64 = 300;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum TranslationJob {
+    Final {
+        segment_id: i64,
+        text: String,
+        pair: LanguagePair,
+    },
+    Partial {
+        token: u64,
+        text: String,
+        pair: LanguagePair,
+    },
+    Shutdown,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum TranslationUpdate {
+    Final {
+        segment_id: i64,
+        result: TranslationResult,
+    },
+    Partial {
+        token: u64,
+        result: TranslationResult,
+    },
+    Failed {
+        segment_id: Option<i64>,
+        message: String,
+    },
+}
+
+pub struct TranslationQueue {
+    jobs: SyncSender<TranslationJob>,
+    updates: Receiver<TranslationUpdate>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl TranslationQueue {
+    pub fn new<P>(mut provider: P) -> Self
+    where
+        P: TranslationProvider + Send + 'static,
+    {
+        let (jobs, incoming) = mpsc::sync_channel(TRANSLATION_QUEUE_CAPACITY);
+        let (updates_tx, updates) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let mut active_partial = 0u64;
+            for job in incoming {
+                match job {
+                    TranslationJob::Shutdown => break,
+                    TranslationJob::Partial { token, text, pair } => {
+                        if token < active_partial {
+                            continue;
+                        }
+                        active_partial = token;
+                        let request = TranslationRequest {
+                            segment_id: token as i64,
+                            pair,
+                            text,
+                        };
+                        match provider.translate(&request) {
+                            Ok(result) => {
+                                let _ =
+                                    updates_tx.send(TranslationUpdate::Partial { token, result });
+                            }
+                            Err(err) => {
+                                let _ = updates_tx.send(TranslationUpdate::Failed {
+                                    segment_id: None,
+                                    message: err.to_string(),
+                                });
+                            }
+                        }
+                    }
+                    TranslationJob::Final {
+                        segment_id,
+                        text,
+                        pair,
+                    } => {
+                        let request = TranslationRequest {
+                            segment_id,
+                            pair,
+                            text,
+                        };
+                        match provider.translate(&request) {
+                            Ok(result) => {
+                                let _ = updates_tx
+                                    .send(TranslationUpdate::Final { segment_id, result });
+                            }
+                            Err(err) => {
+                                let _ = updates_tx.send(TranslationUpdate::Failed {
+                                    segment_id: Some(segment_id),
+                                    message: err.to_string(),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        Self {
+            jobs,
+            updates,
+            worker: Some(worker),
+        }
+    }
+
+    pub fn submit(&self, job: TranslationJob) -> Result<(), TrySendError<TranslationJob>> {
+        self.jobs.try_send(job)
+    }
+
+    pub fn updates(&self) -> &Receiver<TranslationUpdate> {
+        &self.updates
+    }
+
+    pub fn shutdown(&mut self) {
+        let _ = self.jobs.send(TranslationJob::Shutdown);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+impl Drop for TranslationQueue {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -206,5 +342,101 @@ mod tests {
                 "id", "en"
             )))
         );
+    }
+
+    #[test]
+    fn queue_translates_final_jobs() {
+        let mut queue = TranslationQueue::new(provider());
+        queue
+            .submit(TranslationJob::Final {
+                segment_id: 42,
+                text: "hello".into(),
+                pair: LanguagePair::new("en", "id"),
+            })
+            .unwrap();
+        let update = queue
+            .updates()
+            .recv_timeout(std::time::Duration::from_secs(2));
+        match update.unwrap() {
+            TranslationUpdate::Final { segment_id, result } => {
+                assert_eq!(segment_id, 42);
+                assert_eq!(result.text, "translated: hello");
+            }
+            other => panic!("unexpected update: {other:?}"),
+        }
+        queue.shutdown();
+    }
+
+    #[test]
+    fn queue_drops_stale_partial_jobs() {
+        let mut queue = TranslationQueue::new(provider());
+        queue
+            .submit(TranslationJob::Partial {
+                token: 9,
+                text: "new".into(),
+                pair: LanguagePair::new("en", "id"),
+            })
+            .unwrap();
+        queue
+            .submit(TranslationJob::Partial {
+                token: 8,
+                text: "old".into(),
+                pair: LanguagePair::new("en", "id"),
+            })
+            .unwrap();
+        let first = queue
+            .updates()
+            .recv_timeout(std::time::Duration::from_secs(2));
+        assert!(matches!(
+            first,
+            Ok(TranslationUpdate::Partial { token: 9, .. })
+        ));
+        assert!(queue.updates().try_recv().is_err());
+        queue.shutdown();
+    }
+
+    #[test]
+    fn queue_survives_provider_failures() {
+        struct Failing;
+        impl TranslationProvider for Failing {
+            fn metadata(&self) -> &TranslationModelMetadata {
+                unreachable!()
+            }
+            fn translate(
+                &mut self,
+                _: &TranslationRequest,
+            ) -> Result<TranslationResult, TranslationError> {
+                Err(TranslationError::Backend("boom".into()))
+            }
+        }
+        let mut queue = TranslationQueue::new(Failing);
+        queue
+            .submit(TranslationJob::Final {
+                segment_id: 1,
+                text: "a".into(),
+                pair: LanguagePair::new("en", "id"),
+            })
+            .unwrap();
+        let failed = queue
+            .updates()
+            .recv_timeout(std::time::Duration::from_secs(2));
+        assert!(matches!(failed, Ok(TranslationUpdate::Failed { .. })));
+        queue
+            .submit(TranslationJob::Final {
+                segment_id: 2,
+                text: "b".into(),
+                pair: LanguagePair::new("en", "id"),
+            })
+            .unwrap();
+        let second = queue
+            .updates()
+            .recv_timeout(std::time::Duration::from_secs(2));
+        assert!(matches!(second, Ok(TranslationUpdate::Failed { .. })));
+        queue.shutdown();
+    }
+
+    #[test]
+    fn queue_is_bounded() {
+        assert_eq!(TRANSLATION_QUEUE_CAPACITY, 8);
     }
 }
