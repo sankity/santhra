@@ -8,7 +8,8 @@ use rune::{
 };
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, ColorPicker, ComboboxEvent, ComboboxState, Hsv,
-    Kit, Loader, ScrollBar, Sidebar, SidebarRow, SidebarSection, Switch, Toolbar, glyphs, root,
+    Kit, Loader, NumberFieldState, ScrollBar, Sidebar, SidebarRow, SidebarSection, Switch, Toolbar,
+    glyphs, root,
     shell::{PaneState, SplitView},
 };
 use santhra_runtime::ModelKind;
@@ -179,6 +180,9 @@ pub struct State {
     pub source_combo: ComboboxState,
     pub language_combo: ComboboxState,
     pub model_combo: ComboboxState,
+    pub threads_field: NumberFieldState,
+    pub lines_field: NumberFieldState,
+    pub font_field: NumberFieldState,
     pub history: HistoryState,
 }
 
@@ -212,6 +216,9 @@ impl State {
             source_combo: ComboboxState::default(),
             language_combo: ComboboxState::default(),
             model_combo: ComboboxState::default(),
+            threads_field: NumberFieldState::new(Some(settings.threads as f64)),
+            lines_field: NumberFieldState::new(Some(settings.max_lines as f64)),
+            font_field: NumberFieldState::new(Some(settings.font_size as f64)),
             history: HistoryState::default(),
         }
     }

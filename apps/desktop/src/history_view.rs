@@ -7,8 +7,8 @@ use rune::{
 };
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, Checkbox, Combobox, ComboboxOption, ComboboxState,
-    Dialog, IconButton, Kit, ScrollBar, SegmentedControl, Select, Switch, TextArea, TextInput,
-    glyphs,
+    Dialog, IconButton, Kit, ScrollBar, SegmentedControl, Select, SplitAxis, SplitPane, Switch,
+    TextArea, TextInput, Toast, ToastRegion, glyphs,
 };
 use santhra_models::speech_languages;
 use santhra_transcript::ExportFormat;
@@ -26,7 +26,6 @@ pub enum DateRange {
     Month,
 }
 
-#[derive(Default)]
 pub struct HistoryState {
     pub query: TextEdit,
     pub language: Option<String>,
@@ -37,13 +36,40 @@ pub struct HistoryState {
     pub error: Option<String>,
     pub export_open: bool,
     pub notice: Option<String>,
+    pub notice_id: u64,
     pub editing: Option<(i64, TextEdit)>,
     pub selected: HashSet<i64>,
     pub bookmarks: HashSet<i64>,
     pub bookmarks_only: bool,
     pub notes: TextEdit,
     pub notes_open: bool,
+    pub split_ratio: f32,
     pub open: Option<OpenTranscript>,
+}
+
+impl Default for HistoryState {
+    fn default() -> Self {
+        Self {
+            query: TextEdit::default(),
+            language: None,
+            language_combo: ComboboxState::default(),
+            range: DateRange::default(),
+            sessions: Vec::new(),
+            dirty: false,
+            error: None,
+            export_open: false,
+            notice: None,
+            notice_id: 0,
+            editing: None,
+            selected: HashSet::new(),
+            bookmarks: HashSet::new(),
+            bookmarks_only: false,
+            notes: TextEdit::default(),
+            notes_open: false,
+            split_ratio: 0.32,
+            open: None,
+        }
+    }
 }
 
 pub struct OpenTranscript {
@@ -52,6 +78,7 @@ pub struct OpenTranscript {
     pub visible: Vec<TranscriptSegment>,
     pub filter: Option<String>,
     pub show_all: bool,
+    pub reveal_key: Option<String>,
     pub rename: TextEdit,
     pub renaming: bool,
     pub confirm_delete: bool,
@@ -81,6 +108,15 @@ fn ago(ms: i64) -> String {
 
 fn clock(ms: u64) -> String {
     format!("{:02}:{:02}", ms / 60_000, (ms / 1000) % 60)
+}
+
+fn set_notice(s: &mut State, message: impl Into<String>) {
+    s.history.notice = Some(message.into());
+    s.history.notice_id += 1;
+}
+
+fn clear_notice(s: &mut State) {
+    s.history.notice = None;
 }
 
 fn matching<'a>(
@@ -127,11 +163,12 @@ fn open_session(s: &mut State, id: i64) {
         Ok((Some(session), segments, bookmarks)) => {
             let query = s.history.query.text.trim().to_owned();
             let filter = (!query.is_empty()).then(|| query.to_lowercase());
-            let visible = matching(&segments, filter.as_deref())
-                .into_iter()
-                .cloned()
-                .collect();
-            s.history.notice = None;
+            let reveal_key = matching(&segments, filter.as_deref())
+                .first()
+                .map(|seg| format!("seg-{}", seg.id));
+            let show_all = filter.is_some();
+            let visible = segments.clone();
+            clear_notice(s);
             s.history.export_open = false;
             s.history.editing = None;
             s.history.selected.clear();
@@ -144,7 +181,8 @@ fn open_session(s: &mut State, id: i64) {
                 segments,
                 visible,
                 filter,
-                show_all: false,
+                show_all,
+                reveal_key,
                 rename: TextEdit::new(String::new()),
                 renaming: false,
                 confirm_delete: false,
@@ -191,13 +229,6 @@ fn delete_session(s: &mut State) {
     }
 }
 
-fn show_all(s: &mut State) {
-    if let Some(open) = &mut s.history.open {
-        open.show_all = true;
-    }
-    apply_filter(s);
-}
-
 fn apply_filter(s: &mut State) {
     let bookmarks = s.history.bookmarks.clone();
     let bookmarks_only = s.history.bookmarks_only;
@@ -229,7 +260,7 @@ fn refresh_bookmarks(s: &mut State) {
         Ok(items) => {
             s.history.bookmarks = items.into_iter().map(|b| b.segment_id).collect();
         }
-        Err(err) => s.history.notice = Some(format!("{err:#}")),
+        Err(err) => set_notice(s, format!("{err:#}")),
     }
 }
 
@@ -247,7 +278,7 @@ fn toggle_bookmark(s: &mut State, segment_id: i64) {
             refresh_bookmarks(s);
             apply_filter(s);
         }
-        Err(err) => s.history.notice = Some(format!("{err:#}")),
+        Err(err) => set_notice(s, format!("{err:#}")),
     }
 }
 
@@ -282,7 +313,7 @@ fn copy_selected(s: &mut State, tx: &mut Tx) {
         .cloned()
         .collect();
     if selected.is_empty() {
-        s.history.notice = Some("No segments selected".into());
+        set_notice(s, "No segments selected");
         return;
     }
     tx.copy(santhra_transcript::render(
@@ -299,13 +330,13 @@ fn bookmark_selected(s: &mut State) {
     };
     for id in ids {
         if let Err(err) = with_history(|db| db.add_bookmark(session_id, id)) {
-            s.history.notice = Some(format!("{err:#}"));
+            set_notice(s, format!("{err:#}"));
             return;
         }
     }
     refresh_bookmarks(s);
     apply_filter(s);
-    s.history.notice = Some("Bookmarks added".into());
+    set_notice(s, "Bookmarks added");
 }
 
 fn save_edit(s: &mut State) {
@@ -315,7 +346,7 @@ fn save_edit(s: &mut State) {
     let id = *id;
     let text = edit.text.trim().to_owned();
     if text.is_empty() {
-        s.history.notice = Some("Segment text cannot be empty".into());
+        set_notice(s, "Segment text cannot be empty");
         return;
     }
     let update = text.clone();
@@ -328,10 +359,10 @@ fn save_edit(s: &mut State) {
                 seg.revision += 1;
             }
             s.history.editing = None;
-            s.history.notice = Some("Segment updated".into());
+            set_notice(s, "Segment updated");
             apply_filter(s);
         }
-        Err(err) => s.history.notice = Some(format!("{err:#}")),
+        Err(err) => set_notice(s, format!("{err:#}")),
     }
 }
 
@@ -346,9 +377,9 @@ fn save_notes(s: &mut State) {
                 open.session.notes = notes;
             }
             s.history.notes_open = false;
-            s.history.notice = Some("Notes saved".into());
+            set_notice(s, "Notes saved");
         }
-        Err(err) => s.history.notice = Some(format!("{err:#}")),
+        Err(err) => set_notice(s, format!("{err:#}")),
     }
 }
 
@@ -403,14 +434,14 @@ fn save_export(s: &mut State, result: FileDialogResult, format: ExportFormat) {
                 .map(|open| santhra_transcript::render(format, &open.session, &open.segments));
             match rendered {
                 Some(text) => match std::fs::write(&path, text) {
-                    Ok(()) => s.history.notice = Some(format!("Saved to {}", path.display())),
-                    Err(err) => s.history.notice = Some(format!("Could not save: {err}")),
+                    Ok(()) => set_notice(s, format!("Saved to {}", path.display())),
+                    Err(err) => set_notice(s, format!("Could not save: {err}")),
                 },
-                None => s.history.notice = Some("Transcript is no longer open".into()),
+                None => set_notice(s, "Transcript is no longer open"),
             }
         }
         Ok(None) => {}
-        Err(err) => s.history.notice = Some(err.to_string()),
+        Err(err) => set_notice(s, err.to_string()),
     }
 }
 
@@ -424,10 +455,8 @@ fn copy_all(s: &mut State, tx: &mut Tx) {
     }
 }
 
-pub fn history_body(s: &State, kit: &Kit, overlays: &mut Vec<El>, _narrow: bool) -> El {
-    if s.history.open.is_some() {
-        transcript_body(s, kit, overlays)
-    } else {
+pub fn history_body(s: &State, kit: &Kit, overlays: &mut Vec<El>, narrow: bool) -> El {
+    let mut list_only = || {
         col()
             .key("history-body")
             .grow(1.0)
@@ -441,7 +470,57 @@ pub fn history_body(s: &State, kit: &Kit, overlays: &mut Vec<El>, _narrow: bool)
             })
             .child(list_view(s, kit, overlays))
             .scroll_bar(kit)
+    };
+    let content = if narrow {
+        if s.history.open.is_some() {
+            transcript_body(s, kit, overlays)
+        } else {
+            list_only()
+        }
+    } else {
+        let first = col()
+            .key("history-list-pane")
+            .w_full()
+            .min_w(0.0)
+            .min_h(0.0)
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
+            .child(list_view(s, kit, overlays))
+            .scroll_bar(kit);
+        let second = if s.history.open.is_some() {
+            transcript_body(s, kit, overlays)
+        } else {
+            col()
+                .key("history-detail-empty")
+                .w_full()
+                .min_w(0.0)
+                .grow(1.0)
+                .center()
+                .child(
+                    text("Select a transcript")
+                        .font(kit.ty.body)
+                        .color(kit.c.text_muted),
+                )
+        };
+        SplitPane::new(SplitAxis::Horizontal, s.history.split_ratio, first, second)
+            .min_sizes(220.0, 360.0)
+            .on_change(|s: &mut State, ratio| s.history.split_ratio = ratio)
+            .build(kit)
+    };
+    if let Some(notice) = &s.history.notice {
+        overlays.push(
+            ToastRegion::new()
+                .toast(
+                    Toast::new(format!("history-notice-{}", s.history.notice_id), "History")
+                        .description(notice.clone())
+                        .on_close(|s: &mut State| clear_notice(s))
+                        .build(kit),
+                )
+                .build(kit),
+        );
     }
+    content
 }
 
 fn list_view(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
@@ -493,6 +572,7 @@ fn list_view(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
         |s: &mut State| &mut s.history.language_combo,
     )
     .label("Language")
+    .modal_wheel_outside(true)
     .current(Some(s.history.language.as_deref().unwrap_or("all")))
     .on_choose(|s: &mut State, id, tx| {
         s.history.language = if id == "all" {
@@ -538,6 +618,11 @@ fn list_view(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
 
     for session in &s.history.sessions {
         let id = session.id;
+        let active = s
+            .history
+            .open
+            .as_ref()
+            .is_some_and(|open| open.session.id == id);
         let title = if session.title.trim().is_empty() {
             "Untitled session".to_owned()
         } else {
@@ -548,33 +633,47 @@ fn list_view(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
             meta.push(language.clone());
         }
         meta.push(session.model_id.clone());
+        let mut title_row = row()
+            .gap(8.0)
+            .center_y()
+            .child(
+                text(title)
+                    .font(kit.ty.body_medium)
+                    .color(kit.c.text_base)
+                    .truncate(),
+            )
+            .child(
+                Badge::new(ago(session.updated_at_ms))
+                    .variant(BadgeVariant::Neutral)
+                    .build(kit),
+            );
+        if active {
+            title_row =
+                title_row.child(Badge::new("Open").variant(BadgeVariant::Accent).build(kit));
+        }
         content = content.child(
             el().key(format!("session-{}", id))
                 .w_full()
-                .fill(kit.c.layer_01)
+                .fill(if active {
+                    kit.c.layer_02
+                } else {
+                    kit.c.layer_01
+                })
                 .radius(8.0)
-                .border(1.0, kit.c.border_muted)
+                .border(
+                    1.0,
+                    if active {
+                        kit.c.border_focus
+                    } else {
+                        kit.c.border_muted
+                    },
+                )
                 .px(14.0)
                 .py(12.0)
                 .gap(4.0)
                 .cursor(Cursor::Pointer)
                 .on_press(move |s: &mut State| open_session(s, id))
-                .child(
-                    row()
-                        .gap(8.0)
-                        .center_y()
-                        .child(
-                            text(title)
-                                .font(kit.ty.body_medium)
-                                .color(kit.c.text_base)
-                                .truncate(),
-                        )
-                        .child(
-                            Badge::new(ago(session.updated_at_ms))
-                                .variant(BadgeVariant::Neutral)
-                                .build(kit),
-                        ),
-                )
+                .child(title_row)
                 .child(
                     text(meta.join("  ·  "))
                         .font(kit.ty.small)
@@ -658,6 +757,7 @@ fn transcript_body(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
                         &["TXT", "Markdown", "JSON", "SRT", "WebVTT"],
                     )
                     .label("Export format")
+                    .modal_wheel_outside(true)
                     .placeholder("Export")
                     .open(s.history.export_open)
                     .width(110.0)
@@ -754,32 +854,15 @@ fn transcript_body(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
                 .color(kit.c.danger.fg),
         );
     }
-    if let Some(notice) = &s.history.notice {
-        page = page.child(
-            text(notice)
-                .font(kit.ty.small)
-                .color(if notice.starts_with("Saved") {
-                    kit.c.success.fg
-                } else {
-                    kit.c.danger.fg
-                }),
-        );
-    }
-    if let Some(filter) = &open.filter
-        && !open.show_all
-    {
+    if let Some(filter) = &open.filter {
+        let matches = matching(&open.segments, Some(filter.as_str())).len();
         page = page.child(
             row()
                 .gap(8.0)
                 .center_y()
                 .child(
-                    Badge::new(format!("{} matches", open.visible.len()))
+                    Badge::new(format!("{matches} matches · showing all"))
                         .variant(BadgeVariant::Accent)
-                        .build(kit),
-                )
-                .child(
-                    Button::new("Show all")
-                        .on_press(|s: &mut State| show_all(s))
                         .build(kit),
                 )
                 .child(
@@ -870,15 +953,33 @@ fn transcript_body(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
                     })
                     .build(&kit);
                 let editor = if editing {
-                    rune::text_input(
-                        &s.history.editing.as_ref().expect("editing").1,
-                        Shared::get().caption_style(false),
-                    )
-                    .on_edit(|s: &mut State| &mut s.history.editing.as_mut().expect("editing").1)
-                    .caret(kit.c.text_base, kit.selection())
-                    .on_submit(|s: &mut State, _| save_edit(s))
+                    col()
+                        .key(format!("editor-{}", id))
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .child(
+                            TextArea::new(&s.history.editing.as_ref().expect("editing").1)
+                                .label("Segment text")
+                                .placeholder("Segment text")
+                                .width(None)
+                                .rows(2)
+                                .auto_grow(2, 6)
+                                .max_height(140.0)
+                                .plain()
+                                .on_edit(|s: &mut State| {
+                                    &mut s.history.editing.as_mut().expect("editing").1
+                                })
+                                .build(&kit)
+                                .font(Shared::get().caption_style(false)),
+                        )
                 } else {
                     text(seg.source_text.clone())
+                        .wrap_anywhere()
+                        .shrink()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .color(kit.c.text_base)
                 };
                 row()
                     .key(id.to_string())
@@ -887,14 +988,7 @@ fn transcript_body(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
                     .items_start()
                     .child(checkbox)
                     .child(stamp)
-                    .child(
-                        editor
-                            .wrap_anywhere()
-                            .shrink()
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .color(kit.c.text_base),
-                    )
+                    .child(editor)
                     .child({
                         let copy_text = seg.source_text.clone();
                         IconButton::new(&glyphs::COPY)
@@ -906,7 +1000,9 @@ fn transcript_body(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
                     .child(star)
                     .child(edit_button)
             },
-        );
+        )
+        .reveal_selected(true)
+        .virtual_selected_row(open.reveal_key.as_deref());
 
     page.child(
         col()

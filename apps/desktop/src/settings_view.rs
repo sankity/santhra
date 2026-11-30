@@ -1,7 +1,7 @@
 use rune::{El, ScrollSpec, col, el, row, text};
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, Card, ColorPicker, Combobox, ComboboxOption, Field,
-    Hsv, Kit, Placement, Popover, Progress, ScrollBar, Slider, Switch,
+    Hsv, Kit, NumberField, Placement, Popover, Progress, ScrollBar, Slider, Switch,
 };
 use santhra_models::{Language, catalog, entry, model_dir, speech_language, speech_languages};
 
@@ -183,6 +183,7 @@ pub(crate) fn recognition_body(
         |s: &mut State| &mut s.language_combo,
     )
     .label("Language")
+    .modal_wheel_outside(true)
     .current(Some(language_value.as_str()))
     .on_choose(|s, id, _| {
         if let Some(language) = speech_language(id) {
@@ -204,6 +205,7 @@ pub(crate) fn recognition_body(
         &mut s.model_combo
     })
     .label("Model")
+    .modal_wheel_outside(true)
     .current(Some(target.id))
     .on_choose(|s, id, _| {
         if let Some(item) = entry(id) {
@@ -239,6 +241,7 @@ pub(crate) fn recognition_body(
         |s: &mut State| &mut s.source_combo,
     )
     .label("Audio source")
+    .modal_wheel_outside(true)
     .current(Some(settings.target.as_deref().unwrap_or("default")))
     .on_choose(|s, id, _| {
         set_source(
@@ -288,12 +291,13 @@ pub(crate) fn recognition_body(
             ),
         )
         .child(
-            Slider::new("threads", settings.threads as f32)
-                .range(1.0..=8.0)
+            NumberField::new(&s.threads_field)
+                .min(1.0)
+                .max(8.0)
                 .step(1.0)
+                .stepper(true)
                 .label("Threads")
-                .value_text(format!("{} threads", settings.threads))
-                .on_change(|s: &mut State, value, settled| set_threads(s, value, settled))
+                .on_change(|s: &mut State, value| set_threads(s, value))
                 .build(kit),
         )
         .child(
@@ -445,23 +449,25 @@ pub(crate) fn appearance_body(
         .title("Caption text", None)
         .child(Field::new().label("Font").control(font_picker).build(kit))
         .child(
-            Slider::new("font-size", settings.font_size)
-                .range(12.0..=72.0)
+            NumberField::new(&s.font_field)
+                .min(12.0)
+                .max(72.0)
                 .step(1.0)
+                .stepper(true)
                 .label("Font size")
-                .value_text(format!("{:.0} pt", settings.font_size))
-                .on_change(|s: &mut State, value, settled| set_font_size(s, value, settled))
+                .on_change(|s: &mut State, value| set_font_size(s, value))
                 .build(kit),
         )
         .child(text_colour_field)
         .child(bg_colour_field)
         .child(
-            Slider::new("lines", settings.max_lines as f32)
-                .range(1.0..=5.0)
+            NumberField::new(&s.lines_field)
+                .min(1.0)
+                .max(5.0)
                 .step(1.0)
+                .stepper(true)
                 .label("Caption lines")
-                .value_text(format!("{} lines", settings.max_lines))
-                .on_change(|s: &mut State, value, settled| set_lines(s, value, settled))
+                .on_change(|s: &mut State, value| set_lines(s, value))
                 .build(kit),
         )
         .child(
@@ -669,16 +675,18 @@ fn persist(shared: &Shared, settled: bool) {
     }
 }
 
-fn set_threads(_s: &mut State, value: f32, settled: bool) {
+fn set_threads(_s: &mut State, value: Option<f64>) {
+    let Some(value) = value else { return };
     let shared = Shared::get();
-    shared.settings.lock().unwrap().threads = value as i32;
-    persist(shared, settled);
+    shared.settings.lock().unwrap().threads = value.round().clamp(1.0, 8.0) as i32;
+    shared.save_settings();
 }
 
-fn set_lines(_s: &mut State, value: f32, settled: bool) {
+fn set_lines(_s: &mut State, value: Option<f64>) {
+    let Some(value) = value else { return };
     let shared = Shared::get();
-    shared.settings.lock().unwrap().max_lines = value as usize;
-    persist(shared, settled);
+    shared.settings.lock().unwrap().max_lines = value.round().clamp(1.0, 5.0) as usize;
+    shared.save_settings();
 }
 
 fn set_opacity(_s: &mut State, value: f32, settled: bool) {
@@ -693,11 +701,13 @@ fn set_width(_s: &mut State, value: f32, settled: bool) {
     persist(shared, settled);
 }
 
-fn set_font_size(_s: &mut State, value: f32, settled: bool) {
+fn set_font_size(_s: &mut State, value: Option<f64>) {
+    let Some(value) = value else { return };
+    let value = value.round().clamp(12.0, 72.0) as f32;
     let shared = Shared::get();
     shared.settings.lock().unwrap().font_size = value;
     shared.font.lock().unwrap().size = value;
-    persist(shared, settled);
+    shared.save_settings();
 }
 
 macro_rules! switch_fn {
