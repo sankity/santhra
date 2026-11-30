@@ -459,8 +459,9 @@ model_id = "does-not-exist"
         let settings = Settings::load_from(&path);
         assert_eq!(
             settings.model_id.as_deref(),
-            Some("whisper-tiny-multilingual")
+            Some("zipformer-multilingual-2025-02-10")
         );
+        assert_eq!(settings.model_kind.as_deref(), Some("zipformer"));
         let _ = fs::remove_dir_all(dir);
     }
 

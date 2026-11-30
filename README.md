@@ -153,6 +153,7 @@ Wayland gaps when `WAYLAND_DISPLAY` is set.
 | Model | Source | License | Size | Files |
 |---|---|---|---:|---|
 | Streaming Zipformer English 20M INT8 | [sherpa-onnx releases](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models) (HF mirror `csukuangfj/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17`) | Apache-2.0 | ~46 MB | `encoder-epoch-99-avg-1.int8.onnx`, `decoder-epoch-99-avg-1.onnx`, `joiner-epoch-99-avg-1.int8.onnx`, `tokens.txt` |
+| Streaming Zipformer Multi 8-lang INT8 | [HF](https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-ar_en_id_ja_ru_th_vi_zh-2025-02-10) | Apache-2.0 | ~339 MB | `encoder-epoch-75-avg-11-chunk-16-left-128.int8.onnx`, `decoder-epoch-75-avg-11-chunk-16-left-128.onnx`, `joiner-epoch-75-avg-11-chunk-16-left-128.int8.onnx`, `tokens.txt` |
 | Offline Paraformer Chinese INT8 | [HF](https://huggingface.co/csukuangfj/sherpa-onnx-paraformer-zh-2023-03-28) | MIT | ~223 MB | `model.int8.onnx`, `tokens.txt` |
 | Streaming Paraformer Chinese INT8 | [HF](https://huggingface.co/csukuangfj/sherpa-onnx-streaming-paraformer-zh) | Apache-2.0 | ~237 MB | `encoder.int8.onnx`, `decoder.int8.onnx`, `tokens.txt` |
 | Whisper Tiny multilingual INT8 | [HF](https://huggingface.co/csukuangfj/sherpa-onnx-whisper-tiny) | MIT | ~103 MB | `tiny-encoder.int8.onnx`, `tiny-decoder.int8.onnx`, `tiny-tokens.txt` |
@@ -164,6 +165,8 @@ Wayland gaps when `WAYLAND_DISPLAY` is set.
 
 Whisper Tiny/Base/Small cover all supported languages; `whisper-tiny-id` is Indonesian-only
 (fp32; the int8 export measured worse); Nemotron covers 39 locales but not Indonesian.
+Streaming Zipformer Multi 8-lang is the default for Indonesian: it is streaming (~339 MB) and
+covers ar/en/id/ja/ru/th/vi/zh, while `whisper-tiny-id` remains selectable manually.
 Offline Whisper/Paraformer models buffer about 2.5 s and emit finals only. Licences and source
 cards must be re-verified before public redistribution.
 

@@ -398,6 +398,49 @@ static CATALOG: &[ModelEntry] = &[
             },
         ],
     },
+    // Streaming multilingual zipformer (PengChengStarling), Apache-2.0.
+    // Supports ar/en/id/ja/ru/th/vi/zh; only the 5 ids present in SPEECH_LANGUAGES are listed.
+    ModelEntry {
+        id: "zipformer-multilingual-2025-02-10",
+        label: "Zipformer Multi 8-lang (streaming, int8)",
+        language: Language::Multilingual,
+        language_support: LanguageSupport::Languages(&[
+            "english",
+            "chinese",
+            "indonesia",
+            "japanese",
+            "russian",
+        ]),
+        kind: ModelKind::ZipformerTransducer,
+        license: "Apache-2.0",
+        source: "csukuangfj/sherpa-onnx-streaming-zipformer-ar_en_id_ja_ru_th_vi_zh-2025-02-10",
+        files: &[
+            RemoteFile {
+                name: "encoder-epoch-75-avg-11-chunk-16-left-128.int8.onnx",
+                url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-ar_en_id_ja_ru_th_vi_zh-2025-02-10/resolve/main/encoder-epoch-75-avg-11-chunk-16-left-128.int8.onnx",
+                sha256: "f9001ed7a9e46d0294438c1a30cd7c72d1cc4bdd4e7880edbcda36f67081e32e",
+                bytes: 296_583_597,
+            },
+            RemoteFile {
+                name: "decoder-epoch-75-avg-11-chunk-16-left-128.onnx",
+                url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-ar_en_id_ja_ru_th_vi_zh-2025-02-10/resolve/main/decoder-epoch-75-avg-11-chunk-16-left-128.onnx",
+                sha256: "7ebc63f34b21c8efb4a41a5a2eee7fe1448829ce0230ecc5369e67fc14d90d48",
+                bytes: 33_837_085,
+            },
+            RemoteFile {
+                name: "joiner-epoch-75-avg-11-chunk-16-left-128.int8.onnx",
+                url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-ar_en_id_ja_ru_th_vi_zh-2025-02-10/resolve/main/joiner-epoch-75-avg-11-chunk-16-left-128.int8.onnx",
+                sha256: "db88e3172323551abaa99b91b18fb422a27ea4a834fd0db10389f9478816f917",
+                bytes: 8_257_421,
+            },
+            RemoteFile {
+                name: "tokens.txt",
+                url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-ar_en_id_ja_ru_th_vi_zh-2025-02-10/resolve/main/tokens.txt",
+                sha256: "784f24950f6bcce1b0021035632dd60fd4617ecd8ca0581ab57d7b39d77ba5ab",
+                bytes: 195_244,
+            },
+        ],
+    },
     // NVIDIA Nemotron 3.5 ASR: cache-aware FastConformer-RNNT with a language-ID prompt.
     // sherpa-onnx picks its NeMo streaming implementation from the decoder ONNX itself; the
     // language is a per-stream option (see speech-sherpa). Indonesian is absent from the model's
@@ -489,7 +532,8 @@ pub fn default_for(language: Language) -> &'static ModelEntry {
         Language::English => entry("zipformer-en-20m").unwrap(),
         Language::Chinese => entry("paraformer-zh-offline").unwrap(),
 
-        Language::Indonesia | Language::Multilingual => entry("whisper-tiny-multilingual").unwrap(),
+        Language::Indonesia => entry("zipformer-multilingual-2025-02-10").unwrap(),
+        Language::Multilingual => entry("whisper-tiny-multilingual").unwrap(),
     }
 }
 
@@ -627,6 +671,7 @@ mod tests {
         let zipformer_english = entry("zipformer-en-20m").unwrap();
         let paraformer_chinese = entry("paraformer-zh-offline").unwrap();
         let nemotron = entry("nemotron-3-5-asr-560ms").unwrap();
+        let zipformer_multilingual = entry("zipformer-multilingual-2025-02-10").unwrap();
 
         for model in [whisper_tiny, whisper_base, whisper_small] {
             assert!(matches_language_id(model, "french"));
@@ -655,6 +700,11 @@ mod tests {
         }
         assert!(!matches_language_id(nemotron, "indonesia"));
         assert!(!matches_language_id(nemotron, "multilingual"));
+        for language in ["english", "chinese", "indonesia", "japanese", "russian"] {
+            assert!(matches_language_id(zipformer_multilingual, language));
+        }
+        assert!(!matches_language_id(zipformer_multilingual, "french"));
+        assert!(!matches_language_id(zipformer_multilingual, "multilingual"));
         let whisper_tiny_id = entry("whisper-tiny-id").unwrap();
         assert!(matches_language_id(whisper_tiny_id, "indonesia"));
         assert!(!matches_language_id(whisper_tiny_id, "english"));
@@ -664,6 +714,10 @@ mod tests {
             "whisper-tiny-multilingual"
         );
         assert_eq!(default_for_id("english").unwrap().id, "zipformer-en-20m");
+        assert_eq!(
+            default_for_id("indonesia").unwrap().id,
+            "zipformer-multilingual-2025-02-10"
+        );
         assert!(default_for_id("afrikaans").is_none());
         assert!(default_for_id("multilingual").is_none());
     }
@@ -720,13 +774,18 @@ mod tests {
                 .iter()
                 .any(|model| model.id == "whisper-small-multilingual")
         );
-        assert_eq!(for_language_id("chinese").len(), 6);
+        assert_eq!(for_language_id("chinese").len(), 7);
         let indonesia_models = for_language_id("indonesia");
-        assert_eq!(indonesia_models.len(), 4);
+        assert_eq!(indonesia_models.len(), 5);
         assert!(
             indonesia_models
                 .iter()
                 .any(|model| model.id == "whisper-tiny-id")
+        );
+        assert!(
+            indonesia_models
+                .iter()
+                .any(|model| model.id == "zipformer-multilingual-2025-02-10")
         );
         assert!(for_language_id("unknown").is_empty());
     }
