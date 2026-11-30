@@ -200,6 +200,7 @@ pub struct AudioCapabilities {
     pub resampling: bool,
 }
 // AudioStream must use a bounded queue and expose a dropped-frame counter.
+```
 
 `santhra-runtime::translation` (compiled in Phase 2.1):
 
@@ -230,6 +231,23 @@ pub trait TranslationProvider {
 `TranslationStatus` lives in `santhra-transcript::domain`; the lifecycle enum above is only for
 provider availability. The provider trait is the replacement seam required by decision 12.
 
+Validated initial models (Phase 2.3, hashes verified after roundtrip download):
+
+| ID | Pair | Hub repo | Licence | Bytes | SHA256 (`model.bin`) |
+|---|---|---|---|---:|---|
+| `opus-mt-en-id-ct2-int8` | en→id | `sankity/opus-mt-en-id-ct2-int8` | Apache-2.0 / CC BY 4.0 attribution | 74_261_035 | `2b9dc8ce6b00b40a9f1b08457fe0c8abe83b116eb88be5049d26242a41624a1b` |
+| `opus-mt-id-en-ct2-int8` | id→en | `sankity/opus-mt-id-en-ct2-int8` | Apache-2.0 / CC BY 4.0 attribution | 74_261_035 | `0ccbb875f6544b2b17d76646902cf0e84915a0ecd7b3de0e115f63de19205c44` |
+
+Both were converted from the `Helsinki-NLP/opus-mt-{en,id}` checkpoints with
+`ct2-transformers-converter --quantization int8` (CTranslate2 4.9.1) and published with a model
+card recording upstream provenance, conversion command, and checksums. The Helsinki-NLP cards
+declare Apache-2.0 while OPUS-MT upstream describes CC BY 4.0; both are recorded and attribution
+to the University of Helsinki is retained. Both ship `source.spm`/`target.spm` and
+`shared_vocabulary.json`; quality and latency exceed the Phase 2.0 thresholds (chrF 87.9/87.4,
+47/52 ms per sentence in the Rust converter validation). These descriptors map directly to
+`TranslationModelMetadata`; the model catalogue and downloader arrive in 2.4.
+
+```rust
 // santhra-transcript::domain
 pub struct TranscriptSession {
     pub id: i64, pub title: String,
@@ -450,8 +468,11 @@ live in `santhra-runtime`; `catalog`, `download` live in `santhra-models`.
     added later without touching the pipeline. A 30-pair EN↔ID CPU benchmark (beam 1, 4 threads)
     measured 66/70 ms per sentence for CTranslate2 int8 versus 507/565 ms for ONNX Runtime q8,
     with comparable chrF (87.9/87.4 versus 85.6/89.8); models are 74 MB versus 103 MB. Models
-    must be Apache-2.0 Opus-MT CT2 (Helsinki-NLP/manancode); NLLB is CC BY-NC 4.0 and is rejected
-    for GPL-3.0-or-later. The benchmark was directional (Python bindings, hand-curated fixture)
+    must be Opus-MT CT2 converted from Helsinki-NLP checkpoints and self-published on the Santhra
+    HF account; NLLB is CC BY-NC 4.0 and is rejected for GPL-3.0-or-later. The benchmark was directional (Python bindings, hand-curated fixture)
     and its harness was temporary, not a dependency. Translation is a module, not a new crate.
+    Rust integration was verified separately in a scratch crate: `ct2rs 0.11.3` compiled and
+    translated a sample with its SentencePiece tokenizer (`sentencepiece 0.14`, Apache-2.0) in a
+    ~5 min cold build with no extra system packages; no dependency entered the workspace.
 
 
