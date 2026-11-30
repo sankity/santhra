@@ -17,11 +17,11 @@ version = "0.1.0"
 # Cargo does not inherit a dependency's [patch] table. Keep wgpu/naga/wgpu-hal at
 # 30.0.1 in Cargo.lock; 30.0.2 makes these vendored patches unused.
 [patch.crates-io]
-winit = { git = "https://github.com/anomalyco/rune", rev = "4918969f04dce020f63b34e024368a86e5e1857d" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "4918969f04dce020f63b34e024368a86e5e1857d" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "4918969f04dce020f63b34e024368a86e5e1857d" }
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "4918969f04dce020f63b34e024368a86e5e1857d" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "4918969f04dce020f63b34e024368a86e5e1857d" }
-accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "4918969f04dce020f63b34e024368a86e5e1857d" }
-accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "4918969f04dce020f63b34e024368a86e5e1857d" }
-accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "4918969f04dce020f63b34e024368a86e5e1857d" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "9f1f5b6bae12a9f770acc1040dea14aa39825c27" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "9f1f5b6bae12a9f770acc1040dea14aa39825c27" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "9f1f5b6bae12a9f770acc1040dea14aa39825c27" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "9f1f5b6bae12a9f770acc1040dea14aa39825c27" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "9f1f5b6bae12a9f770acc1040dea14aa39825c27" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "9f1f5b6bae12a9f770acc1040dea14aa39825c27" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "9f1f5b6bae12a9f770acc1040dea14aa39825c27" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "9f1f5b6bae12a9f770acc1040dea14aa39825c27" }
