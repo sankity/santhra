@@ -180,6 +180,7 @@ pub struct State {
     pub source_combo: ComboboxState,
     pub language_combo: ComboboxState,
     pub model_combo: ComboboxState,
+    pub translation_combo: ComboboxState,
     pub threads_field: NumberFieldState,
     pub lines_field: NumberFieldState,
     pub font_field: NumberFieldState,
@@ -216,6 +217,7 @@ impl State {
             source_combo: ComboboxState::default(),
             language_combo: ComboboxState::default(),
             model_combo: ComboboxState::default(),
+            translation_combo: ComboboxState::default(),
             threads_field: NumberFieldState::new(Some(settings.threads as f64)),
             lines_field: NumberFieldState::new(Some(settings.max_lines as f64)),
             font_field: NumberFieldState::new(Some(settings.font_size as f64)),
@@ -244,6 +246,7 @@ fn model_kind(kind: santhra_models::ModelKind) -> ModelKind {
         santhra_models::ModelKind::ParaformerOffline => ModelKind::ParaformerOffline,
         santhra_models::ModelKind::WhisperOffline => ModelKind::WhisperOffline,
         santhra_models::ModelKind::NemoStreamingTransducer => ModelKind::NemoStreamingTransducer,
+        santhra_models::ModelKind::Translation => ModelKind::Translation,
     }
 }
 

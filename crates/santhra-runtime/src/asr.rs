@@ -159,6 +159,7 @@ impl ModelFiles {
                 joiner: pick(dir, &["joiner.int8.onnx", "joiner.onnx"])?,
                 tokens: pick(dir, &["tokens.txt"])?,
             },
+            ModelKind::Translation => bail!("translation model cannot be loaded as ASR"),
         };
         Ok(model)
     }

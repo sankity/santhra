@@ -38,6 +38,8 @@ pub struct Settings {
     pub language: Option<String>,
     pub model_id: Option<String>,
     pub model_kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub translation_model_id: Option<String>,
     pub chunk_ms: u32,
     pub buffer_ms: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -63,6 +65,7 @@ impl Default for Settings {
             language: Some("english".into()),
             model_id: Some("zipformer-en-20m".into()),
             model_kind: Some("zipformer".into()),
+            translation_model_id: None,
             chunk_ms: 100,
             buffer_ms: 2500,
             threads: 2,
@@ -109,6 +112,14 @@ impl Settings {
     /// Repair configs written by older builds: unknown language, stale model id, and a
     /// CWD-relative `models/...` directory.
     fn normalize(&mut self) {
+        if self
+            .translation_model_id
+            .as_deref()
+            .and_then(santhra_models::entry)
+            .is_none_or(|model| model.category != santhra_models::ModelCategory::Translation)
+        {
+            self.translation_model_id = None;
+        }
         if self
             .language
             .as_deref()

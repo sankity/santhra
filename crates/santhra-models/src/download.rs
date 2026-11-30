@@ -1,4 +1,4 @@
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -47,6 +47,19 @@ pub fn download_all(
     Ok(())
 }
 
+fn open_part(path: &Path, appending: bool) -> Result<File> {
+    let mut options = OpenOptions::new();
+    options.create(true);
+    if appending {
+        options.append(true);
+    } else {
+        options.write(true).truncate(true);
+    }
+    options
+        .open(path)
+        .with_context(|| format!("create {}", path.display()))
+}
+
 fn download_file(
     file: &RemoteFile,
     dir: &Path,
@@ -57,18 +70,40 @@ fn download_file(
         bail!("refusing non-Hugging-Face URL: {}", file.url);
     }
     let tmp = dir.join(".tmp").join(format!("{}.part", file.name));
-    if tmp.exists() {
-        fs::remove_file(&tmp)?;
+    let mut hasher = Sha256::new();
+    let mut done = 0u64;
+    if let Ok(meta) = fs::metadata(&tmp) {
+        if meta.len() > 0 && meta.len() < file.bytes {
+            let mut part = File::open(&tmp)?;
+            let mut buf = [0u8; 64 * 1024];
+            loop {
+                let n = part.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                hasher.update(&buf[..n]);
+            }
+            done = meta.len();
+        } else {
+            fs::remove_file(&tmp)?;
+        }
     }
 
-    let response = ureq::get(file.url)
+    let mut request = ureq::get(file.url);
+    if done > 0 {
+        request = request.set("Range", &format!("bytes={done}-"));
+    }
+    let response = request
         .call()
         .map_err(|err| anyhow::anyhow!("download {}: {err}", file.name))?;
+    let appending = done > 0 && response.status() == 206;
+    if !appending {
+        hasher = Sha256::new();
+        done = 0;
+    }
     let mut reader = response.into_reader();
-    let mut out = File::create(&tmp).with_context(|| format!("create {}", tmp.display()))?;
-    let mut hasher = Sha256::new();
+    let mut out = open_part(&tmp, appending)?;
     let mut buf = [0u8; 64 * 1024];
-    let mut done = 0u64;
     let mut last_emit = Instant::now();
     let mut last_percent = 0u64;
     on_progress(Progress::Start {
@@ -79,7 +114,6 @@ fn download_file(
     loop {
         if cancel.load(Ordering::Relaxed) {
             drop(out);
-            let _ = fs::remove_file(&tmp);
             bail!("cancelled");
         }
         let n = reader.read(&mut buf)?;
@@ -137,6 +171,25 @@ mod tests {
     }
 
     #[test]
+    fn part_file_opens_in_both_modes() {
+        let dir = std::env::temp_dir().join(format!("santhra-part-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("x.part");
+        {
+            let mut file = open_part(&path, false).unwrap();
+            file.write_all(b"abc").unwrap();
+        }
+        assert_eq!(fs::read(&path).unwrap(), b"abc");
+        {
+            let mut file = open_part(&path, true).unwrap();
+            file.write_all(b"def").unwrap();
+        }
+        assert_eq!(fs::read(&path).unwrap(), b"abcdef");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn rejects_non_https_sources() {
         let cancel = AtomicBool::new(false);
         let dir = std::env::temp_dir();
@@ -145,6 +198,7 @@ mod tests {
             url: "http://example.com/bad.txt",
             sha256: "0",
             bytes: 1,
+            kind: crate::FileKind::Weights,
         };
         assert!(download_file(&file, &dir, &cancel, &|_| {}).is_err());
     }

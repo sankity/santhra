@@ -3,7 +3,7 @@ pub mod download;
 pub use download::{Progress, download_all};
 
 use std::fmt;
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -132,6 +132,7 @@ pub enum ModelKind {
     ParaformerOffline,
     WhisperOffline,
     NemoStreamingTransducer,
+    Translation,
 }
 
 impl ModelKind {
@@ -142,6 +143,7 @@ impl ModelKind {
             ModelKind::ParaformerOffline => "paraformer-offline",
             ModelKind::WhisperOffline => "whisper-offline",
             ModelKind::NemoStreamingTransducer => "nemo-streaming",
+            ModelKind::Translation => "translation",
         }
     }
     pub fn parse(value: &str) -> Option<Self> {
@@ -151,6 +153,7 @@ impl ModelKind {
             ModelKind::ParaformerOffline,
             ModelKind::WhisperOffline,
             ModelKind::NemoStreamingTransducer,
+            ModelKind::Translation,
         ]
         .into_iter()
         .find(|kind| kind.as_str() == value)
@@ -165,20 +168,54 @@ pub enum LanguageSupport {
     WhisperMultilingual,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelCategory {
+    Asr,
+    Translation,
+}
+
+impl ModelCategory {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Asr => "asr",
+            Self::Translation => "translation",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "asr" => Some(Self::Asr),
+            "translation" => Some(Self::Translation),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileKind {
+    Weights,
+    Tokenizer,
+    Config,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct RemoteFile {
     pub name: &'static str,
     pub url: &'static str,
     pub sha256: &'static str,
     pub bytes: u64,
+    pub kind: FileKind,
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct ModelEntry {
     pub id: &'static str,
     pub label: &'static str,
+    pub category: ModelCategory,
     pub language: Language,
     pub language_support: LanguageSupport,
+    pub translation_source: Option<&'static str>,
+    pub translation_target: Option<&'static str>,
     pub kind: ModelKind,
     pub license: &'static str,
     pub source: &'static str,
@@ -193,10 +230,13 @@ impl ModelEntry {
 
 static CATALOG: &[ModelEntry] = &[
     ModelEntry {
+        category: ModelCategory::Asr,
         id: "zipformer-en-20m",
         label: "Zipformer EN 20M (streaming)",
         language: Language::English,
         language_support: LanguageSupport::Languages(&["english"]),
+        translation_source: None,
+        translation_target: None,
         kind: ModelKind::ZipformerTransducer,
         license: "Apache-2.0",
         source: "csukuangfj/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17",
@@ -205,33 +245,40 @@ static CATALOG: &[ModelEntry] = &[
                 name: "encoder-epoch-99-avg-1.int8.onnx",
                 url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17/resolve/main/encoder-epoch-99-avg-1.int8.onnx",
                 sha256: "3810755ce7c3ab26b42a8bcf39d191308fa27fb0f53358823ba46141d03b7eb3",
+                kind: FileKind::Weights,
                 bytes: 42_845_182,
             },
             RemoteFile {
                 name: "decoder-epoch-99-avg-1.int8.onnx",
                 url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17/resolve/main/decoder-epoch-99-avg-1.int8.onnx",
                 sha256: "21e2a2acd961b3ac72f55be2f10f1a285e1b0b0ba010d7c0b6eab141411b163c",
+                kind: FileKind::Weights,
                 bytes: 539_499,
             },
             RemoteFile {
                 name: "joiner-epoch-99-avg-1.int8.onnx",
                 url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17/resolve/main/joiner-epoch-99-avg-1.int8.onnx",
                 sha256: "e085d73b593cf9b0707f370dbd656d58327d3fe36d80d849202ef81df02cb01e",
+                kind: FileKind::Weights,
                 bytes: 259_572,
             },
             RemoteFile {
                 name: "tokens.txt",
                 url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17/resolve/main/tokens.txt",
                 sha256: "49e3c2646595fd907228b3c6787069658f67b17377c60aeb8619c4551b2316fb",
+                kind: FileKind::Tokenizer,
                 bytes: 5_048,
             },
         ],
     },
     ModelEntry {
+        category: ModelCategory::Asr,
         id: "paraformer-zh-offline",
         label: "Paraformer ZH (offline, int8)",
         language: Language::Chinese,
         language_support: LanguageSupport::Languages(&["chinese"]),
+        translation_source: None,
+        translation_target: None,
         kind: ModelKind::ParaformerOffline,
         license: "MIT",
         source: "csukuangfj/sherpa-onnx-paraformer-zh-2023-03-28",
@@ -240,21 +287,26 @@ static CATALOG: &[ModelEntry] = &[
                 name: "model.int8.onnx",
                 url: "https://huggingface.co/csukuangfj/sherpa-onnx-paraformer-zh-2023-03-28/resolve/main/model.int8.onnx",
                 sha256: "9ada9127ca5b82320385ac12340eb8b05dee64fd45cf8cf593ec693826ec2fd7",
+                kind: FileKind::Weights,
                 bytes: 223_385_835,
             },
             RemoteFile {
                 name: "tokens.txt",
                 url: "https://huggingface.co/csukuangfj/sherpa-onnx-paraformer-zh-2023-03-28/resolve/main/tokens.txt",
                 sha256: "59aba8873a2ed1e122c25fee421e25f283b63290efbde85c1f01a853d83cb6e6",
+                kind: FileKind::Tokenizer,
                 bytes: 75_756,
             },
         ],
     },
     ModelEntry {
+        category: ModelCategory::Asr,
         id: "paraformer-zh-online",
         label: "Paraformer ZH (streaming, int8)",
         language: Language::Chinese,
         language_support: LanguageSupport::Languages(&["chinese"]),
+        translation_source: None,
+        translation_target: None,
         kind: ModelKind::ParaformerOnline,
         license: "Apache-2.0",
         source: "csukuangfj/sherpa-onnx-streaming-paraformer-zh",
@@ -263,27 +315,33 @@ static CATALOG: &[ModelEntry] = &[
                 name: "encoder.int8.onnx",
                 url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-paraformer-zh/resolve/main/encoder.int8.onnx",
                 sha256: "81a70226a8934e6ed92aa1d4fc486b428b5398e2f2619ed4897b7294cab90e9a",
+                kind: FileKind::Weights,
                 bytes: 165_462_184,
             },
             RemoteFile {
                 name: "decoder.int8.onnx",
                 url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-paraformer-zh/resolve/main/decoder.int8.onnx",
                 sha256: "f3cca9f77bb9d93c8fcbfb63ae617b6b1ee96818df3aa3b151c40658fe38594f",
+                kind: FileKind::Weights,
                 bytes: 71_664_561,
             },
             RemoteFile {
                 name: "tokens.txt",
                 url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-paraformer-zh/resolve/main/tokens.txt",
                 sha256: "59aba8873a2ed1e122c25fee421e25f283b63290efbde85c1f01a853d83cb6e6",
+                kind: FileKind::Tokenizer,
                 bytes: 75_756,
             },
         ],
     },
     ModelEntry {
+        category: ModelCategory::Asr,
         id: "whisper-tiny-multilingual",
         label: "Whisper Tiny (multilingual, int8)",
         language: Language::Multilingual,
         language_support: LanguageSupport::WhisperMultilingual,
+        translation_source: None,
+        translation_target: None,
         kind: ModelKind::WhisperOffline,
         license: "MIT",
         source: "csukuangfj/sherpa-onnx-whisper-tiny",
@@ -292,27 +350,33 @@ static CATALOG: &[ModelEntry] = &[
                 name: "tiny-encoder.int8.onnx",
                 url: "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-tiny/resolve/main/tiny-encoder.int8.onnx",
                 sha256: "d24fb083ae3b1041fc24e97971d60e280c9342201fbb67b0ab428a8b4a51a434",
+                kind: FileKind::Weights,
                 bytes: 12_937_772,
             },
             RemoteFile {
                 name: "tiny-decoder.int8.onnx",
                 url: "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-tiny/resolve/main/tiny-decoder.int8.onnx",
                 sha256: "d2fece8dd42771f1df975c6c0445770d0c292bf7547c2cae04a6c0cc57540925",
+                kind: FileKind::Weights,
                 bytes: 89_855_401,
             },
             RemoteFile {
                 name: "tiny-tokens.txt",
                 url: "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-tiny/resolve/main/tiny-tokens.txt",
                 sha256: "b34b360dbb493e781e479794586d661700670d65564001f23024971d1f2fa126",
+                kind: FileKind::Tokenizer,
                 bytes: 816_730,
             },
         ],
     },
     ModelEntry {
+        category: ModelCategory::Asr,
         id: "whisper-base-multilingual",
         label: "Whisper Base (multilingual, int8)",
         language: Language::Multilingual,
         language_support: LanguageSupport::WhisperMultilingual,
+        translation_source: None,
+        translation_target: None,
         kind: ModelKind::WhisperOffline,
         license: "MIT",
         source: "csukuangfj/sherpa-onnx-whisper-base",
@@ -321,27 +385,33 @@ static CATALOG: &[ModelEntry] = &[
                 name: "base-encoder.int8.onnx",
                 url: "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-base/resolve/main/base-encoder.int8.onnx",
                 sha256: "0b8fb1304b6109976038efff5ace81720e00386f3ff6b54ee8c75291ca0a1e11",
+                kind: FileKind::Weights,
                 bytes: 29_120_534,
             },
             RemoteFile {
                 name: "base-decoder.int8.onnx",
                 url: "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-base/resolve/main/base-decoder.int8.onnx",
                 sha256: "9759d217388a01b3a4c7c15533201067b48ae819c4daafc8624e64b9409dc02d",
+                kind: FileKind::Weights,
                 bytes: 130_672_026,
             },
             RemoteFile {
                 name: "base-tokens.txt",
                 url: "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-base/resolve/main/base-tokens.txt",
                 sha256: "b34b360dbb493e781e479794586d661700670d65564001f23024971d1f2fa126",
+                kind: FileKind::Tokenizer,
                 bytes: 816_730,
             },
         ],
     },
     ModelEntry {
+        category: ModelCategory::Asr,
         id: "whisper-small-multilingual",
         label: "Whisper Small (multilingual, int8)",
         language: Language::Multilingual,
         language_support: LanguageSupport::WhisperMultilingual,
+        translation_source: None,
+        translation_target: None,
         kind: ModelKind::WhisperOffline,
         license: "MIT",
         source: "csukuangfj/sherpa-onnx-whisper-small",
@@ -350,18 +420,21 @@ static CATALOG: &[ModelEntry] = &[
                 name: "small-encoder.int8.onnx",
                 url: "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-small/resolve/main/small-encoder.int8.onnx",
                 sha256: "4cbe7b22fa9026b843b60a68640c747de05bafb1a11b57edc0e66c232d9f33a9",
+                kind: FileKind::Weights,
                 bytes: 112_442_483,
             },
             RemoteFile {
                 name: "small-decoder.int8.onnx",
                 url: "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-small/resolve/main/small-decoder.int8.onnx",
                 sha256: "acad50b5c782696e91b55914cc5ab4f756f1532f76e22aa6fc615f39fb69a8ee",
+                kind: FileKind::Weights,
                 bytes: 262_226_114,
             },
             RemoteFile {
                 name: "small-tokens.txt",
                 url: "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-small/resolve/main/small-tokens.txt",
                 sha256: "b34b360dbb493e781e479794586d661700670d65564001f23024971d1f2fa126",
+                kind: FileKind::Tokenizer,
                 bytes: 816_730,
             },
         ],
@@ -370,10 +443,13 @@ static CATALOG: &[ModelEntry] = &[
     // Monolingual Indonesian. Offline Whisper -> final text only (no partials).
     // fp32 ONNX re-hosted from the sherpa-onnx export; int8 measured ~10 WER points worse here.
     ModelEntry {
+        category: ModelCategory::Asr,
         id: "whisper-tiny-id",
         label: "Whisper Tiny ID (Indonesian, offline, fp32)",
         language: Language::Indonesia,
         language_support: LanguageSupport::Languages(&["indonesia"]),
+        translation_source: None,
+        translation_target: None,
         kind: ModelKind::WhisperOffline,
         license: "Apache-2.0",
         source: "maleo-ai/whisper-tiny-id",
@@ -382,18 +458,21 @@ static CATALOG: &[ModelEntry] = &[
                 name: "tiny-id-encoder.onnx",
                 url: "https://huggingface.co/sankity/sherpa-onnx-whisper-tiny-id/resolve/main/tiny-id-encoder.onnx",
                 sha256: "6f26efab2fbe9d88bb00f8a72e8fd9b57baf4209c0b2662d35169a59e907bcdc",
+                kind: FileKind::Weights,
                 bytes: 37_634_686,
             },
             RemoteFile {
                 name: "tiny-id-decoder.onnx",
                 url: "https://huggingface.co/sankity/sherpa-onnx-whisper-tiny-id/resolve/main/tiny-id-decoder.onnx",
                 sha256: "2a445dae36318dc462091acf540a117e950ea9c7cfb6ee5731dfd99ac42f06ef",
+                kind: FileKind::Weights,
                 bytes: 114_492_417,
             },
             RemoteFile {
                 name: "tiny-id-tokens.txt",
                 url: "https://huggingface.co/sankity/sherpa-onnx-whisper-tiny-id/resolve/main/tiny-id-tokens.txt",
                 sha256: "b34b360dbb493e781e479794586d661700670d65564001f23024971d1f2fa126",
+                kind: FileKind::Tokenizer,
                 bytes: 816_730,
             },
         ],
@@ -401,6 +480,7 @@ static CATALOG: &[ModelEntry] = &[
     // Streaming multilingual zipformer (PengChengStarling), Apache-2.0.
     // Supports ar/en/id/ja/ru/th/vi/zh; only the 5 ids present in SPEECH_LANGUAGES are listed.
     ModelEntry {
+        category: ModelCategory::Asr,
         id: "zipformer-multilingual-2025-02-10",
         label: "Zipformer Multi 8-lang (streaming, int8)",
         language: Language::Multilingual,
@@ -411,6 +491,8 @@ static CATALOG: &[ModelEntry] = &[
             "japanese",
             "russian",
         ]),
+        translation_source: None,
+        translation_target: None,
         kind: ModelKind::ZipformerTransducer,
         license: "Apache-2.0",
         source: "csukuangfj/sherpa-onnx-streaming-zipformer-ar_en_id_ja_ru_th_vi_zh-2025-02-10",
@@ -419,24 +501,28 @@ static CATALOG: &[ModelEntry] = &[
                 name: "encoder-epoch-75-avg-11-chunk-16-left-128.int8.onnx",
                 url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-ar_en_id_ja_ru_th_vi_zh-2025-02-10/resolve/main/encoder-epoch-75-avg-11-chunk-16-left-128.int8.onnx",
                 sha256: "f9001ed7a9e46d0294438c1a30cd7c72d1cc4bdd4e7880edbcda36f67081e32e",
+                kind: FileKind::Weights,
                 bytes: 296_583_597,
             },
             RemoteFile {
                 name: "decoder-epoch-75-avg-11-chunk-16-left-128.onnx",
                 url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-ar_en_id_ja_ru_th_vi_zh-2025-02-10/resolve/main/decoder-epoch-75-avg-11-chunk-16-left-128.onnx",
                 sha256: "7ebc63f34b21c8efb4a41a5a2eee7fe1448829ce0230ecc5369e67fc14d90d48",
+                kind: FileKind::Weights,
                 bytes: 33_837_085,
             },
             RemoteFile {
                 name: "joiner-epoch-75-avg-11-chunk-16-left-128.int8.onnx",
                 url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-ar_en_id_ja_ru_th_vi_zh-2025-02-10/resolve/main/joiner-epoch-75-avg-11-chunk-16-left-128.int8.onnx",
                 sha256: "db88e3172323551abaa99b91b18fb422a27ea4a834fd0db10389f9478816f917",
+                kind: FileKind::Weights,
                 bytes: 8_257_421,
             },
             RemoteFile {
                 name: "tokens.txt",
                 url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-ar_en_id_ja_ru_th_vi_zh-2025-02-10/resolve/main/tokens.txt",
                 sha256: "784f24950f6bcce1b0021035632dd60fd4617ecd8ca0581ab57d7b39d77ba5ab",
+                kind: FileKind::Tokenizer,
                 bytes: 195_244,
             },
         ],
@@ -446,6 +532,7 @@ static CATALOG: &[ModelEntry] = &[
     // language is a per-stream option (see speech-sherpa). Indonesian is absent from the model's
     // 39 locale tags, so it is deliberately not listed in language_support.
     ModelEntry {
+        category: ModelCategory::Asr,
         id: "nemotron-3-5-asr-560ms",
         label: "Nemotron 3.5 ASR 0.6B (streaming, multilingual, int8)",
         language: Language::Multilingual,
@@ -460,6 +547,8 @@ static CATALOG: &[ModelEntry] = &[
             "portuguese",
             "russian",
         ]),
+        translation_source: None,
+        translation_target: None,
         kind: ModelKind::NemoStreamingTransducer,
         license: "OpenMDW-1.1",
         source: "csukuangfj2/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11",
@@ -468,25 +557,141 @@ static CATALOG: &[ModelEntry] = &[
                 name: "encoder.int8.onnx",
                 url: "https://huggingface.co/csukuangfj2/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11/resolve/main/encoder.int8.onnx",
                 sha256: "012e9321373af99021415e0b0eb3ec827b4be3153be6f30d9b448fe65e896e68",
+                kind: FileKind::Weights,
                 bytes: 657_601_403,
             },
             RemoteFile {
                 name: "decoder.int8.onnx",
                 url: "https://huggingface.co/csukuangfj2/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11/resolve/main/decoder.int8.onnx",
                 sha256: "19f9c98fc6d0a2c33a65a43b36fdb2e914c26c0aa9764be3aebc502a1e982fb0",
+                kind: FileKind::Weights,
                 bytes: 14_978_075,
             },
             RemoteFile {
                 name: "joiner.int8.onnx",
                 url: "https://huggingface.co/csukuangfj2/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11/resolve/main/joiner.int8.onnx",
                 sha256: "4101c7c679a0bc30483794b27a059e34e79232aa2068d78d51231a22c8b0d7ce",
+                kind: FileKind::Weights,
                 bytes: 9_504_438,
             },
             RemoteFile {
                 name: "tokens.txt",
                 url: "https://huggingface.co/csukuangfj2/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11/resolve/main/tokens.txt",
                 sha256: "729cc103155bafa785f9cd45746cd41cabe97eab7182fc04d594129587958f8a",
+                kind: FileKind::Tokenizer,
                 bytes: 131_440,
+            },
+        ],
+    },
+    ModelEntry {
+        category: ModelCategory::Translation,
+        id: "opus-mt-en-id-ct2-int8",
+        label: "Opus-MT EN→ID (CT2 int8)",
+        language: Language::English,
+        language_support: LanguageSupport::Languages(&["english"]),
+        translation_source: Some("en"),
+        translation_target: Some("id"),
+        kind: ModelKind::Translation,
+        license: "Apache-2.0 / CC BY 4.0 attribution",
+        source: "sankity/opus-mt-en-id-ct2-int8",
+        files: &[
+            RemoteFile {
+                name: "model.bin",
+                url: "https://huggingface.co/sankity/opus-mt-en-id-ct2-int8/resolve/main/model.bin",
+                sha256: "2b9dc8ce6b00b40a9f1b08457fe0c8abe83b116eb88be5049d26242a41624a1b",
+                kind: FileKind::Weights,
+                bytes: 74_261_035,
+            },
+            RemoteFile {
+                name: "source.spm",
+                url: "https://huggingface.co/sankity/opus-mt-en-id-ct2-int8/resolve/main/source.spm",
+                sha256: "e88300911c2c573ec5526777a1e84bae698d20925b82dcef9c7248bb0e537ed0",
+                kind: FileKind::Tokenizer,
+                bytes: 795_925,
+            },
+            RemoteFile {
+                name: "target.spm",
+                url: "https://huggingface.co/sankity/opus-mt-en-id-ct2-int8/resolve/main/target.spm",
+                sha256: "2a8fefe71c7f26cb0c6aa1b9f0cc0f8d18006b20fe41c547af7f25b9c8333465",
+                kind: FileKind::Tokenizer,
+                bytes: 800_687,
+            },
+            RemoteFile {
+                name: "shared_vocabulary.json",
+                url: "https://huggingface.co/sankity/opus-mt-en-id-ct2-int8/resolve/main/shared_vocabulary.json",
+                sha256: "847ee565009741a6334e25486f5d17606505d387ab8f631a2c3752e165433c96",
+                kind: FileKind::Config,
+                bytes: 994_511,
+            },
+            RemoteFile {
+                name: "vocab.json",
+                url: "https://huggingface.co/sankity/opus-mt-en-id-ct2-int8/resolve/main/vocab.json",
+                sha256: "efb902a7e49901c3dcdd4b2e079419a0b6ccead3fa2cabfc90820ce1ba66e157",
+                kind: FileKind::Config,
+                bytes: 1_257_390,
+            },
+            RemoteFile {
+                name: "config.json",
+                url: "https://huggingface.co/sankity/opus-mt-en-id-ct2-int8/resolve/main/config.json",
+                sha256: "8f6496adfc930cbfecbe8281112197705c488fab47d34b4829b06d7f478909af",
+                kind: FileKind::Config,
+                bytes: 223,
+            },
+        ],
+    },
+    ModelEntry {
+        category: ModelCategory::Translation,
+        id: "opus-mt-id-en-ct2-int8",
+        label: "Opus-MT ID→EN (CT2 int8)",
+        language: Language::Indonesia,
+        language_support: LanguageSupport::Languages(&["indonesia"]),
+        translation_source: Some("id"),
+        translation_target: Some("en"),
+        kind: ModelKind::Translation,
+        license: "Apache-2.0 / CC BY 4.0 attribution",
+        source: "sankity/opus-mt-id-en-ct2-int8",
+        files: &[
+            RemoteFile {
+                name: "model.bin",
+                url: "https://huggingface.co/sankity/opus-mt-id-en-ct2-int8/resolve/main/model.bin",
+                sha256: "0ccbb875f6544b2b17d76646902cf0e84915a0ecd7b3de0e115f63de19205c44",
+                kind: FileKind::Weights,
+                bytes: 74_261_035,
+            },
+            RemoteFile {
+                name: "source.spm",
+                url: "https://huggingface.co/sankity/opus-mt-id-en-ct2-int8/resolve/main/source.spm",
+                sha256: "2a8fefe71c7f26cb0c6aa1b9f0cc0f8d18006b20fe41c547af7f25b9c8333465",
+                kind: FileKind::Tokenizer,
+                bytes: 800_687,
+            },
+            RemoteFile {
+                name: "target.spm",
+                url: "https://huggingface.co/sankity/opus-mt-id-en-ct2-int8/resolve/main/target.spm",
+                sha256: "e88300911c2c573ec5526777a1e84bae698d20925b82dcef9c7248bb0e537ed0",
+                kind: FileKind::Tokenizer,
+                bytes: 795_925,
+            },
+            RemoteFile {
+                name: "shared_vocabulary.json",
+                url: "https://huggingface.co/sankity/opus-mt-id-en-ct2-int8/resolve/main/shared_vocabulary.json",
+                sha256: "847ee565009741a6334e25486f5d17606505d387ab8f631a2c3752e165433c96",
+                kind: FileKind::Config,
+                bytes: 994_511,
+            },
+            RemoteFile {
+                name: "vocab.json",
+                url: "https://huggingface.co/sankity/opus-mt-id-en-ct2-int8/resolve/main/vocab.json",
+                sha256: "efb902a7e49901c3dcdd4b2e079419a0b6ccead3fa2cabfc90820ce1ba66e157",
+                kind: FileKind::Config,
+                bytes: 1_257_390,
+            },
+            RemoteFile {
+                name: "config.json",
+                url: "https://huggingface.co/sankity/opus-mt-id-en-ct2-int8/resolve/main/config.json",
+                sha256: "8f6496adfc930cbfecbe8281112197705c488fab47d34b4829b06d7f478909af",
+                kind: FileKind::Config,
+                bytes: 223,
             },
         ],
     },
@@ -524,6 +729,13 @@ pub fn for_language_id(language: &str) -> Vec<&'static ModelEntry> {
     CATALOG
         .iter()
         .filter(|model| matches_language_id(model, language))
+        .collect()
+}
+
+pub fn for_category(category: ModelCategory) -> Vec<&'static ModelEntry> {
+    CATALOG
+        .iter()
+        .filter(|model| model.category == category)
         .collect()
 }
 
@@ -626,6 +838,21 @@ pub fn resolve(entry: &'static ModelEntry, dir: &Path) -> Result<ResolvedModel> 
         entry,
         dir: dir.to_path_buf(),
     })
+}
+
+pub fn verify_model(entry: &ModelEntry, dir: &Path) -> Result<()> {
+    for file in entry.files {
+        verify_file(&dir.join(file.name), file)?;
+    }
+    Ok(())
+}
+
+pub fn uninstall_model(id: &str) -> Result<()> {
+    let dir = model_dir(id)?;
+    if dir.exists() {
+        fs::remove_dir_all(&dir).with_context(|| format!("remove {}", dir.display()))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -776,7 +1003,12 @@ mod tests {
         );
         assert_eq!(for_language_id("chinese").len(), 7);
         let indonesia_models = for_language_id("indonesia");
-        assert_eq!(indonesia_models.len(), 5);
+        assert_eq!(indonesia_models.len(), 6);
+        assert!(
+            indonesia_models
+                .iter()
+                .any(|model| model.id == "opus-mt-id-en-ct2-int8")
+        );
         assert!(
             indonesia_models
                 .iter()
@@ -803,5 +1035,45 @@ mod tests {
         assert!(model_dir("../evil").is_err());
         assert!(model_dir("a/b").is_err());
         assert!(model_dir("good-id").is_ok());
+    }
+
+    #[test]
+    fn catalog_categories_and_translation_entries() {
+        assert_eq!(for_category(ModelCategory::Asr).len(), 9);
+        let translations = for_category(ModelCategory::Translation);
+        assert_eq!(translations.len(), 2);
+        for model in translations {
+            assert_eq!(model.kind, ModelKind::Translation);
+            assert!(model.translation_source.is_some());
+            assert!(model.translation_target.is_some());
+            assert!(model.files.iter().any(|f| f.kind == FileKind::Weights));
+            assert!(model.files.iter().any(|f| f.kind == FileKind::Tokenizer));
+        }
+        assert_eq!(ModelCategory::parse("asr"), Some(ModelCategory::Asr));
+        assert!(ModelCategory::parse("unknown").is_none());
+        assert_eq!(
+            ModelKind::parse("translation"),
+            Some(ModelKind::Translation)
+        );
+    }
+
+    #[test]
+    fn translation_model_checksums_match_published_artifacts() {
+        let en_id = entry("opus-mt-en-id-ct2-int8").unwrap();
+        assert_eq!(en_id.translation_source, Some("en"));
+        assert_eq!(en_id.translation_target, Some("id"));
+        assert_eq!(en_id.total_bytes(), 78_109_771);
+        assert_eq!(
+            en_id
+                .files
+                .iter()
+                .find(|f| f.name == "model.bin")
+                .unwrap()
+                .sha256,
+            "2b9dc8ce6b00b40a9f1b08457fe0c8abe83b116eb88be5049d26242a41624a1b"
+        );
+        let id_en = entry("opus-mt-id-en-ct2-int8").unwrap();
+        assert_eq!(id_en.translation_source, Some("id"));
+        assert_eq!(id_en.translation_target, Some("en"));
     }
 }

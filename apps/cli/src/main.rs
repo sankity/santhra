@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
 use santhra_models::{
-    ModelKind as CatalogKind, default_for_id, entry, model_dir, models_root, speech_language,
-    whisper_language_code,
+    ModelCategory, ModelKind as CatalogKind, default_for_id, entry, model_dir, models_root,
+    speech_language, whisper_language_code,
 };
 use santhra_models::{Progress, download_all};
 use santhra_runtime::Target;
@@ -96,6 +96,8 @@ enum ModelsCommand {
     List {
         #[arg(long)]
         language: Option<String>,
+        #[arg(long, default_value = "asr", help = "asr | translation | all")]
+        category: String,
         #[arg(long, help = "Machine-readable output for the evaluation harness")]
         json: bool,
     },
@@ -103,6 +105,9 @@ enum ModelsCommand {
         id: String,
     },
     Verify {
+        id: String,
+    },
+    Uninstall {
         id: String,
     },
     Root,
@@ -189,6 +194,7 @@ impl Common {
                 CatalogKind::ParaformerOffline => ModelKind::ParaformerOffline,
                 CatalogKind::WhisperOffline => ModelKind::WhisperOffline,
                 CatalogKind::NemoStreamingTransducer => ModelKind::NemoStreamingTransducer,
+                CatalogKind::Translation => ModelKind::Translation,
             },
             _ => ModelKind::ZipformerTransducer,
         }
@@ -565,7 +571,11 @@ fn live(target: Option<String>, save: bool, common: Common) -> Result<()> {
 fn models_command(action: ModelsCommand) -> Result<()> {
     match action {
         ModelsCommand::Root => println!("{}", models_root().display()),
-        ModelsCommand::List { language, json } => {
+        ModelsCommand::List {
+            language,
+            category,
+            json,
+        } => {
             let filter = language
                 .as_deref()
                 .map(|id| {
@@ -574,11 +584,24 @@ fn models_command(action: ModelsCommand) -> Result<()> {
                         .with_context(|| format!("unknown language id: {id}"))
                 })
                 .transpose()?;
+            let category_filter = if category == "all" {
+                None
+            } else {
+                Some(
+                    ModelCategory::parse(&category)
+                        .with_context(|| format!("unknown model category: {category}"))?,
+                )
+            };
+            let matches_category = |item: &&santhra_models::ModelEntry| {
+                category_filter.is_none_or(|value| item.category == value)
+            };
             if json {
                 let default_id = filter.and_then(default_for_id).map(|item| item.id);
                 let mut items = Vec::new();
                 for item in santhra_models::catalog() {
-                    if filter.is_some_and(|id| !santhra_models::matches_language_id(item, id)) {
+                    if filter.is_some_and(|id| !santhra_models::matches_language_id(item, id))
+                        || !matches_category(&item)
+                    {
                         continue;
                     }
                     let installed = model_dir(item.id)
@@ -587,7 +610,10 @@ fn models_command(action: ModelsCommand) -> Result<()> {
                     items.push(json!({
                         "id": item.id,
                         "label": item.label,
+                        "category": item.category.as_str(),
                         "language": item.language.as_str(),
+                        "source_language": item.translation_source,
+                        "target_language": item.translation_target,
                         "kind": item.kind.as_str(),
                         "license": item.license,
                         "source": item.source,
@@ -598,6 +624,11 @@ fn models_command(action: ModelsCommand) -> Result<()> {
                             "name": file.name,
                             "sha256": file.sha256,
                             "bytes": file.bytes,
+                            "kind": match file.kind {
+                                santhra_models::FileKind::Weights => "weights",
+                                santhra_models::FileKind::Tokenizer => "tokenizer",
+                                santhra_models::FileKind::Config => "config",
+                            },
                         })).collect::<Vec<_>>(),
                     }));
                 }
@@ -605,7 +636,9 @@ fn models_command(action: ModelsCommand) -> Result<()> {
                 return Ok(());
             }
             for item in santhra_models::catalog() {
-                if filter.is_some_and(|id| !santhra_models::matches_language_id(item, id)) {
+                if filter.is_some_and(|id| !santhra_models::matches_language_id(item, id))
+                    || !matches_category(&item)
+                {
                     continue;
                 }
                 let installed = santhra_models::resolve(item, &model_dir(item.id)?).is_ok();
@@ -641,6 +674,11 @@ fn models_command(action: ModelsCommand) -> Result<()> {
             let item = entry(&id).with_context(|| format!("unknown model id: {id}"))?;
             santhra_models::resolve(item, &model_dir(item.id)?)?;
             println!("model {id} is valid");
+        }
+        ModelsCommand::Uninstall { id } => {
+            entry(&id).with_context(|| format!("unknown model id: {id}"))?;
+            santhra_models::uninstall_model(&id)?;
+            println!("model {id} uninstalled");
         }
     }
     Ok(())

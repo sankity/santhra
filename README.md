@@ -76,17 +76,21 @@ segment fields.
 Model management:
 
 ```bash
-cargo run -p santhra-cli -- models list [--language <id>] [--json]
+cargo run -p santhra-cli -- models list [--language <id>] [--category <asr|translation|all>] [--json]
 cargo run -p santhra-cli -- models download <id>
 cargo run -p santhra-cli -- models verify <id>
+cargo run -p santhra-cli -- models uninstall <id>
 cargo run -p santhra-cli -- models root
 cargo run -p santhra-cli -- live --language indonesia --model whisper-tiny-id
 ```
 
-Downloads come from official sherpa-onnx Hugging Face repositories into
-`~/.local/share/santhra/models/<id>/` (override with `SANTHRA_MODELS_DIR`) and are verified
-against SHA256 + size from the bundled catalog. The desktop Settings → Model page offers the
-same manager with progress and cancellation.
+Downloads come from official sherpa-onnx Hugging Face repositories and the Santhra-hosted
+Opus-MT CT2 translation repos into `~/.local/share/santhra/models/<id>/` (override with
+`SANTHRA_MODELS_DIR`), verified against SHA256 + size from the bundled catalog. Interrupted
+downloads resume from the saved `.part` file. `models list` defaults to `--category asr` so the
+evaluator never sees translation checkpoints; use `all` to inspect every model. The desktop
+Settings → Model page offers the same manager with progress, cancellation, and a separate
+Translation model section with uninstall.
 
 ### Desktop
 

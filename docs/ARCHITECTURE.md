@@ -245,7 +245,20 @@ declare Apache-2.0 while OPUS-MT upstream describes CC BY 4.0; both are recorded
 to the University of Helsinki is retained. Both ship `source.spm`/`target.spm` and
 `shared_vocabulary.json`; quality and latency exceed the Phase 2.0 thresholds (chrF 87.9/87.4,
 47/52 ms per sentence in the Rust converter validation). These descriptors map directly to
-`TranslationModelMetadata`; the model catalogue and downloader arrive in 2.4.
+`TranslationModelMetadata`; the catalogue and downloader are implemented in 2.4.
+
+### Model manager (Phase 2.4)
+
+`santhra-models` now exposes `ModelCategory { Asr, Translation }`, `FileKind { Weights, Tokenizer,
+Config }`, `for_category`, `verify_model`, and `uninstall_model`. `ModelEntry` carries its category,
+optional `translation_source`/`translation_target`, and each `RemoteFile` declares its kind.
+The catalogue has 9 ASR and 2 translation entries. `download_all` resumes from `.tmp/<file>.part`
+with an HTTP `Range` request; a `200` response restarts from zero, and every completed file is
+rechecked for size and SHA256. Cancellation keeps the `.part` file for a later resume.
+
+CLI: `models list [--language] [--category asr|translation|all] [--json]` defaults to `asr`;
+`models uninstall <id>` removes a downloaded model. Desktop Settings shows an ASR picker plus a
+separate Translation model section with download/cancel/uninstall and licence/size/language info.
 
 ```rust
 // santhra-transcript::domain
@@ -392,14 +405,14 @@ Bookmark; Export still renders the entire transcript. Session notes are edited i
 | `santhra-runtime::session` writes through `santhra-transcript::storage` | live sessions write to SQLite on every final | accepted in 1.2 |
 | No DB path setting | DB location follows `data_root()`; CLI can only opt out with `live --no-save` | phase 5+ |
 | Desktop opens a second `Storage` handle | two writer connections in one process; WAL + `busy_timeout` cover normal use | share one `Arc<Storage>` if contention appears |
-| Downloads have no HTTP range resume | interrupted file restarts at byte 0 | Phase 2.4 |
+| Downloads resume from `.part` | server ignoring `Range` restarts cleanly; hash is always rechecked | accepted in 2.4 |
 | Save dialog needs Rune `native-file-dialog` | transitive `rfd` and an XDG portal FileChooser on Linux | accepted in 1.4 |
 
 Also missing: translation (Phase 2), VAD/LID/punctuation/diarization integration (Phase 3),
 Mac/Windows/Android audio (Phase 4–6).
 `start_on_launch` is stored and toggled but never read. `list_targets()` blocks up to 2 s on
 the UI thread. The overlay uses a transparent `WindowSpec`, not `rune::Overlay`.
-`models list --json` has no category filter, so non-ASR models would break the evaluator.
+`models list` defaults to `--category asr`, so translation checkpoints cannot break the evaluator.
 
 ## 7. Decisions
 

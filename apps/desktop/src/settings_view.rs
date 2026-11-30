@@ -170,9 +170,10 @@ pub(crate) fn recognition_body(
     let language_options: Vec<ComboboxOption> = speech_languages()
         .iter()
         .filter(|language| {
-            catalog()
-                .iter()
-                .any(|model| santhra_models::matches_language_id(model, language.id))
+            catalog().iter().any(|model| {
+                model.category == santhra_models::ModelCategory::Asr
+                    && santhra_models::matches_language_id(model, language.id)
+            })
         })
         .map(|lang| ComboboxOption::new(lang.id, lang.label))
         .collect();
@@ -195,7 +196,10 @@ pub(crate) fn recognition_body(
     let language = settings.language.as_deref();
     let mut model_options: Vec<ComboboxOption> = catalog()
         .iter()
-        .filter(|item| language.is_none_or(|id| santhra_models::matches_language_id(item, id)))
+        .filter(|item| {
+            item.category == santhra_models::ModelCategory::Asr
+                && language.is_none_or(|id| santhra_models::matches_language_id(item, id))
+        })
         .map(|item| ComboboxOption::new(item.id, item.label))
         .collect();
     if !model_options.iter().any(|option| option.id == target.id) {
@@ -275,6 +279,111 @@ pub(crate) fn recognition_body(
         )
         .build(kit);
 
+    let translation_models =
+        santhra_models::for_category(santhra_models::ModelCategory::Translation);
+    let translation_options: Vec<ComboboxOption> = translation_models
+        .iter()
+        .map(|item| ComboboxOption::new(item.id, item.label))
+        .collect();
+    let translation_translation = translation_model(s);
+    let translation_installed = model_dir(translation_translation.id)
+        .map(|dir| santhra_models::files_present(translation_translation, &dir))
+        .unwrap_or(false);
+    let translation_picker = Combobox::new(
+        "translation-model",
+        &s.translation_combo,
+        &translation_options,
+        |s: &mut State| &mut s.translation_combo,
+    )
+    .label("Translation model")
+    .modal_wheel_outside(true)
+    .current(settings.translation_model_id.as_deref())
+    .on_choose(|s, id, _| select_translation(s, id))
+    .build(kit, overlays);
+
+    let translation_download = match &download {
+        DownloadStatus::Running {
+            id,
+            done,
+            total,
+            file,
+        } if id == translation_translation.id => {
+            let ratio = if *total == 0 {
+                0.0
+            } else {
+                *done as f32 / *total as f32
+            };
+            let percent = if *total == 0 {
+                0
+            } else {
+                done.saturating_mul(100) / total
+            };
+            Some((ratio, percent, file.clone()))
+        }
+        _ => None,
+    };
+    let mut translation_actions = row().gap(8.0).flex_wrap();
+    if !translation_installed && translation_download.is_none() {
+        translation_actions = translation_actions.child(
+            Button::new("Download")
+                .on_press(download_translation)
+                .build(kit),
+        );
+    }
+    if translation_download.is_some() {
+        translation_actions = translation_actions.child(
+            Button::new("Cancel")
+                .on_press(cancel_download_clicked)
+                .build(kit),
+        );
+    }
+    if translation_installed {
+        translation_actions = translation_actions.child(
+            Button::new("Uninstall")
+                .variant(ButtonVariant::Danger)
+                .on_press(uninstall_translation)
+                .build(kit),
+        );
+    }
+    let translation_status = match &translation_download {
+        Some((_, percent, file)) => format!("Downloading {percent}% — {file}"),
+        None if matches!(&download, DownloadStatus::Done(id) if id == translation_translation.id) => {
+            "Download verified".into()
+        }
+        None if translation_installed => "Installed and verified".into(),
+        None => "Download to use translation".into(),
+    };
+    let mut translation_card = Card::new()
+        .title("Translation model", None)
+        .description(format!(
+            "{}→{} • {} MB • {}",
+            translation_translation.translation_source.unwrap_or("?"),
+            translation_translation.translation_target.unwrap_or("?"),
+            translation_translation.total_bytes() / 1_000_000,
+            translation_translation.license,
+        ))
+        .action(translation_actions)
+        .child(
+            Field::new()
+                .label("Model")
+                .control(translation_picker)
+                .build(kit),
+        )
+        .child(
+            text(translation_status)
+                .font(kit.ty.small)
+                .color(kit.c.text_muted),
+        );
+    if let Some((ratio, _, _)) = translation_download {
+        translation_card = translation_card.child(
+            Progress::new(Some(ratio))
+                .label("Downloading")
+                .show_value()
+                .build(kit),
+        );
+    }
+    let translation_card = translation_card.build(kit);
+
     let audio = Card::new()
         .title("Audio", None)
         .child(
@@ -315,7 +424,10 @@ pub(crate) fn recognition_body(
         kit,
         two_columns(
             column(narrow).child(summary.build(kit)),
-            column(narrow).child(choose_model).child(audio),
+            column(narrow)
+                .child(choose_model)
+                .child(translation_card)
+                .child(audio),
             narrow,
         ),
     )
@@ -646,6 +758,45 @@ fn target_model(s: &State) -> &'static santhra_models::ModelEntry {
 
 fn download_selected(s: &mut State) {
     start_download(target_model(s).id);
+}
+
+fn translation_model(_s: &State) -> &'static santhra_models::ModelEntry {
+    let settings = Shared::get().settings();
+    settings
+        .translation_model_id
+        .as_deref()
+        .and_then(entry)
+        .unwrap_or_else(|| {
+            santhra_models::for_category(santhra_models::ModelCategory::Translation)
+                .first()
+                .copied()
+                .unwrap()
+        })
+}
+
+fn select_translation(s: &mut State, id: &str) {
+    if entry(id).is_none() {
+        return;
+    }
+    let shared = Shared::get();
+    shared.settings.lock().unwrap().translation_model_id = Some(id.to_owned());
+    shared.save_settings();
+    let _ = s;
+}
+
+fn download_translation(s: &mut State) {
+    let id = translation_model(s).id;
+    start_download(id);
+}
+
+fn uninstall_translation(s: &mut State) {
+    let id = translation_model(s).id;
+    if let Err(err) = santhra_models::uninstall_model(id) {
+        let shared = Shared::get();
+        *shared.download.lock().unwrap() = DownloadStatus::Failed(format!("{err:#}"));
+        shared.publish();
+    }
+    let _ = s;
 }
 
 fn cancel_download_clicked(_s: &mut State) {
