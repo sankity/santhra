@@ -201,17 +201,34 @@ pub struct AudioCapabilities {
 }
 // AudioStream must use a bounded queue and expose a dropped-frame counter.
 
-// Translation — Phase 2, with translation-core
+`santhra-runtime::translation` (compiled in Phase 2.1):
+
+```rust
+pub struct LanguagePair { pub source: String, pub target: String }
+pub struct TranslationRequest { pub segment_id: i64, pub pair: LanguagePair, pub text: String }
+pub struct TranslationResult {
+    pub segment_id: i64, pub pair: LanguagePair, pub text: String,
+    pub model_id: String, pub confidence: Option<f32>,
+}
+pub struct TranslationModelMetadata {
+    pub id: String, pub pair: LanguagePair, pub size_bytes: u64,
+    pub license: String, pub local_path: std::path::PathBuf,
+}
+pub enum TranslationLifecycle { Disabled, Loading, Ready, Failed }
+pub enum TranslationError {
+    Disabled, UnsupportedPair(LanguagePair), ModelNotFound(String),
+    InvalidModel(String), Backend(String),
+}
 pub trait TranslationProvider {
     fn metadata(&self) -> &TranslationModelMetadata;
-    fn translate(&mut self, request: TranslationRequest) -> anyhow::Result<TranslationResult>;
+    fn supports(&self, pair: &LanguagePair) -> bool;
+    fn translate(&mut self, request: &TranslationRequest)
+        -> Result<TranslationResult, TranslationError>;
 }
-pub struct TranslationRequest {
-    pub segment_id: String,
-    pub source_language: String,
-    pub target_language: String,
-    pub text: String,
-}
+```
+
+`TranslationStatus` lives in `santhra-transcript::domain`; the lifecycle enum above is only for
+provider availability. The provider trait is the replacement seam required by decision 12.
 
 // santhra-transcript::domain
 pub struct TranscriptSession {
@@ -428,3 +445,13 @@ live in `santhra-runtime`; `catalog`, `download` live in `santhra-models`.
     of segment ids with bulk actions, not Rune's native text selection, because a view cannot read
     the selected text. Bookmarks and notes live in SQLite (v3) so they survive restarts. Code
     added in this phase has no comments.
+12. **Translation runtime (Phase 2.0).** Production translation uses CTranslate2 (`ct2rs`, MIT)
+    behind a mandatory `TranslationProvider` trait in `santhra-runtime`, so ONNX Runtime can be
+    added later without touching the pipeline. A 30-pair EN↔ID CPU benchmark (beam 1, 4 threads)
+    measured 66/70 ms per sentence for CTranslate2 int8 versus 507/565 ms for ONNX Runtime q8,
+    with comparable chrF (87.9/87.4 versus 85.6/89.8); models are 74 MB versus 103 MB. Models
+    must be Apache-2.0 Opus-MT CT2 (Helsinki-NLP/manancode); NLLB is CC BY-NC 4.0 and is rejected
+    for GPL-3.0-or-later. The benchmark was directional (Python bindings, hand-curated fixture)
+    and its harness was temporary, not a dependency. Translation is a module, not a new crate.
+
+

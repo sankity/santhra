@@ -1,6 +1,7 @@
 pub mod asr;
 pub mod audio;
 pub mod session;
+pub mod translation;
 
 pub use asr::{
     AsrOptions, Events, ModelFiles, ModelKind, SAMPLE_RATE, Transcriber, chunk_size, transcribe,
@@ -11,3 +12,7 @@ pub use audio::{
     to_mono,
 };
 pub use session::{Message, Session, SessionOptions};
+pub use translation::{
+    LanguagePair, TranslationError, TranslationLifecycle, TranslationModelMetadata,
+    TranslationProvider, TranslationRequest, TranslationResult,
+};
