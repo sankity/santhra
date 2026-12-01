@@ -6,8 +6,6 @@ license.workspace = true
 
 [dependencies]
 anyhow = "1"
-ct2rs = { version = "0.11.3", default-features = false, features = ["ruy"] }
-sentencepiece-rust = "0.1.1"
 pipewire = { version = "0.10", features = ["v0_3_44"] }
 serde_json = "1"
 sherpa-onnx = "2.0.3"

@@ -7,8 +7,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::asr::{AsrOptions, ModelFiles, ModelKind, Transcriber};
 use crate::audio::{AppStream, Target};
 use crate::translation::{
-    Ct2Provider, LanguagePair, PARTIAL_DEBOUNCE_MS, TranslationJob, TranslationModelMetadata,
-    TranslationQueue, TranslationUpdate,
+    LanguagePair, PARTIAL_DEBOUNCE_MS, PARTIAL_MAX_WORDS, SidecarProvider, TranslationJob,
+    TranslationModelMetadata, TranslationQueue, TranslationUpdate, normalize_translation,
 };
 use anyhow::Result;
 use santhra_transcript::{CaptionConfig, CaptionSnapshot, Captions, TranslationStatus};
@@ -28,6 +28,7 @@ pub struct SessionOptions {
     pub max_lines: usize,
     pub show_partial: bool,
     pub translation_enabled: bool,
+    pub partial_translation_enabled: bool,
     pub translation_model_id: Option<String>,
     pub target_language: Option<String>,
 }
@@ -107,7 +108,7 @@ fn build_translation(opts: &SessionOptions) -> Option<(TranslationQueue, Languag
         license: entry.license.to_owned(),
         local_path: dir.clone(),
     };
-    match Ct2Provider::from_model_dir(metadata, &dir) {
+    match SidecarProvider::new(metadata, &dir, &pair.source, &pair.target) {
         Ok(provider) => Some((TranslationQueue::new(provider), pair)),
         Err(err) => {
             eprintln!("translation disabled: cannot load {id}: {err:#}");
@@ -116,22 +117,36 @@ fn build_translation(opts: &SessionOptions) -> Option<(TranslationQueue, Languag
     }
 }
 
-fn drain_translation(queue: &TranslationQueue, captions: &mut Captions) {
+fn drain_translation(
+    queue: &TranslationQueue,
+    captions: &mut Captions,
+    pending_finals: &mut usize,
+    partial_in_flight: &mut bool,
+) {
     while let Ok(update) = queue.updates().try_recv() {
         match update {
-            TranslationUpdate::Final { segment_id, result } => captions.set_translation(
-                segment_id as u64,
-                result.text,
-                TranslationStatus::Completed,
-            ),
-            TranslationUpdate::Partial { result, .. } => {
-                captions.set_partial_translation(Some(result.text))
+            TranslationUpdate::Final { segment_id, result } => {
+                *pending_finals = pending_finals.saturating_sub(1);
+                captions.set_translation(
+                    segment_id as u64,
+                    normalize_translation(&result.text),
+                    TranslationStatus::Completed,
+                );
+            }
+            TranslationUpdate::Partial { source, result, .. } => {
+                *partial_in_flight = false;
+                captions.set_preview(source, normalize_translation(&result.text))
             }
             TranslationUpdate::Failed {
                 segment_id: Some(id),
                 ..
-            } => captions.set_translation(id as u64, String::new(), TranslationStatus::Failed),
-            TranslationUpdate::Failed { .. } => {}
+            } => {
+                *pending_finals = pending_finals.saturating_sub(1);
+                captions.set_translation(id as u64, String::new(), TranslationStatus::Failed);
+            }
+            TranslationUpdate::Failed {
+                segment_id: None, ..
+            } => *partial_in_flight = false,
         }
     }
 }
@@ -221,6 +236,9 @@ impl Session {
 
                 let mut translation = build_translation(&opts);
                 let mut partial_token = 0u64;
+                let mut pending_finals = 0usize;
+                let mut partial_in_flight = false;
+                let mut last_final_drop: Option<Instant> = None;
                 let mut last_partial_sent: Option<(Instant, String)> = None;
 
                 let mut feed = |events: crate::asr::Events| {
@@ -236,12 +254,30 @@ impl Session {
                             segment,
                         }) = captions.add_final(segment)
                         {
-                            if let Some((queue, pair)) = translation.as_ref() {
-                                let _ = queue.submit(TranslationJob::Final {
+                            if let Some(preview) = captions.translation_for(caption_id) {
+                                captions.set_translation(
+                                    caption_id,
+                                    preview,
+                                    TranslationStatus::Completed,
+                                );
+                            } else if let Some((queue, pair)) = translation.as_ref() {
+                                match queue.submit(TranslationJob::Final {
                                     segment_id: caption_id as i64,
                                     text: segment.text.clone(),
                                     pair: pair.clone(),
-                                });
+                                }) {
+                                    Ok(()) => pending_finals += 1,
+                                    Err(_) => {
+                                        if last_final_drop.is_none_or(|at| {
+                                            at.elapsed() >= Duration::from_secs(30)
+                                        }) {
+                                            eprintln!(
+                                                "translation queue full: final kept as source only"
+                                            );
+                                            last_final_drop = Some(Instant::now());
+                                        }
+                                    }
+                                }
                             }
                             if let Some(store) = storage.as_ref()
                                 && let Some(id) = session_id
@@ -251,7 +287,11 @@ impl Session {
                             }
                         }
                     }
-                    if let Some(text) = changed_partial
+                    if opts.partial_translation_enabled
+                        && pending_finals == 0
+                        && !partial_in_flight
+                        && let Some(text) = changed_partial
+                        && text.split_whitespace().count() <= PARTIAL_MAX_WORDS
                         && let Some((queue, pair)) = translation.as_ref()
                     {
                         let changed = last_partial_sent
@@ -262,16 +302,26 @@ impl Session {
                         });
                         if changed && elapsed && !text.is_empty() {
                             partial_token += 1;
-                            let _ = queue.submit(TranslationJob::Partial {
-                                token: partial_token,
-                                text: text.clone(),
-                                pair: pair.clone(),
-                            });
-                            last_partial_sent = Some((Instant::now(), text));
+                            if queue
+                                .submit(TranslationJob::Partial {
+                                    token: partial_token,
+                                    text: text.clone(),
+                                    pair: pair.clone(),
+                                })
+                                .is_ok()
+                            {
+                                partial_in_flight = true;
+                                last_partial_sent = Some((Instant::now(), text));
+                            }
                         }
                     }
                     if let Some((queue, _)) = translation.as_ref() {
-                        drain_translation(queue, &mut captions);
+                        drain_translation(
+                            queue,
+                            &mut captions,
+                            &mut pending_finals,
+                            &mut partial_in_flight,
+                        );
                     }
                     let _ = tx.send(Message::Captions(captions.snapshot()));
                 };
@@ -279,11 +329,17 @@ impl Session {
                     feed(transcriber.push(&chunk));
                 }
                 feed(transcriber.finish());
-                if let Some((queue, _)) = translation.as_ref() {
-                    drain_translation(queue, &mut captions);
-                }
                 if let Some((queue, _)) = translation.as_mut() {
                     queue.shutdown();
+                }
+                if let Some((queue, _)) = translation.as_ref() {
+                    drain_translation(
+                        queue,
+                        &mut captions,
+                        &mut pending_finals,
+                        &mut partial_in_flight,
+                    );
+                    let _ = tx.send(Message::Captions(captions.snapshot()));
                 }
                 if let (Some(store), Some(id)) = (storage.as_ref(), session_id)
                     && let Err(err) = store.end_session(id, now_ms())
@@ -325,12 +381,15 @@ fn now_ms() -> i64 {
 }
 
 fn asr_options(opts: &SessionOptions) -> AsrOptions {
+    let caption_translation = opts.translation_enabled;
     AsrOptions {
         chunk_ms: opts.chunk_ms,
         threads: opts.threads,
         provider: opts.provider.clone(),
         buffer_ms: opts.buffer_ms,
         language: opts.language.clone(),
+        rule2_min_trailing_silence: if caption_translation { 0.8 } else { 0.0 },
+        rule3_min_utterance_length: if caption_translation { 10.0 } else { 0.0 },
     }
 }
 
@@ -386,6 +445,85 @@ mod tests {
     }
 
     #[test]
+    fn drain_translation_normalizes_results_and_releases_pending_final() {
+        use crate::translation::{TranslationProvider, TranslationRequest, TranslationResult};
+
+        struct Echo;
+        impl TranslationProvider for Echo {
+            fn metadata(&self) -> &TranslationModelMetadata {
+                unreachable!()
+            }
+            fn translate(
+                &mut self,
+                request: &TranslationRequest,
+            ) -> Result<TranslationResult, crate::translation::TranslationError> {
+                Ok(TranslationResult {
+                    segment_id: request.segment_id,
+                    pair: request.pair.clone(),
+                    text: "  halo,,   dunia  ".into(),
+                    model_id: "echo".into(),
+                    confidence: None,
+                })
+            }
+        }
+
+        let mut queue = TranslationQueue::new(Echo);
+        let pair = LanguagePair::new("en", "id");
+        queue
+            .submit(TranslationJob::Final {
+                segment_id: 1,
+                text: "hello world".into(),
+                pair: pair.clone(),
+            })
+            .unwrap();
+        queue
+            .submit(TranslationJob::Partial {
+                token: 2,
+                text: "hello".into(),
+                pair,
+            })
+            .unwrap();
+
+        let mut captions = Captions::new(CaptionConfig {
+            max_lines: 2,
+            show_partial: true,
+        });
+        captions.add_final(&santhra_transcript::Segment {
+            text: "hello world".into(),
+            start_ms: 0,
+            end_ms: Some(1000),
+            status: santhra_transcript::SegmentStatus::Final,
+            confidence: None,
+        });
+        let mut pending_finals = 1;
+        let mut partial_in_flight = true;
+        for _ in 0..50 {
+            drain_translation(
+                &queue,
+                &mut captions,
+                &mut pending_finals,
+                &mut partial_in_flight,
+            );
+            if pending_finals == 0
+                && !partial_in_flight
+                && captions.snapshot().partial_translation.is_some()
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let snapshot = captions.snapshot();
+        assert_eq!(pending_finals, 0);
+        assert!(!partial_in_flight);
+        assert_eq!(
+            snapshot.finals[0].translated_text.as_deref(),
+            Some("halo, dunia")
+        );
+        assert_eq!(snapshot.partial_translation.as_deref(), Some("halo, dunia"));
+        queue.shutdown();
+    }
+
+    #[test]
     fn asr_options_carries_chunk_ms() {
         let opts = SessionOptions {
             target: Target::Default,
@@ -401,6 +539,7 @@ mod tests {
             max_lines: 2,
             show_partial: true,
             translation_enabled: false,
+            partial_translation_enabled: true,
             translation_model_id: None,
             target_language: None,
         };

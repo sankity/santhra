@@ -65,6 +65,7 @@ pub struct Captions {
     cfg: CaptionConfig,
     partial: String,
     partial_translation: Option<String>,
+    partial_translation_source: Option<String>,
     finals: VecDeque<CaptionLine>,
     next_id: u64,
 }
@@ -76,6 +77,7 @@ impl Captions {
             cfg,
             partial: String::new(),
             partial_translation: None,
+            partial_translation_source: None,
             finals: VecDeque::new(),
             next_id: 1,
         }
@@ -103,6 +105,9 @@ impl Captions {
             return None;
         }
         self.partial.clear();
+        let preview = self.take_preview_for(text);
+        self.partial_translation = None;
+        self.partial_translation_source = None;
         let id = self.next_id;
         self.next_id += 1;
         let final_segment = Segment {
@@ -119,8 +124,12 @@ impl Captions {
             end_ms: final_segment.end_ms,
             status: final_segment.status,
             confidence: final_segment.confidence,
-            translated_text: None,
-            translation_status: TranslationStatus::NotRequested,
+            translated_text: preview.clone(),
+            translation_status: if preview.is_some() {
+                TranslationStatus::Pending
+            } else {
+                TranslationStatus::NotRequested
+            },
         });
         while self.finals.len() > self.cfg.max_lines {
             self.finals.pop_front();
@@ -143,6 +152,13 @@ impl Captions {
         }
     }
 
+    pub fn translation_for(&self, id: u64) -> Option<String> {
+        self.finals
+            .iter()
+            .find(|line| line.id == id)
+            .and_then(|line| line.translated_text.clone())
+    }
+
     pub fn set_translation(&mut self, id: u64, text: String, status: TranslationStatus) {
         if let Some(line) = self.finals.iter_mut().find(|line| line.id == id) {
             line.translated_text = Some(text);
@@ -152,6 +168,25 @@ impl Captions {
 
     pub fn set_partial_translation(&mut self, text: Option<String>) {
         self.partial_translation = text;
+        self.partial_translation_source = None;
+    }
+
+    pub fn set_preview(&mut self, source: String, text: String) {
+        self.partial_translation_source = Some(source);
+        self.partial_translation = Some(text);
+    }
+
+    pub fn take_preview_for(&mut self, source: &str) -> Option<String> {
+        let matches = self
+            .partial_translation_source
+            .as_deref()
+            .is_some_and(|stored| stored.trim() == source.trim());
+        self.partial_translation_source = None;
+        if matches {
+            self.partial_translation.take()
+        } else {
+            None
+        }
     }
 }
 
@@ -277,6 +312,27 @@ mod tests {
                 segment: segment("final", 0, 1),
             })
         );
+    }
+
+    #[test]
+    fn preview_survives_partial_revision_and_carries_into_matching_final() {
+        let mut c = captions(2);
+        c.set_partial("hello");
+        c.set_preview("hello".into(), "halo".into());
+        c.set_partial("hello world");
+        assert_eq!(c.snapshot().partial_translation.as_deref(), Some("halo"));
+
+        c.add_final(&segment("hello world", 0, 1));
+        assert_eq!(c.snapshot().partial_translation, None);
+        let line = &c.snapshot().finals[0];
+        assert_eq!(line.translated_text, None);
+        assert_eq!(line.translation_status, TranslationStatus::NotRequested);
+
+        c.set_preview("final text".into(), "terjemahan final".into());
+        c.add_final(&segment("final text", 1, 2));
+        let line = &c.snapshot().finals[1];
+        assert_eq!(line.translated_text.as_deref(), Some("terjemahan final"));
+        assert_eq!(line.translation_status, TranslationStatus::Pending);
     }
 
     #[test]

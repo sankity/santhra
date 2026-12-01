@@ -239,6 +239,7 @@ impl Common {
             provider: self.provider.clone(),
             buffer_ms: self.buffer_ms,
             language: self.whisper_language(),
+            ..AsrOptions::default()
         }
     }
 
@@ -271,6 +272,7 @@ impl Common {
             max_lines: self.max_lines,
             show_partial: !self.no_partial,
             translation_enabled: self.translate,
+            partial_translation_enabled: !self.no_partial,
             translation_model_id,
             target_language: self.target_language.clone(),
         })

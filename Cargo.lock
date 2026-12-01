@@ -3912,11 +3912,9 @@ name = "santhra-runtime"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "ct2rs",
  "pipewire",
  "santhra-models",
  "santhra-transcript",
- "sentencepiece-rust",
  "serde_json",
  "sherpa-onnx",
 ]
@@ -3931,6 +3929,17 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "santhra-translate"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ct2rs",
+ "sentencepiece-rust",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

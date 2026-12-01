@@ -1,7 +1,8 @@
 use rune::{El, ScrollSpec, col, el, row, text};
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, Card, ColorPicker, Combobox, ComboboxOption, Field,
-    Hsv, Kit, NumberField, Placement, Popover, Progress, ScrollBar, Slider, Switch,
+    Hsv, Kit, NumberField, Placement, Popover, Progress, ScrollBar, SegmentedControl, Slider,
+    Switch,
 };
 use santhra_models::{Language, catalog, entry, model_dir, speech_language, speech_languages};
 
@@ -9,7 +10,7 @@ use crate::app::{
     DownloadStatus, FontChoice, Shared, State, cancel_download, leaked_family, model_ready,
     refresh_model, restart_session, start_download, toggle_overlay, use_model,
 };
-use crate::settings::{BACKGROUND_PRESETS, Settings};
+use crate::settings::{BACKGROUND_PRESETS, CaptionMode, Settings};
 
 /// Scrollable settings pane body, inset from the section header.
 fn body(kit: &Kit, content: El) -> El {
@@ -267,7 +268,30 @@ pub(crate) fn recognition_body(
                 .control(language_picker)
                 .build(kit),
         )
-        .child(Field::new().label("Model").control(model_picker).build(kit))
+        .child(Field::new().label("Model").control(model_picker).build(kit));
+    let choose_model = if settings.experimental_translation {
+        choose_model.child(
+            Field::new()
+                .label("Caption display")
+                .control(
+                    SegmentedControl::new(
+                        &["Original", "Translated", "Both"],
+                        Some(match settings.caption_mode {
+                            CaptionMode::Original => 0,
+                            CaptionMode::Translated => 1,
+                            CaptionMode::Both => 2,
+                        }),
+                    )
+                    .label("Caption display")
+                    .on_pick(|s, index, _| set_caption_mode(s, index))
+                    .build(kit),
+                )
+                .build(kit),
+        )
+    } else {
+        choose_model
+    };
+    let choose_model = choose_model
         .child(
             text(if needs_activate {
                 "Press Activate to use the selected model."
@@ -276,6 +300,24 @@ pub(crate) fn recognition_body(
             })
             .font(kit.ty.small)
             .color(kit.c.text_muted),
+        )
+        .build(kit);
+
+    let experimental = Card::new()
+        .title("Experimental", None)
+        .child(
+            Switch::new(settings.experimental_translation)
+                .label("Live translation")
+                .on_toggle({
+                    let value = settings.experimental_translation;
+                    move |s: &mut State| set_experimental_translation(s, !value)
+                })
+                .build(kit),
+        )
+        .child(
+            text("Unfinished. Adds a sidecar process and shortens segments.")
+                .font(kit.ty.small)
+                .color(kit.c.text_muted),
         )
         .build(kit);
 
@@ -400,6 +442,15 @@ pub(crate) fn recognition_body(
                 .build(kit),
         )
         .child(
+            Switch::new(settings.partial_translation_enabled)
+                .label("Translate partial captions")
+                .on_toggle(|s: &mut State| {
+                    let current = Shared::get().settings().partial_translation_enabled;
+                    set_partial_translation_enabled(s, !current);
+                })
+                .build(kit),
+        )
+        .child(
             text(translation_status)
                 .font(kit.ty.small)
                 .color(kit.c.text_muted),
@@ -450,16 +501,15 @@ pub(crate) fn recognition_body(
         )
         .build(kit);
 
+    let mut secondary = column(narrow).child(choose_model).child(experimental);
+    if settings.experimental_translation {
+        secondary = secondary.child(translation_card);
+    }
+    let secondary = secondary.child(audio);
+
     body(
         kit,
-        two_columns(
-            column(narrow).child(summary.build(kit)),
-            column(narrow)
-                .child(choose_model)
-                .child(translation_card)
-                .child(audio),
-            narrow,
-        ),
+        two_columns(column(narrow).child(summary.build(kit)), secondary, narrow),
     )
 }
 
@@ -790,18 +840,44 @@ fn download_selected(s: &mut State) {
     start_download(target_model(s).id);
 }
 
+fn set_caption_mode(s: &mut State, index: usize) {
+    let mode = match index {
+        1 => CaptionMode::Translated,
+        2 => CaptionMode::Both,
+        _ => CaptionMode::Original,
+    };
+    let shared = Shared::get();
+    shared.settings.lock().unwrap().caption_mode = mode;
+    shared.save_settings();
+    let _ = s;
+}
+
 fn set_translation_enabled(s: &mut State, enabled: bool) {
     let shared = Shared::get();
     shared.settings.lock().unwrap().translation_enabled = enabled;
     shared.save_settings();
-    let _ = s;
+    restart_if_listening(s);
+}
+
+fn set_experimental_translation(s: &mut State, enabled: bool) {
+    let shared = Shared::get();
+    shared.settings.lock().unwrap().experimental_translation = enabled;
+    shared.save_settings();
+    restart_if_listening(s);
+}
+
+fn set_partial_translation_enabled(s: &mut State, enabled: bool) {
+    let shared = Shared::get();
+    shared.settings.lock().unwrap().partial_translation_enabled = enabled;
+    shared.save_settings();
+    restart_if_listening(s);
 }
 
 fn set_target_language(s: &mut State, id: &str) {
     let shared = Shared::get();
     shared.settings.lock().unwrap().target_language = Some(id.to_owned());
     shared.save_settings();
-    let _ = s;
+    restart_if_listening(s);
 }
 
 fn translation_model(_s: &State) -> &'static santhra_models::ModelEntry {
@@ -825,7 +901,7 @@ fn select_translation(s: &mut State, id: &str) {
     let shared = Shared::get();
     shared.settings.lock().unwrap().translation_model_id = Some(id.to_owned());
     shared.save_settings();
-    let _ = s;
+    restart_if_listening(s);
 }
 
 fn download_translation(s: &mut State) {

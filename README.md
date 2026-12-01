@@ -64,8 +64,19 @@ Mandarin Chinese, Spanish, Hindi, Indonesian, French, German, Japanese, Portugue
 Language IDs are passed to the selected model; automatic language detection is not offered yet.
 
 `--translate` enables a bounded local translation worker using a downloaded Opus-MT CT2 model.
+Desktop live translation is **experimental and off by default**; turn on **Experimental: live
+translation** in Settings. The endpointing and preview limits below apply only while it is on.
 `--target-language` selects the output language (`id` or `en`); the model must match the ASR source
-language. Translation failures never stop captions, and the worker is shut down with the session.
+language. Translation runs in a separate `santhra-translate` process so its C++ runtime cannot
+conflict with the ASR engine; install that binary alongside the main app. Final translations take
+priority over partial previews; the **Translate partial captions** toggle in Settings turns previews
+off for low-resource systems. All-caps ASR text is lowercased for the translator, long captions are
+translated in short chunks, and a matching preview is committed as soon as the segment is final so
+translations appear sooner. Preview inference is skipped while a final is waiting, while another
+preview is still running, and for partials longer than 20 words, so previews never starve a
+committed line; live sessions end a segment after 0.8 s of silence and force one at 10 s. The
+overlay shows the translation by itself when available.
+Translation failures never stop captions, and the worker is shut down with the session.
 
 Saved transcripts can be listed and exported from the CLI:
 
@@ -122,6 +133,11 @@ export. Bookmarks and notes survive a restart.
 Settings live in `~/.config/santhra/config.toml`; delete it to reset. An unsupported saved
 language falls back to English and an incompatible/stale model id is repaired to the default
 for the selected language. Fonts come from fontconfig (`~/.local/share/fonts` after `fc-cache -f`).
+
+Recognition → **Caption display** switches between Original, Translated, and Both. In Both mode the
+original line is shown muted above the translation; a small badge marks Pending, Translated, or
+Failed per segment. The mode is a display preference — enable a translation model separately under
+**Translation model**.
 
 ### Floating overlay
 

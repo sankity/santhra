@@ -40,6 +40,7 @@ fn main_spec() -> AppSpec<State> {
         }),
         scenes: &[
             ("captions", app::scene_captions),
+            ("captions-translated", app::scene_captions_translated),
             ("history", app::scene_history),
             ("recognition", app::scene_recognition),
             ("appearance", app::scene_appearance),

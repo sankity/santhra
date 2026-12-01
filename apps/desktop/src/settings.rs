@@ -26,6 +26,14 @@ pub const BACKGROUND_PRESETS: [(&str, &str); 8] = [
     ("Plum", "#20102AE6"),
 ];
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CaptionMode {
+    #[default]
+    Original,
+    Translated,
+    Both,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -35,12 +43,15 @@ pub struct Settings {
     pub threads: i32,
     pub max_lines: usize,
     pub show_partial: bool,
+    pub caption_mode: CaptionMode,
     pub language: Option<String>,
     pub model_id: Option<String>,
     pub model_kind: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub translation_model_id: Option<String>,
+    pub experimental_translation: bool,
     pub translation_enabled: bool,
+    pub partial_translation_enabled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target_language: Option<String>,
     pub chunk_ms: u32,
@@ -69,13 +80,16 @@ impl Default for Settings {
             model_id: Some("zipformer-en-20m".into()),
             model_kind: Some("zipformer".into()),
             translation_model_id: None,
+            experimental_translation: false,
             translation_enabled: false,
+            partial_translation_enabled: true,
             target_language: None,
             chunk_ms: 100,
             buffer_ms: 2500,
             threads: 2,
             max_lines: 2,
             show_partial: true,
+            caption_mode: CaptionMode::Original,
             font_family: None,
             font_size: 32.0,
             text_color: "#FFFFFFFF".into(),
@@ -221,7 +235,9 @@ impl Settings {
             provider: "cpu".into(),
             max_lines: self.max_lines,
             show_partial: self.show_partial,
-            translation_enabled: self.translation_enabled,
+            translation_enabled: self.experimental_translation && self.translation_enabled,
+            partial_translation_enabled: self.experimental_translation
+                && self.partial_translation_enabled,
             translation_model_id: self.translation_model_id.clone(),
             target_language: self.target_language.clone(),
         }
@@ -324,6 +340,26 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(settings.session_options().chunk_ms, 60);
+    }
+
+    #[test]
+    fn experimental_translation_gates_translation() {
+        let settings = Settings::default();
+        assert!(!settings.experimental_translation);
+
+        let mut settings = Settings {
+            translation_enabled: true,
+            partial_translation_enabled: true,
+            ..Default::default()
+        };
+        let options = settings.session_options();
+        assert!(!options.translation_enabled);
+        assert!(!options.partial_translation_enabled);
+
+        settings.experimental_translation = true;
+        let options = settings.session_options();
+        assert!(options.translation_enabled);
+        assert!(options.partial_translation_enabled);
     }
 
     #[test]

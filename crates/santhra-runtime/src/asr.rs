@@ -218,6 +218,8 @@ impl ModelFiles {
         model.debug = false;
         config.decoding_method = Some("greedy_search".into());
         config.enable_endpoint = true;
+        config.rule2_min_trailing_silence = opts.rule2_min_trailing_silence;
+        config.rule3_min_utterance_length = opts.rule3_min_utterance_length;
         Ok(config)
     }
 
@@ -256,6 +258,10 @@ pub struct AsrOptions {
     pub buffer_ms: u32,
     /// Whisper language code (e.g. "en", "zh", "id"), when the model supports it.
     pub language: Option<String>,
+    /// Seconds of trailing silence after decoded speech before a segment ends.
+    pub rule2_min_trailing_silence: f32,
+    /// Longest segment in seconds before it is force-finalized.
+    pub rule3_min_utterance_length: f32,
 }
 
 impl Default for AsrOptions {
@@ -266,6 +272,8 @@ impl Default for AsrOptions {
             provider: "cpu".into(),
             buffer_ms: 2500,
             language: None,
+            rule2_min_trailing_silence: 0.0,
+            rule3_min_utterance_length: 0.0,
         }
     }
 }

@@ -14,10 +14,11 @@ use rune_kit::{
 };
 use santhra_runtime::ModelKind;
 use santhra_runtime::{Message, Session};
-use santhra_transcript::CaptionSnapshot;
 use santhra_transcript::Storage;
+use santhra_transcript::{CaptionSnapshot, TranslationStatus};
 
 use crate::history_view::HistoryState;
+use crate::settings::CaptionMode;
 use crate::settings::Settings;
 
 pub struct FontChoice {
@@ -597,7 +598,7 @@ fn nav_row(label: &str, icon: &'static Icon, section: Section, s: &State, kit: &
 fn captions_body(s: &State, shared: &Shared, settings: &Settings, kit: &Kit, narrow: bool) -> El {
     let snapshot = shared.snapshot.lock().unwrap().clone();
     let _ = s;
-    let mut captions = col().w_full().gap(6.0);
+    let mut captions = col().w_full().min_w(0.0).gap(6.0);
     if snapshot.finals.is_empty() && snapshot.partial.is_empty() {
         captions = captions.child(
             col()
@@ -622,15 +623,40 @@ fn captions_body(s: &State, shared: &Shared, settings: &Settings, kit: &Kit, nar
         );
     } else {
         for line in &snapshot.finals {
-            captions = captions.child(caption_line(&line.text, shared, false, settings, narrow));
-        }
-        if settings.show_partial && !snapshot.partial.is_empty() {
             captions = captions.child(caption_line(
-                &snapshot.partial,
+                CaptionContent {
+                    text: &line.text,
+                    translated: line.translated_text.as_deref(),
+                    status: line.translation_status,
+                    mode: settings.caption_mode,
+                    italic: false,
+                },
                 shared,
-                true,
                 settings,
                 narrow,
+                kit,
+            ));
+        }
+        if settings.show_partial && !snapshot.partial.is_empty() {
+            let partial_status = if snapshot.partial_translation.is_some() {
+                TranslationStatus::Completed
+            } else if settings.translation_enabled {
+                TranslationStatus::Pending
+            } else {
+                TranslationStatus::NotRequested
+            };
+            captions = captions.child(caption_line(
+                CaptionContent {
+                    text: &snapshot.partial,
+                    translated: snapshot.partial_translation.as_deref(),
+                    status: partial_status,
+                    mode: settings.caption_mode,
+                    italic: true,
+                },
+                shared,
+                settings,
+                narrow,
+                kit,
             ));
         }
     }
@@ -648,21 +674,134 @@ fn captions_body(s: &State, shared: &Shared, settings: &Settings, kit: &Kit, nar
         .scroll_bar(kit)
 }
 
-fn caption_line(
-    content: &str,
-    shared: &Shared,
+fn translation_badge(status: TranslationStatus, kit: &Kit) -> Option<El> {
+    let (label, variant) = match status {
+        TranslationStatus::Pending => ("Pending", BadgeVariant::Neutral),
+        TranslationStatus::Completed => ("Translated", BadgeVariant::Accent),
+        TranslationStatus::Failed => ("Failed", BadgeVariant::Neutral),
+        TranslationStatus::NotRequested => return None,
+    };
+    Some(Badge::new(label).variant(variant).build(kit))
+}
+
+struct CaptionContent<'a> {
+    text: &'a str,
+    translated: Option<&'a str>,
+    status: TranslationStatus,
+    mode: CaptionMode,
     italic: bool,
+}
+
+fn caption_line(
+    content: CaptionContent<'_>,
+    shared: &Shared,
     settings: &Settings,
     narrow: bool,
+    kit: &Kit,
 ) -> El {
-    let mut style = shared.caption_style(italic);
+    let mut style = shared.caption_style(content.italic);
     if narrow {
         style.size = style.size.min(24.0);
     }
-    text(content.to_owned())
-        .wrap()
+    let mut translated_style = style;
+    translated_style.size = (style.size * 0.85).max(12.0);
+    let original = text(content.text.to_owned())
+        .wrap_anywhere()
+        .shrink()
+        .grow(1.0)
+        .min_w(0.0)
         .font(style)
-        .color(settings.text_color_value())
+        .color(settings.text_color_value());
+    let badge = translation_badge(content.status, kit);
+    if !settings.translation_enabled || content.mode == CaptionMode::Original {
+        return row()
+            .w_full()
+            .min_w(0.0)
+            .gap(8.0)
+            .items_start()
+            .child(original);
+    }
+    match content.translated {
+        Some(translated) if content.mode == CaptionMode::Both => {
+            let mut muted = shared.caption_style(false);
+            if narrow {
+                muted.size = muted.size.min(24.0);
+            }
+            muted.size = (muted.size * 0.7).max(12.0);
+            let mut block = col().w_full().min_w(0.0).gap(4.0).child(
+                text(content.text.to_owned())
+                    .wrap_anywhere()
+                    .shrink()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .font(muted)
+                    .color(kit.c.text_muted),
+            );
+            block = block.child(
+                text(translated.to_owned())
+                    .wrap_anywhere()
+                    .shrink()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .font(translated_style)
+                    .color(settings.text_color_value()),
+            );
+            match badge {
+                Some(badge) => row()
+                    .w_full()
+                    .min_w(0.0)
+                    .gap(8.0)
+                    .items_start()
+                    .child(block)
+                    .child(badge),
+                None => row()
+                    .w_full()
+                    .min_w(0.0)
+                    .gap(8.0)
+                    .items_start()
+                    .child(block),
+            }
+        }
+        Some(translated) => {
+            let translated_el = text(translated.to_owned())
+                .wrap_anywhere()
+                .shrink()
+                .grow(1.0)
+                .min_w(0.0)
+                .font(translated_style)
+                .color(settings.text_color_value());
+            match badge {
+                Some(badge) => row()
+                    .w_full()
+                    .min_w(0.0)
+                    .gap(8.0)
+                    .items_start()
+                    .child(translated_el)
+                    .child(badge),
+                None => row()
+                    .w_full()
+                    .min_w(0.0)
+                    .gap(8.0)
+                    .items_start()
+                    .child(translated_el),
+            }
+        }
+        None => match badge {
+            Some(badge) => row()
+                .w_full()
+                .min_w(0.0)
+                .gap(8.0)
+                .items_start()
+                .child(original)
+                .child(badge),
+            None => row()
+                .w_full()
+                .min_w(0.0)
+                .gap(8.0)
+                .items_start()
+                .child(original),
+        },
+    }
 }
 
 pub fn start_download(id: &str) {
@@ -790,6 +929,28 @@ pub fn scene_captions(s: &mut State) {
         family: Some(leaked_family("DejaVu Serif")),
         size: 32.0,
     };
+    shared.revision.fetch_add(1, Ordering::Relaxed);
+}
+
+pub fn scene_captions_translated(s: &mut State) {
+    scene_captions(s);
+    let shared = Shared::get();
+    {
+        let mut settings = shared.settings.lock().unwrap();
+        settings.caption_mode = CaptionMode::Both;
+        settings.translation_enabled = true;
+    }
+    let mut snapshot = shared.snapshot.lock().unwrap();
+    snapshot.partial = "another caption line".into();
+    snapshot.partial_translation = Some("baris caption lain".into());
+    for (index, line) in snapshot.finals.iter_mut().enumerate() {
+        line.translated_text = Some(if index == 0 {
+            "mereka sudah mengonfirmasi….".into()
+        } else {
+            "SETELAH gelap awal, lampu kuning akan menyala di sini dan di sana".into()
+        });
+        line.translation_status = TranslationStatus::Completed;
+    }
     shared.revision.fetch_add(1, Ordering::Relaxed);
 }
 

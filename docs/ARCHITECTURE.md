@@ -9,13 +9,14 @@ is in `README.md`. This is the only developer document.
 |---|---:|---|---|---|---:|
 | `santhra-models` | 899 | Modules `catalog` + `download`: catalog, language metadata, data-dir resolution, SHA256 verification, HTTPS downloads (`download_all`, `Progress`) | `santhra-runtime`, `santhra-transcript`, CLI, desktop | `anyhow`, `sha2`, `ureq` | 8 |
 | `santhra-transcript` | 1917 | Modules `caption`, `domain`, `export`, `storage`: timed captions + translation fields, transcript types, `Storage`/FTS5, 5 export formats | `santhra-runtime`, CLI, desktop | `santhra-models`, `serde`, `serde_json`, `rusqlite` (bundled) | 38 |
-| `santhra-runtime` | 2164 | Modules `audio`, `asr`, `session`, `translation`: PipeWire capture, sherpa-onnx ASR, CTranslate2 translation queue, session threading, `Session`, `SessionOptions`, `Message` | CLI, desktop | `santhra-models`, `santhra-transcript`, `pipewire`, `sherpa-onnx`, `ct2rs`, `sentencepiece-rust` | 23 |
+| `santhra-runtime` | 2164 | Modules `audio`, `asr`, `session`, `translation`: PipeWire capture, sherpa-onnx ASR, translation queue/sidecar client, session threading, `Session`, `SessionOptions`, `Message` | CLI, desktop | `santhra-models`, `santhra-transcript`, `pipewire`, `sherpa-onnx` | 23 |
 | `santhra-cli` | 716 | `live` (with `--no-save`), `transcribe`, `transcribe-batch`, `models *`, `history list`, `export` | end users | all three crates, `clap`, `serde_json` | via scripts |
 | `santhra-desktop` | 3192 | Rune UI, settings, overlay, pickers, history/search, export/copy, edit/bookmark/selection/notes | end users | all three crates, `rune` (`native-file-dialog`), `rune-kit`, `toml` | 16 |
 
 The former nine crates are now internal modules: `caption`, `domain`, `export`, `storage`, `audio`,
 `asr`, `download`, `session`. Public types are re-exported at each crate root, so call sites keep
-the same names.
+the same names. A separate binary `santhra-translate` owns CTranslate2 and SentencePiece; both
+binaries must be shipped together.
 
 Live path:
 
@@ -267,17 +268,46 @@ separate Translation model section with download/cancel/uninstall and licence/si
 
 ### Translation pipeline (Phase 2.5)
 
-`Ct2Provider` implements `TranslationProvider` with `ct2rs` and a pure-Rust SentencePiece
-tokenizer (the native `sentencepiece` feature is disabled to avoid duplicate protobuf symbols
-with sherpa-onnx). `TranslationQueue` owns the provider in a worker thread behind an 8-slot
-bounded channel; the ASR thread only calls `try_send`, so capture never blocks. Final segments use
-the caption id, partial previews use a monotonic token with 300 ms debounce and stale-token
-cancellation. Results are merged into `Captions` before each snapshot; provider failures mark the
-line `Failed` and are logged without stopping ASR. Translation is disabled unless a matching model
-and target language are configured and installed.
+`SidecarProvider` implements `TranslationProvider` by spawning the `santhra-translate` binary and
+exchanging one JSONL request/response per job. The sidecar alone links `ct2rs` with a pure-Rust
+SentencePiece tokenizer; the main binary never loads CTranslate2, avoiding a C++ ABI clash with
+ONNX Runtime (sherpa-onnx). `TranslationQueue` owns the provider in a worker thread behind a 16-slot
+bounded channel; the ASR thread only calls `try_send`, so capture never blocks. The worker drains
+every ready job on each wake-up, runs queued finals before any partial, and collapses a partial burst
+to its newest token, so display-only previews can never delay or evict committed segments. Final
+segments use the caption id. Partial previews use a monotonic token with 500 ms debounce, are
+skipped while a final is pending or a preview is still in flight, and are capped at 20 words; they
+can be disabled with `Settings.partial_translation_enabled`. Input that is mostly uppercase (typical for
+sherpa-onnx output) is lowercased before inference; the displayed source is unchanged. The sidecar
+splits long segments into 20-word chunks so CT2 does not degrade into repetition on unpunctuated ASR
+output; chunk translations are joined into one result. Results are normalized (whitespace and
+duplicate punctuation) and merged into `Captions` before each snapshot. A preview is tied to its
+source text: when a final segment matches that source, the preview is committed immediately without
+another inference; when it does not match, the final job is queued instead of showing a misleading
+preview. Provider failures mark the line `Failed` and are logged without stopping ASR.
+Translation is disabled unless a matching model and target language are configured and installed.
 
 CLI: `live --translate --target-language <id>` prints translations under original captions.
-Desktop stores translation data in `CaptionSnapshot`; bilingual rendering is Phase 2.6.
+Desktop stores translation data in `CaptionSnapshot`; bilingual rendering is implemented in 2.6.
+
+Live sessions use caption-oriented endpointing: a segment ends after 0.8 s of trailing silence and is
+force-finalized at 10 s, which keeps translation units short enough for a CPU Opus-MT model. The
+values live in `Session::asr_options` and apply only when translation is enabled; the desktop gates
+translation behind the experimental `Settings.experimental_translation` flag. `transcribe-batch` and
+the evaluator keep the sherpa defaults (1.2 s / 20 s) and byte-identical `finals`.
+
+### Bilingual rendering (Phase 2.6)
+
+`Settings.caption_mode` is `Original | Translated | Both`, selected with a `SegmentedControl` in the
+Recognition page. `captions_body` builds each line from a `CaptionContent` value; Original keeps the
+existing appearance, Translated promotes the translated text (falling back to the original with a
+Pending badge), and Both stacks a muted original above the primary translated line. A small
+per-segment badge reports `Pending`, `Translated`, or `Failed`; partial translations follow the same
+mode. Caption text elements use `shrink`/`min_w(0)`/`grow` so word wrapping stays inside the viewport,
+and the translated line uses a slightly smaller font. The overlay shows the translation alone when
+one is available and falls back to the source otherwise; it draws no badges. The
+`captions-translated` headless scene seeds translated data for visual inspection. Caption mode is
+UI-only and never affects ASR or the translation queue.
 
 ```rust
 // santhra-transcript::domain
@@ -426,6 +456,7 @@ Bookmark; Export still renders the entire transcript. Session notes are edited i
 | Desktop opens a second `Storage` handle | two writer connections in one process; WAL + `busy_timeout` cover normal use | share one `Arc<Storage>` if contention appears |
 | Downloads resume from `.part` | server ignoring `Range` restarts cleanly; hash is always rechecked | accepted in 2.4 |
 | Save dialog needs Rune `native-file-dialog` | transitive `rfd` and an XDG portal FileChooser on Linux | accepted in 1.4 |
+| Translation uses a sidecar binary | packaging must ship `santhra-translate` beside the main app | accepted in 2.5 fix |
 
 Also missing: translation (Phase 2), VAD/LID/punctuation/diarization integration (Phase 3),
 Mac/Windows/Android audio (Phase 4–6).
