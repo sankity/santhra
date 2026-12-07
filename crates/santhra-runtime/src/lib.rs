@@ -1,5 +1,6 @@
 pub mod asr;
 pub mod audio;
+pub mod language_id;
 pub mod session;
 pub mod translation;
 
@@ -11,6 +12,7 @@ pub use audio::{
     AppStream, Capture, Sink, Target, Targets, list_sinks, list_targets, resolve_target, spawn,
     to_mono,
 };
+pub use language_id::{DetectOptions, LanguageId, stable_code, window_samples};
 pub use session::{Message, Session, SessionOptions};
 pub use translation::{
     LanguagePair, TranslationError, TranslationLifecycle, TranslationModelMetadata,

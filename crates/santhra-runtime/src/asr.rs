@@ -99,7 +99,7 @@ fn pick_suffix(dir: &Path, suffix: &str) -> Result<PathBuf> {
         .with_context(|| format!("missing *{suffix} in {}", dir.display()))
 }
 
-fn pick_whisper_component(dir: &Path, component: &str) -> Result<PathBuf> {
+pub(crate) fn pick_whisper_component(dir: &Path, component: &str) -> Result<PathBuf> {
     pick_suffix(dir, &format!("-{component}.int8.onnx"))
         .or_else(|_| pick_suffix(dir, &format!("-{component}.onnx")))
 }

@@ -178,6 +178,17 @@ pub(crate) fn recognition_body(
                 .font(kit.ty.small)
                 .color(kit.c.text_muted),
         );
+    if let Some(code) = &s.detected_language {
+        let label = santhra_models::speech_language_by_whisper_code(code)
+            .map(|language| language.label)
+            .unwrap_or(code);
+        summary = summary.child(
+            text(format!("Detected language: {label}"))
+                .wrap()
+                .font(kit.ty.small)
+                .color(kit.c.text_muted),
+        );
+    }
     if let Some(ratio) = progress {
         let bar = Progress::new(Some(ratio)).label("Downloading").show_value();
         let bar = match progress_text {
@@ -209,6 +220,7 @@ pub(crate) fn recognition_body(
     )
     .label("Language")
     .modal_wheel_outside(true)
+    .disabled(settings.detect_language)
     .current(Some(language_value.as_str()))
     .on_choose(|s, id, _| {
         if let Some(language) = speech_language(id) {
@@ -283,7 +295,7 @@ pub(crate) fn recognition_body(
     })
     .build(kit, overlays);
 
-    let choose_model = Card::new()
+    let mut choose_model = Card::new()
         .title("Choose model", None)
         .child(
             Field::new()
@@ -291,7 +303,54 @@ pub(crate) fn recognition_body(
                 .control(language_picker)
                 .build(kit),
         )
-        .child(Field::new().label("Model").control(model_picker).build(kit));
+        .child(Field::new().label("Model").control(model_picker).build(kit))
+        .child(
+            Switch::new(settings.detect_language)
+                .label("Detect language automatically")
+                .on_toggle({
+                    let value = settings.detect_language;
+                    move |s: &mut State| set_detect_language(s, !value)
+                })
+                .build(kit),
+        );
+    if settings.detect_language {
+        let window = settings.detection_window_ms as f32 / 1000.0;
+        choose_model = choose_model.child(
+            Slider::new("detection-window", window)
+                .range(1.0..=10.0)
+                .step(1.0)
+                .label("Detection window")
+                .value_text(format!("{window:.0} s"))
+                .on_change(|s: &mut State, value, settled| set_detection_window(s, value, settled))
+                .build(kit),
+        );
+        choose_model = match santhra_models::installed_lid_model() {
+            Some((lid, _)) => choose_model.child(
+                text(format!(
+                    "Uses {}. Detected once at start; captions appear after two matching windows.",
+                    lid.label
+                ))
+                .wrap()
+                .font(kit.ty.small)
+                .color(kit.c.text_muted),
+            ),
+            None => choose_model
+                .child(
+                    Callout::warning()
+                        .title("Language detection needs a model")
+                        .description(
+                            "Download Whisper Tiny (multilingual, ~103 MB) to detect the spoken \
+                             language.",
+                        )
+                        .build(kit),
+                )
+                .child(
+                    Button::new("Download Whisper Tiny")
+                        .on_press(download_lid)
+                        .build(kit),
+                ),
+        };
+    }
     let choose_model = if settings.experimental_translation {
         choose_model.child(
             Field::new()
@@ -846,6 +905,26 @@ fn set_language(s: &mut State, id: &'static str) {
     s.pending_model = None;
     shared.save_settings();
     restart_if_listening(s);
+}
+
+fn set_detect_language(s: &mut State, enabled: bool) {
+    let shared = Shared::get();
+    shared.settings.lock().unwrap().detect_language = enabled;
+    shared.save_settings();
+    restart_if_listening(s);
+}
+
+fn set_detection_window(s: &mut State, value: f32, settled: bool) {
+    let shared = Shared::get();
+    shared.settings.lock().unwrap().detection_window_ms = (value * 1000.0).round() as u32;
+    persist(shared, settled);
+    if settled {
+        restart_if_listening(s);
+    }
+}
+
+fn download_lid(_s: &mut State) {
+    start_download("whisper-tiny-multilingual");
 }
 
 fn select_model(s: &mut State, id: &'static str) {

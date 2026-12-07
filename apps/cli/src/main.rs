@@ -77,6 +77,11 @@ enum Command {
         target: Option<String>,
         #[arg(long, help = "Do not write the session to the transcript database")]
         no_save: bool,
+        #[arg(
+            long,
+            help = "Detect the spoken language at session start (needs the whisper-tiny-multilingual model)"
+        )]
+        auto_language: bool,
         #[command(flatten)]
         common: Common,
     },
@@ -250,7 +255,12 @@ impl Common {
         })
     }
 
-    fn session_options(&self, target: Option<String>, save: bool) -> Result<SessionOptions> {
+    fn session_options(
+        &self,
+        target: Option<String>,
+        save: bool,
+        detect_language: bool,
+    ) -> Result<SessionOptions> {
         let language = self.whisper_language();
         let translation_model_id = language
             .as_deref()
@@ -267,6 +277,8 @@ impl Common {
             chunk_ms: self.chunk_ms,
             buffer_ms: self.buffer_ms,
             language,
+            detect_language,
+            detection_window_ms: santhra_runtime::language_id::DEFAULT_WINDOW_MS,
             threads: self.threads,
             provider: self.provider.clone(),
             max_lines: self.max_lines,
@@ -604,12 +616,21 @@ fn transcribe_batch(
     Ok(())
 }
 
-fn live(target: Option<String>, save: bool, common: Common) -> Result<()> {
-    let session = Session::start(common.session_options(target, save)?)?;
+fn live(target: Option<String>, save: bool, auto_language: bool, common: Common) -> Result<()> {
+    let session = Session::start(common.session_options(target, save, auto_language)?)?;
     let mut printer = Printer::default();
     for message in session.messages() {
         match message {
             Message::Captions(snapshot) => printer.show(&snapshot),
+            Message::Language {
+                code,
+                model_id,
+                note,
+            } => match (code, note) {
+                (Some(code), _) => eprintln!("language: {code} (model {model_id})"),
+                (None, Some(note)) => eprintln!("language detection: {note}"),
+                (None, None) => {}
+            },
             Message::Stopped { dropped } => {
                 print!("\r\x1b[K");
                 if dropped > 0 {
@@ -795,8 +816,9 @@ fn run(cli: Cli) -> Result<()> {
         Command::Live {
             target,
             no_save,
+            auto_language,
             common,
-        } => live(target, !no_save, common),
+        } => live(target, !no_save, auto_language, common),
     }
 }
 

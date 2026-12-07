@@ -47,6 +47,8 @@ pub struct Settings {
     pub language: Option<String>,
     pub model_id: Option<String>,
     pub model_kind: Option<String>,
+    pub detect_language: bool,
+    pub detection_window_ms: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub translation_model_id: Option<String>,
     pub experimental_translation: bool,
@@ -79,6 +81,8 @@ impl Default for Settings {
             language: Some("english".into()),
             model_id: Some("zipformer-en-20m".into()),
             model_kind: Some("zipformer".into()),
+            detect_language: false,
+            detection_window_ms: 3000,
             translation_model_id: None,
             experimental_translation: false,
             translation_enabled: false,
@@ -151,6 +155,7 @@ impl Settings {
         {
             self.translation_enabled = false;
         }
+        self.detection_window_ms = self.detection_window_ms.clamp(1_000, 10_000);
         if self
             .language
             .as_deref()
@@ -231,6 +236,8 @@ impl Settings {
             chunk_ms: self.chunk_ms,
             buffer_ms: self.buffer_ms,
             language: whisper_language,
+            detect_language: self.detect_language,
+            detection_window_ms: self.detection_window_ms,
             threads: self.threads,
             provider: "cpu".into(),
             max_lines: self.max_lines,
@@ -340,6 +347,43 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(settings.session_options().chunk_ms, 60);
+    }
+
+    #[test]
+    fn language_detection_defaults_off_and_carries_options() {
+        let settings = Settings::default();
+        assert!(!settings.detect_language);
+        assert_eq!(settings.detection_window_ms, 3000);
+        let options = settings.session_options();
+        assert!(!options.detect_language);
+        assert_eq!(options.detection_window_ms, 3000);
+
+        let settings = Settings {
+            detect_language: true,
+            detection_window_ms: 5000,
+            ..Default::default()
+        };
+        let options = settings.session_options();
+        assert!(options.detect_language);
+        assert_eq!(options.detection_window_ms, 5000);
+    }
+
+    #[test]
+    fn old_config_without_detection_fields_uses_defaults() {
+        let dir = std::env::temp_dir().join(format!("santhra-lid-defaults-{}", std::process::id()));
+        let path = dir.join("config.toml");
+        fs::create_dir_all(&dir).expect("dir");
+        fs::write(
+            &path,
+            r#"language = "english"
+model_id = "zipformer-en-20m"
+"#,
+        )
+        .expect("write old settings");
+        let settings = Settings::load_from(&path);
+        assert!(!settings.detect_language);
+        assert_eq!(settings.detection_window_ms, 3000);
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

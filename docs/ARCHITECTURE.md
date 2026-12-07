@@ -7,11 +7,11 @@ is in `README.md`. This is the only developer document.
 
 | Crate | LOC | Owns / public API | Consumers | Depends on | Tests |
 |---|---:|---|---|---|---:|
-| `santhra-models` | 899 | Modules `catalog` + `download`: catalog, language metadata, data-dir resolution, SHA256 verification, HTTPS downloads (`download_all`, `Progress`) | `santhra-runtime`, `santhra-transcript`, CLI, desktop | `anyhow`, `sha2`, `ureq` | 8 |
-| `santhra-transcript` | 1917 | Modules `caption`, `domain`, `export`, `storage`: timed captions + translation fields, transcript types, `Storage`/FTS5, 5 export formats | `santhra-runtime`, CLI, desktop | `santhra-models`, `serde`, `serde_json`, `rusqlite` (bundled) | 38 |
-| `santhra-runtime` | 2164 | Modules `audio`, `asr`, `session`, `translation`: PipeWire capture, sherpa-onnx ASR, translation queue/sidecar client, session threading, `Session`, `SessionOptions`, `Message` | CLI, desktop | `santhra-models`, `santhra-transcript`, `pipewire`, `sherpa-onnx` | 23 |
-| `santhra-cli` | 716 | `live` (with `--no-save`), `transcribe`, `transcribe-batch`, `models *`, `history list`, `export` | end users | all three crates, `clap`, `serde_json` | via scripts |
-| `santhra-desktop` | 3192 | Rune UI, settings, overlay, pickers, history/search, export/copy, edit/bookmark/selection/notes | end users | all three crates, `rune` (`native-file-dialog`), `rune-kit`, `toml` | 16 |
+| `santhra-models` | 1381 | Modules `catalog` + `download`: catalog, language metadata, language-ID model helpers, data-dir resolution, SHA256 verification, HTTPS downloads (`download_all`, `Progress`) | `santhra-runtime`, `santhra-transcript`, CLI, desktop | `anyhow`, `sha2`, `ureq` | 14 |
+| `santhra-transcript` | 1973 | Modules `caption`, `domain`, `export`, `storage`: timed captions + translation fields, transcript types, `Storage`/FTS5, 5 export formats | `santhra-runtime`, CLI, desktop | `santhra-models`, `serde`, `serde_json`, `rusqlite` (bundled) | 39 |
+| `santhra-runtime` | 2893 | Modules `audio`, `asr`, `language_id`, `session`, `translation`: PipeWire capture, sherpa-onnx ASR, start-of-session language detection, translation queue/sidecar client, session threading, `Session`, `SessionOptions`, `Message` | CLI, desktop | `santhra-models`, `santhra-transcript`, `pipewire`, `sherpa-onnx` | 32 |
+| `santhra-cli` | 830 | `live` (with `--no-save`, `--auto-language`), `transcribe`, `transcribe-batch`, `models *`, `history list`, `export` | end users | all three crates, `clap`, `serde_json` | via scripts |
+| `santhra-desktop` | 3994 | Rune UI, settings, overlay, pickers, history/search, export/copy, edit/bookmark/selection/notes | end users | all three crates, `rune` (`native-file-dialog`), `rune-kit`, `toml` | 19 |
 
 The former nine crates are now internal modules: `caption`, `domain`, `export`, `storage`, `audio`,
 `asr`, `download`, `session`. Public types are re-exported at each crate root, so call sites keep
@@ -24,6 +24,8 @@ Live path:
 target (default sink monitor, named sink monitor, or one app stream by object.serial)
   -> santhra-runtime::audio capture thread: F32LE/16 kHz/mono negotiated by the graph
   -> bounded channel (64 x 100 ms)          drop + count on overflow
+  -> optional santhra-runtime::language_id: Whisper tiny int8, 3 s windows, 2 matching
+     predictions; detector unloaded before the ASR model loads, audio replayed
   -> santhra-runtime::asr ASR thread: sherpa-onnx OnlineRecognizer (greedy, endpointing on)
   -> santhra-transcript::caption: partial + last N finals
   -> santhra-transcript::storage: one session row + one row per accepted final
@@ -34,6 +36,12 @@ Capture never blocks on inference; inference is only on the consumer side of the
 queue. The GUI polls `santhra_runtime::Session`, so the event loop runs neither capture nor
 inference. Streaming models are transducers; Nemotron takes a per-stream `language` option which
 `santhra-runtime::asr` applies on every stream creation.
+
+Automatic language detection is optional and runs only at session start. It reuses the installed
+Whisper multilingual checkpoint (sherpa's LID is Whisper-based; no duplicate model entry) and
+requires two consecutive identical predictions over 3 s windows. Unsupported languages, missing
+target models, silence, and the 6-window limit all keep the configured model. There is no
+mid-session model switching; that waits for VAD in Phase 3.2.
 
 ## 2. Dependency graph
 

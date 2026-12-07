@@ -6,6 +6,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::asr::{AsrOptions, ModelFiles, ModelKind, Transcriber};
 use crate::audio::{AppStream, Target};
+use crate::language_id::{DetectOptions, LanguageId, has_speech, stable_code, window_samples};
 use crate::translation::{
     LanguagePair, PARTIAL_DEBOUNCE_MS, PARTIAL_MAX_WORDS, SidecarProvider, TranslationJob,
     TranslationModelMetadata, TranslationQueue, TranslationUpdate, normalize_translation,
@@ -23,6 +24,10 @@ pub struct SessionOptions {
     pub chunk_ms: u32,
     pub buffer_ms: u32,
     pub language: Option<String>,
+    /// Detect the spoken language once at session start and switch to a compatible model.
+    pub detect_language: bool,
+    /// Detection window in milliseconds.
+    pub detection_window_ms: u32,
     pub threads: i32,
     pub provider: String,
     pub max_lines: usize,
@@ -35,7 +40,16 @@ pub struct SessionOptions {
 
 pub enum Message {
     Captions(CaptionSnapshot),
-    Stopped { dropped: u64 },
+    /// Result of start-of-session language detection: the code (when one was accepted) and the
+    /// model actually used. `note` carries a fallback reason.
+    Language {
+        code: Option<String>,
+        model_id: String,
+        note: Option<String>,
+    },
+    Stopped {
+        dropped: u64,
+    },
     Failed(String),
 }
 
@@ -187,6 +201,31 @@ impl Session {
         let asr = std::thread::Builder::new()
             .name("santhra-asr".into())
             .spawn(move || {
+                let mut opts = opts;
+                let mut buffered = Vec::new();
+                if opts.detect_language {
+                    let started = Instant::now();
+                    let detection = detect_language(&capture.rx, &opts);
+                    buffered = detection.buffered;
+                    if let Some((model, dir)) = detection.model {
+                        opts.model_id = model.id.to_owned();
+                        opts.model_kind = model.kind.as_str().to_owned();
+                        opts.model_dir = dir;
+                        if let Some(code) = &detection.code {
+                            opts.language = Some(code.clone());
+                        }
+                    }
+                    eprintln!(
+                        "language detection: {} in {} ms",
+                        detection.code.as_deref().unwrap_or("fallback"),
+                        started.elapsed().as_millis()
+                    );
+                    let _ = tx.send(Message::Language {
+                        code: detection.code,
+                        model_id: opts.model_id.clone(),
+                        note: detection.note,
+                    });
+                }
                 let asr_opts = asr_options(&opts);
                 let kind =
                     ModelKind::parse(&opts.model_kind).unwrap_or(ModelKind::ZipformerTransducer);
@@ -325,6 +364,9 @@ impl Session {
                     }
                     let _ = tx.send(Message::Captions(captions.snapshot()));
                 };
+                if !buffered.is_empty() {
+                    feed(transcriber.push(&buffered));
+                }
                 for chunk in capture.rx.iter() {
                     feed(transcriber.push(&chunk));
                 }
@@ -380,6 +422,90 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+struct Detection {
+    code: Option<String>,
+    model: Option<(&'static santhra_models::ModelEntry, PathBuf)>,
+    note: Option<String>,
+    buffered: Vec<f32>,
+}
+
+/// Detect the spoken language from the first few capture windows. The audio consumed here is
+/// returned so the recognizer can replay it, keeping session timestamps anchored at zero.
+fn detect_language(rx: &mpsc::Receiver<Vec<f32>>, opts: &SessionOptions) -> Detection {
+    let detect = DetectOptions {
+        window_ms: opts.detection_window_ms,
+        ..DetectOptions::default()
+    };
+    let Some((_entry, lid_dir)) = santhra_models::installed_lid_model() else {
+        return Detection {
+            code: None,
+            model: None,
+            note: Some(format!(
+                "download {} to detect language",
+                santhra_models::LID_MODEL_IDS[0]
+            )),
+            buffered: Vec::new(),
+        };
+    };
+    let lid = match LanguageId::load(&lid_dir, opts.threads) {
+        Ok(lid) => lid,
+        Err(err) => {
+            return Detection {
+                code: None,
+                model: None,
+                note: Some(format!("language detection unavailable: {err:#}")),
+                buffered: Vec::new(),
+            };
+        }
+    };
+    let samples = window_samples(detect.window_ms);
+    let mut buffered = Vec::new();
+    let mut votes: Vec<String> = Vec::new();
+    let mut windows = 0usize;
+    let mut code = None;
+    'windows: while windows < detect.max_windows {
+        let Ok(chunk) = rx.recv() else {
+            break;
+        };
+        buffered.extend_from_slice(&chunk);
+        while windows < detect.max_windows && buffered.len() >= samples * (windows + 1) {
+            let start = samples * windows;
+            let window = &buffered[start..start + samples];
+            windows += 1;
+            if !has_speech(window) {
+                continue;
+            }
+            let Some(vote) = lid.detect(window) else {
+                continue;
+            };
+            if santhra_models::speech_language_by_whisper_code(&vote).is_none() {
+                continue;
+            }
+            votes.push(vote);
+            if let Some(stable) = stable_code(&votes, detect.required_matches) {
+                code = Some(stable);
+                break 'windows;
+            }
+        }
+    }
+    let model = code
+        .as_deref()
+        .and_then(santhra_models::installed_model_for_whisper_code);
+    let note = match (&code, &model) {
+        (Some(_), Some(_)) => None,
+        (Some(code), None) => Some(format!(
+            "detected {code}, but no installed model supports it"
+        )),
+        (None, _) => Some("language detection was inconclusive; using the configured model".into()),
+    };
+    Detection {
+        code,
+        model,
+        note,
+        buffered,
+    }
+}
+
 fn asr_options(opts: &SessionOptions) -> AsrOptions {
     let caption_translation = opts.translation_enabled;
     AsrOptions {
@@ -430,6 +556,47 @@ impl Drop for Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "needs whisper-tiny-multilingual and a 16 kHz English WAV"]
+    fn detects_language_and_returns_buffered_audio() {
+        let path = std::env::var("SANTHRA_LID_WAV").unwrap_or_else(|_| {
+            format!(
+                "{}/../../models/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17/test_wavs/0.wav",
+                env!("CARGO_MANIFEST_DIR")
+            )
+        });
+        let wave = sherpa_onnx::Wave::read(&path).expect("read WAV");
+        let (tx, rx) = mpsc::channel();
+        for chunk in wave.samples().chunks(1_600) {
+            tx.send(chunk.to_vec()).expect("send audio");
+        }
+        drop(tx);
+        let opts = SessionOptions {
+            target: Target::Default,
+            model_dir: PathBuf::from("models"),
+            model_kind: "zipformer".into(),
+            model_id: "zipformer-en-20m".into(),
+            save_transcripts: false,
+            chunk_ms: 100,
+            buffer_ms: 2500,
+            language: None,
+            detect_language: true,
+            detection_window_ms: 3000,
+            threads: 2,
+            provider: "cpu".into(),
+            max_lines: 2,
+            show_partial: true,
+            translation_enabled: false,
+            partial_translation_enabled: false,
+            translation_model_id: None,
+            target_language: None,
+        };
+        let detection = detect_language(&rx, &opts);
+        assert_eq!(detection.code.as_deref(), Some("en"));
+        assert!(detection.model.is_some());
+        assert!(detection.buffered.len() >= 2 * 48_000);
+    }
 
     #[test]
     fn source_label_uses_tab_title_or_sink_name() {
@@ -534,6 +701,8 @@ mod tests {
             chunk_ms: 60,
             buffer_ms: 2500,
             language: None,
+            detect_language: false,
+            detection_window_ms: 3000,
             threads: 2,
             provider: "cpu".into(),
             max_lines: 2,

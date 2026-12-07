@@ -43,6 +43,7 @@ fn main_spec() -> AppSpec<State> {
             ("captions-translated", app::scene_captions_translated),
             ("history", app::scene_history),
             ("recognition", app::scene_recognition),
+            ("recognition-auto", app::scene_recognition_auto),
             ("appearance", app::scene_appearance),
             ("about", app::scene_about),
             ("font-picker", app::scene_font_picker),

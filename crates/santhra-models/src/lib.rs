@@ -125,6 +125,13 @@ pub fn whisper_language_code(id: &str) -> Option<&'static str> {
     speech_language(id).and_then(|language| language.whisper_code)
 }
 
+/// Reverse of [`whisper_language_code`], for spoken language identification results.
+pub fn speech_language_by_whisper_code(code: &str) -> Option<&'static SpeechLanguage> {
+    SPEECH_LANGUAGES
+        .iter()
+        .find(|language| language.whisper_code == Some(code))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModelKind {
     ZipformerTransducer,
@@ -761,6 +768,50 @@ pub fn default_for_id(language: &str) -> Option<&'static ModelEntry> {
     })
 }
 
+/// Whisper multilingual models sherpa-onnx accepts for spoken language identification, smallest
+/// first. The language ID model is the same Whisper checkpoint used for ASR, so no separate
+/// download is needed.
+pub const LID_MODEL_IDS: [&str; 3] = [
+    "whisper-tiny-multilingual",
+    "whisper-base-multilingual",
+    "whisper-small-multilingual",
+];
+
+/// The ASR model a detected Whisper language code maps to, before checking the disk.
+pub fn model_for_whisper_code(code: &str) -> Option<&'static ModelEntry> {
+    default_for_id(speech_language_by_whisper_code(code)?.id)
+}
+
+/// The installed ASR model for a detected code: the language default when present, otherwise any
+/// installed model that supports the language.
+pub fn installed_model_for_whisper_code(code: &str) -> Option<(&'static ModelEntry, PathBuf)> {
+    let language = speech_language_by_whisper_code(code)?.id;
+    if let Some(default) = default_for_id(language)
+        && let Some(found) = installed(default)
+    {
+        return Some((default, found));
+    }
+    for_language_id(language)
+        .into_iter()
+        .find_map(|model| installed(model).map(|dir| (model, dir)))
+}
+
+/// The first installed Whisper multilingual model, used to detect the spoken language.
+pub fn installed_lid_model() -> Option<(&'static ModelEntry, PathBuf)> {
+    LID_MODEL_IDS
+        .iter()
+        .filter_map(|id| entry(id))
+        .find_map(|model| installed(model).map(|dir| (model, dir)))
+}
+
+fn installed(entry: &'static ModelEntry) -> Option<PathBuf> {
+    if entry.category != ModelCategory::Asr {
+        return None;
+    }
+    let dir = model_dir(entry.id).ok()?;
+    files_present(entry, &dir).then_some(dir)
+}
+
 pub fn data_root() -> PathBuf {
     let base = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
@@ -887,6 +938,52 @@ mod tests {
         }
         for entry in catalog() {
             assert_eq!(ModelKind::parse(entry.kind.as_str()), Some(entry.kind));
+        }
+    }
+
+    #[test]
+    fn whisper_codes_map_to_speech_languages() {
+        assert_eq!(
+            speech_language_by_whisper_code("en").map(|l| l.id),
+            Some("english")
+        );
+        assert_eq!(
+            speech_language_by_whisper_code("zh").map(|l| l.id),
+            Some("chinese")
+        );
+        assert_eq!(
+            speech_language_by_whisper_code("id").map(|l| l.id),
+            Some("indonesia")
+        );
+        assert!(speech_language_by_whisper_code("jw").is_none());
+        assert!(speech_language_by_whisper_code("").is_none());
+    }
+
+    #[test]
+    fn detected_code_prefers_the_language_default_model() {
+        assert_eq!(
+            model_for_whisper_code("id").unwrap().id,
+            "zipformer-multilingual-2025-02-10"
+        );
+        assert_eq!(model_for_whisper_code("en").unwrap().id, "zipformer-en-20m");
+        assert_eq!(
+            model_for_whisper_code("fr").unwrap().id,
+            "whisper-tiny-multilingual"
+        );
+        assert!(model_for_whisper_code("jw").is_none());
+    }
+
+    #[test]
+    fn language_id_models_are_the_whisper_multilingual_ones() {
+        assert_eq!(LID_MODEL_IDS.len(), 3);
+        for id in LID_MODEL_IDS {
+            let model = entry(id).unwrap();
+            assert_eq!(model.category, ModelCategory::Asr);
+            assert_eq!(model.kind, ModelKind::WhisperOffline);
+            assert!(matches!(
+                model.language_support,
+                LanguageSupport::WhisperMultilingual
+            ));
         }
     }
 

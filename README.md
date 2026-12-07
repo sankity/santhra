@@ -9,6 +9,7 @@ Linux is the only target for now; Windows, macOS, and Android are planned.
 ## Features
 
 - Real-time partial captions plus the last N finalized lines.
+- Optional automatic language detection at session start, using the local Whisper model.
 - Saved transcript history with offline search and filters in the desktop app.
 - CLI for terminal use, desktop GUI with an optional floating overlay.
 - Everything runs locally: no network calls at runtime.
@@ -44,6 +45,7 @@ cargo run -p santhra-cli -- live                              # default output
 cargo run -p santhra-cli -- live --target <sink-name>         # a specific sink
 cargo run -p santhra-cli -- live --target app:<serial>        # one application stream
 cargo run -p santhra-cli -- live --translate --target-language id  # local EN→ID translation
+cargo run -p santhra-cli -- live --auto-language               # detect the spoken language
 cargo run -p santhra-cli -- transcribe path/to/file.wav       # 16 kHz mono WAV
 cargo run -p santhra-cli -- transcribe-batch manifest.json    # JSONL batch
 ```
@@ -61,7 +63,16 @@ never touch the database.
 Other flags: `--no-partial`, `--max-lines <n>`, `--model-dir <path>`, `--threads <n>`,
 `--language <id>`, `--model <id>`, `--buffer-ms <n>`. Supported recognition languages: English,
 Mandarin Chinese, Spanish, Hindi, Indonesian, French, German, Japanese, Portuguese, Russian.
-Language IDs are passed to the selected model; automatic language detection is not offered yet.
+Language IDs are passed to the selected model. `--language` and `--model` are still the fallback
+when `--auto-language` is inconclusive.
+
+Automatic language detection runs once at session start, before the ASR model loads. It needs the
+Whisper Tiny multilingual model (~103 MB), which desktop users can download from **Recognition →
+Detect language automatically**. Sherpa's LID is Whisper-based, so Santhra reuses that model
+instead of shipping a second one. Detection requires two consecutive identical predictions over
+3 s windows; the desktop slider sets the window (1–10 s). Unsupported languages, silence, a
+missing target model, or 6 windows without agreement keep the configured model. Detection never
+switches models mid-session; that waits for VAD.
 
 `--translate` enables a bounded local translation worker using a downloaded Opus-MT CT2 model.
 Desktop live translation is **experimental and off by default**; turn on **Experimental: live

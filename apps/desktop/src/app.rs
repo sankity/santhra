@@ -169,6 +169,7 @@ pub struct State {
     pub seen: usize,
     pub session: Option<Session>,
     pub status: String,
+    pub detected_language: Option<String>,
     pub sidebar_pane: PaneState,
     pub auto_sidebar: bool,
     pub text_hsv: Hsv,
@@ -207,6 +208,7 @@ impl State {
             seen: 0,
             session: None,
             status: "Idle".into(),
+            detected_language: None,
             sidebar_pane: PaneState::new(240.0),
             auto_sidebar: false,
             text_hsv,
@@ -270,6 +272,10 @@ fn seen_revision(s: &mut State) -> bool {
 
 pub fn poll_main(s: &mut State, _: f64, tx: &mut rune::Tx) -> bool {
     let mut message_changed = false;
+    let source_label = s
+        .session
+        .as_ref()
+        .map(|session| session.source_label().to_owned());
     if let Some(session) = &s.session {
         let mut messages = Vec::new();
         while let Some(message) = session.try_recv() {
@@ -284,6 +290,30 @@ pub fn poll_main(s: &mut State, _: f64, tx: &mut rune::Tx) -> bool {
                         message_changed = true;
                     }
                 }
+                Message::Language {
+                    code,
+                    note,
+                    model_id: _,
+                } => {
+                    message_changed = true;
+                    let source = source_label.clone().unwrap_or_default();
+                    let language = code
+                        .as_deref()
+                        .and_then(santhra_models::speech_language_by_whisper_code)
+                        .map(|language| language.label.to_owned())
+                        .or_else(|| code.clone());
+                    s.detected_language = code.clone();
+                    s.status = match (language, note) {
+                        (Some(language), None) => {
+                            format!("Listening — {source} · {language} (auto)")
+                        }
+                        (Some(language), Some(note)) => {
+                            format!("Listening — {source} · {language} (auto) — {note}")
+                        }
+                        (None, Some(note)) => format!("Listening — {source} · {note}"),
+                        (None, None) => format!("Listening — {source}"),
+                    };
+                }
                 Message::Stopped { dropped } => {
                     message_changed = true;
                     s.status = if dropped > 0 {
@@ -291,6 +321,7 @@ pub fn poll_main(s: &mut State, _: f64, tx: &mut rune::Tx) -> bool {
                     } else {
                         "Idle".into()
                     };
+                    s.detected_language = None;
                     s.session = None;
                     s.history.dirty = true;
                     Shared::get().running.store(false, Ordering::Relaxed);
@@ -298,6 +329,7 @@ pub fn poll_main(s: &mut State, _: f64, tx: &mut rune::Tx) -> bool {
                 Message::Failed(err) => {
                     message_changed = true;
                     s.status = format!("error: {err}");
+                    s.detected_language = None;
                     s.session = None;
                     Shared::get().running.store(false, Ordering::Relaxed);
                 }
@@ -357,7 +389,13 @@ pub fn start_session(s: &mut State) {
             } else {
                 ""
             };
-            s.status = format!("Listening — {label}{note}");
+            let detecting = if settings.detect_language {
+                " · detecting language…"
+            } else {
+                ""
+            };
+            s.status = format!("Listening — {label}{note}{detecting}");
+            s.detected_language = None;
             s.session = Some(session);
             Shared::get().running.store(true, Ordering::Relaxed);
         }
@@ -959,6 +997,12 @@ pub fn scene_captions_translated(s: &mut State) {
 /// Headless tooling scenes: one per section.
 pub fn scene_recognition(s: &mut State) {
     s.section = Section::Recognition;
+}
+
+/// Headless tooling scene: automatic language detection enabled.
+pub fn scene_recognition_auto(s: &mut State) {
+    s.section = Section::Recognition;
+    Shared::get().settings.lock().unwrap().detect_language = true;
 }
 
 pub fn scene_appearance(s: &mut State) {
