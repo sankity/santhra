@@ -386,6 +386,81 @@ pub(crate) fn recognition_body(
         )
         .build(kit);
 
+    let vad_installed = santhra_models::installed_vad_model().is_some();
+    let streaming = target.kind.is_streaming();
+    let mut vad_card = Card::new().title("Voice activity", None).child(
+        Switch::new(settings.vad_enabled)
+            .label("Voice activity detection (Silero)")
+            .disabled(!streaming)
+            .on_toggle({
+                let value = settings.vad_enabled;
+                move |s: &mut State| set_vad_enabled(s, !value)
+            })
+            .build(kit),
+    );
+    if !streaming {
+        vad_card = vad_card.child(
+            text("Streaming models only.")
+                .wrap()
+                .font(kit.ty.small)
+                .color(kit.c.text_muted),
+        );
+    } else if settings.vad_enabled {
+        if vad_installed {
+            vad_card = vad_card
+                .child(
+                    Slider::new("vad-threshold", settings.vad_threshold)
+                        .range(0.1..=0.9)
+                        .step(0.05)
+                        .label("Threshold")
+                        .value_text(format!("{:.2}", settings.vad_threshold))
+                        .on_change(|s: &mut State, value, settled| {
+                            set_vad_threshold(s, value, settled)
+                        })
+                        .build(kit),
+                )
+                .child(
+                    Slider::new(
+                        "vad-min-silence",
+                        settings.vad_min_silence_ms as f32 / 1000.0,
+                    )
+                    .range(0.3..=2.0)
+                    .step(0.1)
+                    .label("Min silence")
+                    .value_text(format!(
+                        "{:.1} s",
+                        settings.vad_min_silence_ms as f32 / 1000.0
+                    ))
+                    .on_change(|s: &mut State, value, settled| {
+                        set_vad_min_silence(s, value, settled)
+                    })
+                    .build(kit),
+                )
+                .child(
+                    text("Ends segments on detected speech instead of trailing-silence rules.")
+                        .wrap()
+                        .font(kit.ty.small)
+                        .color(kit.c.text_muted),
+                );
+        } else {
+            vad_card = vad_card
+                .child(
+                    Callout::warning()
+                        .title("Voice activity needs a model")
+                        .description(
+                            "Download Silero VAD (208 KB) to end segments on detected speech.",
+                        )
+                        .build(kit),
+                )
+                .child(
+                    Button::new("Download Silero VAD")
+                        .on_press(download_vad)
+                        .build(kit),
+                );
+        }
+    }
+    let vad_card = vad_card.build(kit);
+
     let experimental = Card::new()
         .title("Experimental", None)
         .child(
@@ -585,7 +660,10 @@ pub(crate) fn recognition_body(
         )
         .build(kit);
 
-    let mut secondary = column(narrow).child(choose_model).child(experimental);
+    let mut secondary = column(narrow)
+        .child(choose_model)
+        .child(vad_card)
+        .child(experimental);
     if settings.experimental_translation {
         secondary = secondary.child(translation_card);
     }
@@ -925,6 +1003,35 @@ fn set_detection_window(s: &mut State, value: f32, settled: bool) {
 
 fn download_lid(_s: &mut State) {
     start_download("whisper-tiny-multilingual");
+}
+
+fn set_vad_enabled(s: &mut State, enabled: bool) {
+    let shared = Shared::get();
+    shared.settings.lock().unwrap().vad_enabled = enabled;
+    shared.save_settings();
+    restart_if_listening(s);
+}
+
+fn set_vad_threshold(s: &mut State, value: f32, settled: bool) {
+    let shared = Shared::get();
+    shared.settings.lock().unwrap().vad_threshold = value;
+    persist(shared, settled);
+    if settled {
+        restart_if_listening(s);
+    }
+}
+
+fn set_vad_min_silence(s: &mut State, value: f32, settled: bool) {
+    let shared = Shared::get();
+    shared.settings.lock().unwrap().vad_min_silence_ms = (value * 1000.0).round() as u32;
+    persist(shared, settled);
+    if settled {
+        restart_if_listening(s);
+    }
+}
+
+fn download_vad(_s: &mut State) {
+    start_download(santhra_models::VAD_MODEL_ID);
 }
 
 fn select_model(s: &mut State, id: &'static str) {

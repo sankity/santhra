@@ -4,13 +4,14 @@ use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::asr::{AsrOptions, ModelFiles, ModelKind, Transcriber};
+use crate::asr::{AsrOptions, Events, ModelFiles, ModelKind, Transcriber};
 use crate::audio::{AppStream, Target};
 use crate::language_id::{DetectOptions, LanguageId, has_speech, stable_code, window_samples};
 use crate::translation::{
     LanguagePair, PARTIAL_DEBOUNCE_MS, PARTIAL_MAX_WORDS, SidecarProvider, TranslationJob,
     TranslationModelMetadata, TranslationQueue, TranslationUpdate, normalize_translation,
 };
+use crate::vad::{Vad, VadOptions};
 use anyhow::Result;
 use santhra_transcript::{CaptionConfig, CaptionSnapshot, Captions, TranslationStatus};
 
@@ -28,6 +29,10 @@ pub struct SessionOptions {
     pub detect_language: bool,
     /// Detection window in milliseconds.
     pub detection_window_ms: u32,
+    /// End streaming segments with Silero VAD instead of sherpa's trailing-silence rules.
+    pub vad_enabled: bool,
+    pub vad_threshold: f32,
+    pub vad_min_silence_ms: u32,
     pub threads: i32,
     pub provider: String,
     pub max_lines: usize,
@@ -226,9 +231,11 @@ impl Session {
                         note: detection.note,
                     });
                 }
-                let asr_opts = asr_options(&opts);
                 let kind =
                     ModelKind::parse(&opts.model_kind).unwrap_or(ModelKind::ZipformerTransducer);
+                let mut vad = build_vad(&opts, kind);
+                let vad_active = vad.is_some();
+                let asr_opts = asr_options(&opts, vad_active);
                 let model = match ModelFiles::load_kind(&opts.model_dir, kind) {
                     Ok(model) => model,
                     Err(err) => {
@@ -364,13 +371,43 @@ impl Session {
                     }
                     let _ = tx.send(Message::Captions(captions.snapshot()));
                 };
-                if !buffered.is_empty() {
-                    feed(transcriber.push(&buffered));
+                let mut speech_seen = false;
+                let mut since_endpoint = 0u64;
+                let chunk_samples = crate::asr::SAMPLE_RATE as usize / 10;
+                for chunk in buffered.chunks(chunk_samples) {
+                    for events in process_chunk(
+                        &mut vad,
+                        &mut speech_seen,
+                        &mut since_endpoint,
+                        &mut transcriber,
+                        chunk,
+                    ) {
+                        feed(events);
+                    }
                 }
                 for chunk in capture.rx.iter() {
-                    feed(transcriber.push(&chunk));
+                    for events in process_chunk(
+                        &mut vad,
+                        &mut speech_seen,
+                        &mut since_endpoint,
+                        &mut transcriber,
+                        &chunk,
+                    ) {
+                        feed(events);
+                    }
                 }
-                feed(transcriber.finish());
+                if let Some(vad) = vad.as_mut() {
+                    let update = vad.flush();
+                    for _ in 0..update.ended {
+                        feed(transcriber.endpoint(speech_seen));
+                        speech_seen = false;
+                    }
+                }
+                let mut events = transcriber.finish();
+                if vad.is_some() && !speech_seen {
+                    events = Events::default();
+                }
+                feed(events);
                 if let Some((queue, _)) = translation.as_mut() {
                     queue.shutdown();
                 }
@@ -506,7 +543,74 @@ fn detect_language(rx: &mpsc::Receiver<Vec<f32>>, opts: &SessionOptions) -> Dete
     }
 }
 
-fn asr_options(opts: &SessionOptions) -> AsrOptions {
+fn build_vad(opts: &SessionOptions, kind: ModelKind) -> Option<Vad> {
+    if !opts.vad_enabled {
+        return None;
+    }
+    if !kind.is_streaming() {
+        eprintln!("vad disabled: {} is not a streaming model", kind.as_str());
+        return None;
+    }
+    let Some((entry, dir)) = santhra_models::installed_vad_model() else {
+        eprintln!(
+            "vad disabled: {} is not downloaded",
+            santhra_models::VAD_MODEL_ID
+        );
+        return None;
+    };
+    let path = dir.join(entry.files.first()?.name);
+    let options = VadOptions {
+        threshold: opts.vad_threshold,
+        min_silence_ms: opts.vad_min_silence_ms,
+    };
+    match Vad::load(&path, &options) {
+        Ok(vad) => Some(vad),
+        Err(err) => {
+            eprintln!("vad disabled: {err:#}");
+            None
+        }
+    }
+}
+
+/// Feed one capture chunk through VAD and ASR, returning every event the caller must apply.
+/// With VAD active, partials before any detected speech are dropped and each completed speech
+/// segment finalizes the current ASR stream.
+fn process_chunk(
+    vad: &mut Option<Vad>,
+    speech_seen: &mut bool,
+    since_endpoint: &mut u64,
+    transcriber: &mut Transcriber,
+    chunk: &[f32],
+) -> Vec<Events> {
+    let mut ended = 0usize;
+    if let Some(vad) = vad.as_mut() {
+        let update = vad.accept(chunk);
+        *speech_seen |= update.speaking;
+        ended = update.ended;
+    }
+    let mut events = transcriber.push(chunk);
+    *since_endpoint += chunk.len() as u64;
+    if vad.is_some() && !*speech_seen {
+        events.partial = None;
+    }
+    let mut out = vec![events];
+    if vad.is_some() {
+        for _ in 0..ended {
+            out.push(transcriber.endpoint(*speech_seen));
+            *speech_seen = false;
+            *since_endpoint = 0;
+        }
+        let max_samples = crate::asr::SAMPLE_RATE as u64 * 30;
+        if *since_endpoint > max_samples {
+            out.push(transcriber.endpoint(false));
+            *speech_seen = false;
+            *since_endpoint = 0;
+        }
+    }
+    out
+}
+
+fn asr_options(opts: &SessionOptions, vad_active: bool) -> AsrOptions {
     let caption_translation = opts.translation_enabled;
     AsrOptions {
         chunk_ms: opts.chunk_ms,
@@ -516,6 +620,7 @@ fn asr_options(opts: &SessionOptions) -> AsrOptions {
         language: opts.language.clone(),
         rule2_min_trailing_silence: if caption_translation { 0.8 } else { 0.0 },
         rule3_min_utterance_length: if caption_translation { 10.0 } else { 0.0 },
+        enable_endpoint: !vad_active,
     }
 }
 
@@ -583,6 +688,9 @@ mod tests {
             language: None,
             detect_language: true,
             detection_window_ms: 3000,
+            vad_enabled: false,
+            vad_threshold: 0.5,
+            vad_min_silence_ms: 800,
             threads: 2,
             provider: "cpu".into(),
             max_lines: 2,
@@ -703,6 +811,9 @@ mod tests {
             language: None,
             detect_language: false,
             detection_window_ms: 3000,
+            vad_enabled: false,
+            vad_threshold: 0.5,
+            vad_min_silence_ms: 800,
             threads: 2,
             provider: "cpu".into(),
             max_lines: 2,
@@ -712,6 +823,8 @@ mod tests {
             translation_model_id: None,
             target_language: None,
         };
-        assert_eq!(asr_options(&opts).chunk_ms, 60);
+        assert_eq!(asr_options(&opts, false).chunk_ms, 60);
+        assert!(asr_options(&opts, false).enable_endpoint);
+        assert!(!asr_options(&opts, true).enable_endpoint);
     }
 }

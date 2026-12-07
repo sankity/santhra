@@ -252,6 +252,7 @@ fn model_kind(kind: santhra_models::ModelKind) -> ModelKind {
         santhra_models::ModelKind::WhisperOffline => ModelKind::WhisperOffline,
         santhra_models::ModelKind::NemoStreamingTransducer => ModelKind::NemoStreamingTransducer,
         santhra_models::ModelKind::Translation => ModelKind::Translation,
+        santhra_models::ModelKind::Vad => ModelKind::Vad,
     }
 }
 
@@ -394,7 +395,14 @@ pub fn start_session(s: &mut State) {
             } else {
                 ""
             };
-            s.status = format!("Listening — {label}{note}{detecting}");
+            let vad_missing =
+                settings.vad_enabled && santhra_models::installed_vad_model().is_none();
+            let vad = if vad_missing {
+                " · VAD unavailable"
+            } else {
+                ""
+            };
+            s.status = format!("Listening — {label}{note}{detecting}{vad}");
             s.detected_language = None;
             s.session = Some(session);
             Shared::get().running.store(true, Ordering::Relaxed);
@@ -1003,6 +1011,12 @@ pub fn scene_recognition(s: &mut State) {
 pub fn scene_recognition_auto(s: &mut State) {
     s.section = Section::Recognition;
     Shared::get().settings.lock().unwrap().detect_language = true;
+}
+
+/// Headless tooling scene: voice activity detection enabled.
+pub fn scene_recognition_vad(s: &mut State) {
+    s.section = Section::Recognition;
+    Shared::get().settings.lock().unwrap().vad_enabled = true;
 }
 
 pub fn scene_appearance(s: &mut State) {

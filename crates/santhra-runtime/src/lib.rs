@@ -3,6 +3,7 @@ pub mod audio;
 pub mod language_id;
 pub mod session;
 pub mod translation;
+pub mod vad;
 
 pub use asr::{
     AsrOptions, Events, ModelFiles, ModelKind, SAMPLE_RATE, Transcriber, chunk_size, transcribe,

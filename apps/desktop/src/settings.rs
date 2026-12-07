@@ -49,6 +49,9 @@ pub struct Settings {
     pub model_kind: Option<String>,
     pub detect_language: bool,
     pub detection_window_ms: u32,
+    pub vad_enabled: bool,
+    pub vad_threshold: f32,
+    pub vad_min_silence_ms: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub translation_model_id: Option<String>,
     pub experimental_translation: bool,
@@ -83,6 +86,9 @@ impl Default for Settings {
             model_kind: Some("zipformer".into()),
             detect_language: false,
             detection_window_ms: 3000,
+            vad_enabled: false,
+            vad_threshold: 0.5,
+            vad_min_silence_ms: 800,
             translation_model_id: None,
             experimental_translation: false,
             translation_enabled: false,
@@ -156,6 +162,12 @@ impl Settings {
             self.translation_enabled = false;
         }
         self.detection_window_ms = self.detection_window_ms.clamp(1_000, 10_000);
+        self.vad_threshold = if self.vad_threshold.is_finite() {
+            self.vad_threshold.clamp(0.1, 0.9)
+        } else {
+            0.5
+        };
+        self.vad_min_silence_ms = self.vad_min_silence_ms.clamp(300, 2_000);
         if self
             .language
             .as_deref()
@@ -238,6 +250,9 @@ impl Settings {
             language: whisper_language,
             detect_language: self.detect_language,
             detection_window_ms: self.detection_window_ms,
+            vad_enabled: self.vad_enabled,
+            vad_threshold: self.vad_threshold,
+            vad_min_silence_ms: self.vad_min_silence_ms,
             threads: self.threads,
             provider: "cpu".into(),
             max_lines: self.max_lines,
@@ -369,6 +384,29 @@ mod tests {
     }
 
     #[test]
+    fn vad_defaults_off_and_carries_options() {
+        let settings = Settings::default();
+        assert!(!settings.vad_enabled);
+        assert_eq!(settings.vad_threshold, 0.5);
+        assert_eq!(settings.vad_min_silence_ms, 800);
+        let options = settings.session_options();
+        assert!(!options.vad_enabled);
+        assert_eq!(options.vad_threshold, 0.5);
+        assert_eq!(options.vad_min_silence_ms, 800);
+
+        let settings = Settings {
+            vad_enabled: true,
+            vad_threshold: 0.7,
+            vad_min_silence_ms: 1200,
+            ..Default::default()
+        };
+        let options = settings.session_options();
+        assert!(options.vad_enabled);
+        assert_eq!(options.vad_threshold, 0.7);
+        assert_eq!(options.vad_min_silence_ms, 1200);
+    }
+
+    #[test]
     fn old_config_without_detection_fields_uses_defaults() {
         let dir = std::env::temp_dir().join(format!("santhra-lid-defaults-{}", std::process::id()));
         let path = dir.join("config.toml");
@@ -383,6 +421,9 @@ model_id = "zipformer-en-20m"
         let settings = Settings::load_from(&path);
         assert!(!settings.detect_language);
         assert_eq!(settings.detection_window_ms, 3000);
+        assert!(!settings.vad_enabled);
+        assert_eq!(settings.vad_threshold, 0.5);
+        assert_eq!(settings.vad_min_silence_ms, 800);
         let _ = fs::remove_dir_all(dir);
     }
 

@@ -82,6 +82,19 @@ enum Command {
             help = "Detect the spoken language at session start (needs the whisper-tiny-multilingual model)"
         )]
         auto_language: bool,
+        #[arg(
+            long,
+            help = "End streaming segments with Silero VAD (needs the silero-vad-int8 model)"
+        )]
+        vad: bool,
+        #[arg(long, default_value_t = 0.5, help = "VAD speech threshold, 0.1-0.9")]
+        vad_threshold: f32,
+        #[arg(
+            long,
+            default_value_t = 800,
+            help = "VAD silence in ms before a segment ends"
+        )]
+        vad_min_silence_ms: u32,
         #[command(flatten)]
         common: Common,
     },
@@ -102,7 +115,7 @@ enum ModelsCommand {
     List {
         #[arg(long)]
         language: Option<String>,
-        #[arg(long, default_value = "asr", help = "asr | translation | all")]
+        #[arg(long, default_value = "asr", help = "asr | translation | vad | all")]
         category: String,
         #[arg(long, help = "Machine-readable output for the evaluation harness")]
         json: bool,
@@ -210,6 +223,7 @@ impl Common {
                 CatalogKind::WhisperOffline => ModelKind::WhisperOffline,
                 CatalogKind::NemoStreamingTransducer => ModelKind::NemoStreamingTransducer,
                 CatalogKind::Translation => ModelKind::Translation,
+                CatalogKind::Vad => ModelKind::Vad,
             },
             _ => ModelKind::ZipformerTransducer,
         }
@@ -279,6 +293,9 @@ impl Common {
             language,
             detect_language,
             detection_window_ms: santhra_runtime::language_id::DEFAULT_WINDOW_MS,
+            vad_enabled: false,
+            vad_threshold: 0.5,
+            vad_min_silence_ms: 800,
             threads: self.threads,
             provider: self.provider.clone(),
             max_lines: self.max_lines,
@@ -616,8 +633,20 @@ fn transcribe_batch(
     Ok(())
 }
 
-fn live(target: Option<String>, save: bool, auto_language: bool, common: Common) -> Result<()> {
-    let session = Session::start(common.session_options(target, save, auto_language)?)?;
+fn live(
+    target: Option<String>,
+    save: bool,
+    auto_language: bool,
+    vad: bool,
+    vad_threshold: f32,
+    vad_min_silence_ms: u32,
+    common: Common,
+) -> Result<()> {
+    let mut options = common.session_options(target, save, auto_language)?;
+    options.vad_enabled = vad;
+    options.vad_threshold = vad_threshold;
+    options.vad_min_silence_ms = vad_min_silence_ms;
+    let session = Session::start(options)?;
     let mut printer = Printer::default();
     for message in session.messages() {
         match message {
@@ -817,8 +846,19 @@ fn run(cli: Cli) -> Result<()> {
             target,
             no_save,
             auto_language,
+            vad,
+            vad_threshold,
+            vad_min_silence_ms,
             common,
-        } => live(target, !no_save, auto_language, common),
+        } => live(
+            target,
+            !no_save,
+            auto_language,
+            vad,
+            vad_threshold,
+            vad_min_silence_ms,
+            common,
+        ),
     }
 }
 

@@ -140,6 +140,7 @@ pub enum ModelKind {
     WhisperOffline,
     NemoStreamingTransducer,
     Translation,
+    Vad,
 }
 
 impl ModelKind {
@@ -151,6 +152,7 @@ impl ModelKind {
             ModelKind::WhisperOffline => "whisper-offline",
             ModelKind::NemoStreamingTransducer => "nemo-streaming",
             ModelKind::Translation => "translation",
+            ModelKind::Vad => "vad",
         }
     }
     pub fn parse(value: &str) -> Option<Self> {
@@ -161,9 +163,20 @@ impl ModelKind {
             ModelKind::WhisperOffline,
             ModelKind::NemoStreamingTransducer,
             ModelKind::Translation,
+            ModelKind::Vad,
         ]
         .into_iter()
         .find(|kind| kind.as_str() == value)
+    }
+
+    /// True for models that decode a continuous stream and can be finalized by VAD.
+    pub fn is_streaming(self) -> bool {
+        matches!(
+            self,
+            ModelKind::ZipformerTransducer
+                | ModelKind::ParaformerOnline
+                | ModelKind::NemoStreamingTransducer
+        )
     }
 }
 
@@ -179,6 +192,7 @@ pub enum LanguageSupport {
 pub enum ModelCategory {
     Asr,
     Translation,
+    Vad,
 }
 
 impl ModelCategory {
@@ -186,6 +200,7 @@ impl ModelCategory {
         match self {
             Self::Asr => "asr",
             Self::Translation => "translation",
+            Self::Vad => "vad",
         }
     }
 
@@ -193,6 +208,7 @@ impl ModelCategory {
         match value {
             "asr" => Some(Self::Asr),
             "translation" => Some(Self::Translation),
+            "vad" => Some(Self::Vad),
             _ => None,
         }
     }
@@ -590,6 +606,27 @@ static CATALOG: &[ModelEntry] = &[
             },
         ],
     },
+    // Silero VAD: the speech boundary model used by the live streaming path. Same export that
+    // sherpa-onnx's own Rust example uses; 16 kHz only.
+    ModelEntry {
+        category: ModelCategory::Vad,
+        id: "silero-vad-int8",
+        label: "Silero VAD (int8)",
+        language: Language::Multilingual,
+        language_support: LanguageSupport::Languages(&[]),
+        translation_source: None,
+        translation_target: None,
+        kind: ModelKind::Vad,
+        license: "MIT",
+        source: "k2-fsa/sherpa-onnx (silero-vad)",
+        files: &[RemoteFile {
+            name: "silero_vad.int8.onnx",
+            url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.int8.onnx",
+            sha256: "c36d490aff5ab924ca6c7aeec4d8f6bd3d22db6fa17611b9c5b17eae58ac3a20",
+            kind: FileKind::Weights,
+            bytes: 212_860,
+        }],
+    },
     ModelEntry {
         category: ModelCategory::Translation,
         id: "opus-mt-en-id-ct2-int8",
@@ -804,6 +841,15 @@ pub fn installed_lid_model() -> Option<(&'static ModelEntry, PathBuf)> {
         .find_map(|model| installed(model).map(|dir| (model, dir)))
 }
 
+/// The Silero VAD model used by the live streaming endpoint.
+pub const VAD_MODEL_ID: &str = "silero-vad-int8";
+
+pub fn installed_vad_model() -> Option<(&'static ModelEntry, PathBuf)> {
+    let model = entry(VAD_MODEL_ID)?;
+    let dir = model_dir(model.id).ok()?;
+    files_present(model, &dir).then_some((model, dir))
+}
+
 fn installed(entry: &'static ModelEntry) -> Option<PathBuf> {
     if entry.category != ModelCategory::Asr {
         return None;
@@ -921,7 +967,12 @@ mod tests {
             assert!(item.source.split_once('/').is_some());
             assert!(!item.files.is_empty());
             for file in item.files {
-                assert!(file.url.starts_with("https://huggingface.co/"));
+                let hosted = file.url.starts_with("https://huggingface.co/")
+                    || (item.category == ModelCategory::Vad
+                        && file.url.starts_with(
+                            "https://github.com/k2-fsa/sherpa-onnx/releases/download/",
+                        ));
+                assert!(hosted, "unexpected URL for {}: {}", item.id, file.url);
                 assert_eq!(file.sha256.len(), 64);
                 assert!(file.bytes > 0);
             }
@@ -985,6 +1036,22 @@ mod tests {
                 LanguageSupport::WhisperMultilingual
             ));
         }
+    }
+
+    #[test]
+    fn vad_model_is_registered_for_streaming() {
+        let vad = entry(VAD_MODEL_ID).unwrap();
+        assert_eq!(vad.category, ModelCategory::Vad);
+        assert_eq!(vad.kind, ModelKind::Vad);
+        assert_eq!(vad.files[0].name, "silero_vad.int8.onnx");
+        assert_eq!(vad.files[0].bytes, 212_860);
+        assert!(!vad.kind.is_streaming());
+        assert!(ModelKind::ZipformerTransducer.is_streaming());
+        assert!(ModelKind::ParaformerOnline.is_streaming());
+        assert!(ModelKind::NemoStreamingTransducer.is_streaming());
+        assert!(!ModelKind::WhisperOffline.is_streaming());
+        assert!(!ModelKind::ParaformerOffline.is_streaming());
+        assert!(!ModelKind::Translation.is_streaming());
     }
 
     #[test]

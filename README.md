@@ -10,6 +10,7 @@ Linux is the only target for now; Windows, macOS, and Android are planned.
 
 - Real-time partial captions plus the last N finalized lines.
 - Optional automatic language detection at session start, using the local Whisper model.
+- Optional Silero voice activity detection to end streaming segments on speech.
 - Saved transcript history with offline search and filters in the desktop app.
 - CLI for terminal use, desktop GUI with an optional floating overlay.
 - Everything runs locally: no network calls at runtime.
@@ -34,6 +35,7 @@ Linux is the only target for now; Windows, macOS, and Android are planned.
 git clone https://github.com/sankity/santhra.git
 cd santhra
 scripts/fetch-model.sh        # ~46 MB, streaming Zipformer English, Apache-2.0
+cargo run -p santhra-cli -- models download silero-vad-int8  # optional, 208 KB
 ```
 
 ## Usage
@@ -46,6 +48,7 @@ cargo run -p santhra-cli -- live --target <sink-name>         # a specific sink
 cargo run -p santhra-cli -- live --target app:<serial>        # one application stream
 cargo run -p santhra-cli -- live --translate --target-language id  # local EN→ID translation
 cargo run -p santhra-cli -- live --auto-language               # detect the spoken language
+cargo run -p santhra-cli -- live --vad                         # Silero VAD endpointing
 cargo run -p santhra-cli -- transcribe path/to/file.wav       # 16 kHz mono WAV
 cargo run -p santhra-cli -- transcribe-batch manifest.json    # JSONL batch
 ```
@@ -72,7 +75,16 @@ Detect language automatically**. Sherpa's LID is Whisper-based, so Santhra reuse
 instead of shipping a second one. Detection requires two consecutive identical predictions over
 3 s windows; the desktop slider sets the window (1–10 s). Unsupported languages, silence, a
 missing target model, or 6 windows without agreement keep the configured model. Detection never
-switches models mid-session; that waits for VAD.
+switches models mid-session; live switching is still deferred.
+
+Voice activity detection is optional and off by default. Enable **Recognition → Voice activity
+detection (Silero)** in the desktop app or pass `live --vad`; the model is a 208 KB download
+(`santhra-cli models download silero-vad-int8`). When active, Silero decides when a streaming
+segment ends and sherpa's trailing-silence endpointing is turned off, so a segment is never
+finalized twice. All audio still reaches ASR; only partial/final text from segments without
+detected speech is suppressed. The threshold (0.1–0.9) and minimum silence (300–2000 ms) are
+configurable. VAD endpointing applies to streaming models only; offline Whisper/Paraformer keep
+their buffer-based decoding.
 
 `--translate` enables a bounded local translation worker using a downloaded Opus-MT CT2 model.
 Desktop live translation is **experimental and off by default**; turn on **Experimental: live

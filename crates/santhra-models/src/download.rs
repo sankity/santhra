@@ -66,8 +66,12 @@ fn download_file(
     cancel: &AtomicBool,
     on_progress: &impl Fn(Progress),
 ) -> Result<()> {
-    if !file.url.starts_with("https://huggingface.co/") {
-        bail!("refusing non-Hugging-Face URL: {}", file.url);
+    let trusted = file.url.starts_with("https://huggingface.co/")
+        || file
+            .url
+            .starts_with("https://github.com/k2-fsa/sherpa-onnx/releases/download/");
+    if !trusted {
+        bail!("refusing untrusted model URL: {}", file.url);
     }
     let tmp = dir.join(".tmp").join(format!("{}.part", file.name));
     let mut hasher = Sha256::new();

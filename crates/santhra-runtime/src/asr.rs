@@ -160,6 +160,7 @@ impl ModelFiles {
                 tokens: pick(dir, &["tokens.txt"])?,
             },
             ModelKind::Translation => bail!("translation model cannot be loaded as ASR"),
+            ModelKind::Vad => bail!("VAD model cannot be loaded as ASR"),
         };
         Ok(model)
     }
@@ -217,7 +218,7 @@ impl ModelFiles {
         model.num_threads = opts.threads;
         model.debug = false;
         config.decoding_method = Some("greedy_search".into());
-        config.enable_endpoint = true;
+        config.enable_endpoint = opts.enable_endpoint;
         config.rule2_min_trailing_silence = opts.rule2_min_trailing_silence;
         config.rule3_min_utterance_length = opts.rule3_min_utterance_length;
         Ok(config)
@@ -262,6 +263,8 @@ pub struct AsrOptions {
     pub rule2_min_trailing_silence: f32,
     /// Longest segment in seconds before it is force-finalized.
     pub rule3_min_utterance_length: f32,
+    /// Let sherpa finalize segments itself. Turned off when VAD owns endpointing.
+    pub enable_endpoint: bool,
 }
 
 impl Default for AsrOptions {
@@ -274,6 +277,7 @@ impl Default for AsrOptions {
             language: None,
             rule2_min_trailing_silence: 0.0,
             rule3_min_utterance_length: 0.0,
+            enable_endpoint: true,
         }
     }
 }
@@ -452,6 +456,38 @@ impl Transcriber {
                 }
                 events
             }
+        }
+    }
+
+    /// Finalize the current streaming segment at a VAD speech end. With `finalize == false` the
+    /// decoded text is discarded because the segment contained no detected speech.
+    pub fn endpoint(&mut self, finalize: bool) -> Events {
+        match &mut self.engine {
+            Engine::Online {
+                recognizer,
+                stream,
+                last_partial,
+                language,
+            } => {
+                stream.input_finished();
+                let mut events = decode_online(recognizer, stream, last_partial, &mut self.clock);
+                events.partial = None;
+                if finalize && !last_partial.trim().is_empty() {
+                    let (start_ms, end_ms) = self.clock.timing(None);
+                    events.finals.push(Segment {
+                        text: std::mem::take(last_partial),
+                        start_ms,
+                        end_ms,
+                        status: SegmentStatus::Final,
+                        confidence: None,
+                    });
+                }
+                *stream = create_online_stream(recognizer, language.as_deref());
+                last_partial.clear();
+                self.clock.on_endpoint();
+                events
+            }
+            Engine::Offline { .. } => Events::default(),
         }
     }
 

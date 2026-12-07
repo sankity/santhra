@@ -7,11 +7,11 @@ is in `README.md`. This is the only developer document.
 
 | Crate | LOC | Owns / public API | Consumers | Depends on | Tests |
 |---|---:|---|---|---|---:|
-| `santhra-models` | 1381 | Modules `catalog` + `download`: catalog, language metadata, language-ID model helpers, data-dir resolution, SHA256 verification, HTTPS downloads (`download_all`, `Progress`) | `santhra-runtime`, `santhra-transcript`, CLI, desktop | `anyhow`, `sha2`, `ureq` | 14 |
+| `santhra-models` | 1452 | Modules `catalog` + `download`: catalog, language metadata, language-ID and VAD model helpers, data-dir resolution, SHA256 verification, HTTPS downloads (`download_all`, `Progress`) | `santhra-runtime`, `santhra-transcript`, CLI, desktop | `anyhow`, `sha2`, `ureq` | 15 |
 | `santhra-transcript` | 1973 | Modules `caption`, `domain`, `export`, `storage`: timed captions + translation fields, transcript types, `Storage`/FTS5, 5 export formats | `santhra-runtime`, CLI, desktop | `santhra-models`, `serde`, `serde_json`, `rusqlite` (bundled) | 39 |
-| `santhra-runtime` | 2893 | Modules `audio`, `asr`, `language_id`, `session`, `translation`: PipeWire capture, sherpa-onnx ASR, start-of-session language detection, translation queue/sidecar client, session threading, `Session`, `SessionOptions`, `Message` | CLI, desktop | `santhra-models`, `santhra-transcript`, `pipewire`, `sherpa-onnx` | 32 |
-| `santhra-cli` | 830 | `live` (with `--no-save`, `--auto-language`), `transcribe`, `transcribe-batch`, `models *`, `history list`, `export` | end users | all three crates, `clap`, `serde_json` | via scripts |
-| `santhra-desktop` | 3994 | Rune UI, settings, overlay, pickers, history/search, export/copy, edit/bookmark/selection/notes | end users | all three crates, `rune` (`native-file-dialog`), `rune-kit`, `toml` | 19 |
+| `santhra-runtime` | 3229 | Modules `audio`, `asr`, `language_id`, `vad`, `session`, `translation`: PipeWire capture, sherpa-onnx ASR, start-of-session language detection, Silero VAD endpointing, translation queue/sidecar client, session threading, `Session`, `SessionOptions`, `Message` | CLI, desktop | `santhra-models`, `santhra-transcript`, `pipewire`, `sherpa-onnx` | 33 |
+| `santhra-cli` | 870 | `live` (with `--no-save`, `--auto-language`, `--vad`), `transcribe`, `transcribe-batch`, `models *`, `history list`, `export` | end users | all three crates, `clap`, `serde_json` | via scripts |
+| `santhra-desktop` | 4157 | Rune UI, settings, overlay, pickers, history/search, export/copy, edit/bookmark/selection/notes | end users | all three crates, `rune` (`native-file-dialog`), `rune-kit`, `toml` | 20 |
 
 The former nine crates are now internal modules: `caption`, `domain`, `export`, `storage`, `audio`,
 `asr`, `download`, `session`. Public types are re-exported at each crate root, so call sites keep
@@ -26,6 +26,7 @@ target (default sink monitor, named sink monitor, or one app stream by object.se
   -> bounded channel (64 x 100 ms)          drop + count on overflow
   -> optional santhra-runtime::language_id: Whisper tiny int8, 3 s windows, 2 matching
      predictions; detector unloaded before the ASR model loads, audio replayed
+  -> optional santhra-runtime::vad: Silero int8, ends streaming segments on speech end
   -> santhra-runtime::asr ASR thread: sherpa-onnx OnlineRecognizer (greedy, endpointing on)
   -> santhra-transcript::caption: partial + last N finals
   -> santhra-transcript::storage: one session row + one row per accepted final
@@ -42,6 +43,12 @@ Whisper multilingual checkpoint (sherpa's LID is Whisper-based; no duplicate mod
 requires two consecutive identical predictions over 3 s windows. Unsupported languages, missing
 target models, silence, and the 6-window limit all keep the configured model. There is no
 mid-session model switching; that waits for VAD in Phase 3.2.
+
+Voice activity detection is optional and streaming-only. When enabled, Silero VAD owns
+finalization: sherpa's own endpointing is turned off (`enable_endpoint = false`) so a segment
+cannot be ended twice. All audio still reaches the recognizer; VAD only decides when to finalize
+and suppresses partial/final text when no speech was detected. Offline models keep their
+buffer-based decoding.
 
 ## 2. Dependency graph
 
