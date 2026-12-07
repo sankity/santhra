@@ -44,7 +44,7 @@ santhra-desktop ──> santhra-runtime ──> santhra-transcript ──> santh
        │                  └──> sherpa-onnx     └──> serde/serde_json
        ├──> santhra-transcript
        ├──> santhra-models
-       └──> rune + rune-kit (git rev 9f1f5b6)
+       └──> rune + rune-kit (git rev dd91cc3)
 
 santhra-cli ──> santhra-runtime, santhra-transcript, santhra-models,
                 sherpa-onnx, clap
@@ -56,7 +56,7 @@ Platform-specific dependencies:
 |---|---|---|
 | `pipewire` / `pipewire-sys` | Linux only | bindgen at build time |
 | `pactl` | Linux runtime | app enumeration; missing binary → silently empty list |
-| `rune`, `rune-kit` | desktop only | git rev `9f1f5b6`; desktop links `-lxkbcommon` |
+| `rune`, `rune-kit` | desktop only | git rev `dd91cc3`; desktop links `-lxkbcommon` |
 | `sherpa-onnx-sys` | all ASR consumers | downloads native libs into `target/sherpa-onnx-prebuilt` |
 | `ureq` | `santhra-models::download` | HTTPS model downloads |
 
@@ -84,7 +84,7 @@ boundaries remain as modules.
 
 Verified against `Cargo.lock` and `apps/desktop/Cargo.toml`; later phases reuse these APIs.
 
-### Rune `rune` / `rune-kit` rev `9f1f5b6`
+### Rune `rune` / `rune-kit` rev `dd91cc3`
 
 | Capability | API | Used | Phase |
 |---|---|---|---|

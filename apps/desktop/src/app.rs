@@ -598,12 +598,13 @@ fn nav_row(label: &str, icon: &'static Icon, section: Section, s: &State, kit: &
 fn captions_body(s: &State, shared: &Shared, settings: &Settings, kit: &Kit, narrow: bool) -> El {
     let snapshot = shared.snapshot.lock().unwrap().clone();
     let _ = s;
-    let mut captions = col().w_full().min_w(0.0).gap(6.0);
+    let mut captions = col().min_w(0.0).gap(6.0);
     if snapshot.finals.is_empty() && snapshot.partial.is_empty() {
         captions = captions.child(
             col()
                 .gap(10.0)
                 .items_start()
+                .px(24.0)
                 .child(
                     text("No captions yet.")
                         .font(kit.ty.body)
@@ -665,7 +666,6 @@ fn captions_body(s: &State, shared: &Shared, settings: &Settings, kit: &Kit, nar
         .grow(1.0)
         .w_full()
         .min_h(0.0)
-        .px(24.0)
         .pb(24.0)
         .scroll(ScrollSpec { stick_bottom: true })
         .clip_rounded(0.0)
@@ -719,16 +719,17 @@ fn caption_line(
             .min_w(0.0)
             .gap(8.0)
             .items_start()
+            .px(24.0)
             .child(original);
     }
-    match content.translated {
+    let line = match content.translated {
         Some(translated) if content.mode == CaptionMode::Both => {
             let mut muted = shared.caption_style(false);
             if narrow {
                 muted.size = muted.size.min(24.0);
             }
             muted.size = (muted.size * 0.7).max(12.0);
-            let mut block = col().w_full().min_w(0.0).gap(4.0).child(
+            let mut block = col().grow(1.0).shrink().min_w(0.0).gap(4.0).child(
                 text(content.text.to_owned())
                     .wrap_anywhere()
                     .shrink()
@@ -801,7 +802,8 @@ fn caption_line(
                 .items_start()
                 .child(original),
         },
-    }
+    };
+    line.px(24.0)
 }
 
 pub fn start_download(id: &str) {

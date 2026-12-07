@@ -1,8 +1,8 @@
 use rune::{El, ScrollSpec, col, el, row, text};
 use rune_kit::{
-    Badge, BadgeVariant, Button, ButtonVariant, Card, ColorPicker, Combobox, ComboboxOption, Field,
-    Hsv, Kit, NumberField, Placement, Popover, Progress, ScrollBar, SegmentedControl, Slider,
-    Switch,
+    Badge, BadgeVariant, Button, ButtonVariant, Callout, Card, ColorPicker, Combobox,
+    ComboboxOption, DescriptionList, Field, Hsv, Kit, NumberField, Placement, Popover, Progress,
+    ScrollBar, SegmentedControl, Slider, Switch,
 };
 use santhra_models::{Language, catalog, entry, model_dir, speech_language, speech_languages};
 
@@ -104,6 +104,24 @@ pub(crate) fn recognition_body(
             None,
         ),
     };
+    let progress_text = match &download {
+        DownloadStatus::Running {
+            id,
+            file,
+            done,
+            total,
+        } if id == target.id => Some(format!(
+            "{:.1} / {:.1} MB{}",
+            *done as f64 / 1_000_000.0,
+            *total as f64 / 1_000_000.0,
+            if file.is_empty() {
+                String::new()
+            } else {
+                format!(" · {file}")
+            }
+        )),
+        _ => None,
+    };
     let active_label = active.map(|item| item.label).unwrap_or("Legacy folder");
     let needs_activate = pending.is_some_and(|item| Some(item.id) != active.map(|a| a.id));
 
@@ -154,14 +172,19 @@ pub(crate) fn recognition_body(
                         .truncate(),
                 ),
         )
-        .child(text(status).font(kit.ty.small).color(kit.c.text_muted));
-    if let Some(ratio) = progress {
-        summary = summary.child(
-            Progress::new(Some(ratio))
-                .label("Downloading")
-                .show_value()
-                .build(kit),
+        .child(
+            text(status)
+                .wrap()
+                .font(kit.ty.small)
+                .color(kit.c.text_muted),
         );
+    if let Some(ratio) = progress {
+        let bar = Progress::new(Some(ratio)).label("Downloading").show_value();
+        let bar = match progress_text {
+            Some(text) => bar.value_text(text),
+            None => bar,
+        };
+        summary = summary.child(bar.build(kit));
     }
 
     let language_value = settings
@@ -298,6 +321,7 @@ pub(crate) fn recognition_body(
             } else {
                 "Changes apply immediately while listening."
             })
+            .wrap()
             .font(kit.ty.small)
             .color(kit.c.text_muted),
         )
@@ -315,9 +339,9 @@ pub(crate) fn recognition_body(
                 .build(kit),
         )
         .child(
-            text("Unfinished. Adds a sidecar process and shortens segments.")
-                .font(kit.ty.small)
-                .color(kit.c.text_muted),
+            Callout::warning()
+                .description("Unfinished. Adds a sidecar process and shortens segments.")
+                .build(kit),
         )
         .build(kit);
 
@@ -452,6 +476,7 @@ pub(crate) fn recognition_body(
         )
         .child(
             text(translation_status)
+                .wrap()
                 .font(kit.ty.small)
                 .color(kit.c.text_muted),
         );
@@ -581,6 +606,7 @@ pub(crate) fn appearance_body(
         })
         .child(
             ColorPicker::new(s.text_hsv)
+                .label("Text colour")
                 .swatches(text_swatches)
                 .hex_field(&s.text_hex, |s: &mut State| &mut s.text_hex)
                 .on_change(|s: &mut State, hsv, _tx| {
@@ -620,6 +646,7 @@ pub(crate) fn appearance_body(
         })
         .child(
             ColorPicker::new(s.bg_hsv)
+                .label("Background colour")
                 .swatches(bg_swatches)
                 .hex_field(&s.bg_hex, |s: &mut State| &mut s.bg_hex)
                 .on_change(|s: &mut State, hsv, _tx| {
@@ -753,16 +780,9 @@ fn color_trigger(hsv: Hsv, kit: &Kit, on_press: fn(&mut State)) -> El {
 }
 
 pub(crate) fn about_body(kit: &Kit) -> El {
-    let mut licences = col().gap(4.0);
+    let mut licences = DescriptionList::new().key("model-licences").dividers(true);
     for item in catalog() {
-        licences = licences.child(
-            text(format!(
-                "{} — {} ({})",
-                item.label, item.license, item.source
-            ))
-            .font(kit.ty.small)
-            .color(kit.c.text_muted),
-        );
+        licences = licences.item(item.label, format!("{} ({})", item.license, item.source));
     }
     let about = Card::new()
         .title("About", None)
@@ -773,16 +793,19 @@ pub(crate) fn about_body(kit: &Kit) -> El {
         )
         .child(
             text("Live system-audio captions with a floating overlay.")
+                .wrap()
                 .font(kit.ty.body)
                 .color(kit.c.text_muted),
         )
         .child(
             text(format!("Config: {}", Settings::path().display()))
+                .wrap()
                 .font(kit.ty.small)
                 .color(kit.c.text_muted),
         )
         .child(
             text("Model, thread and overlay size changes apply on the next start/open.")
+                .wrap()
                 .font(kit.ty.small)
                 .color(kit.c.text_muted),
         )
@@ -792,13 +815,14 @@ pub(crate) fn about_body(kit: &Kit) -> El {
             } else {
                 text("X11: always-on-top and overlay position are restored.")
             }
+            .wrap()
             .font(kit.ty.small)
             .color(kit.c.text_muted),
         )
         .build(kit);
     let licences = Card::new()
         .title("Model licences", None)
-        .child(licences)
+        .child(licences.build(kit))
         .build(kit);
     body(kit, col().w_full().gap(16.0).child(about).child(licences))
 }

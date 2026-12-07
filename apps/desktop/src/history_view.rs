@@ -2,13 +2,13 @@ use std::collections::HashSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rune::{
-    Cursor, El, FileDialogOptions, FileDialogResult, GrowthSpec, ScrollSpec, TextEdit, Tx, col, el,
-    row, text,
+    El, FileDialogOptions, FileDialogResult, GrowthSpec, ScrollSpec, TextEdit, Tx, col, el, row,
+    text,
 };
 use rune_kit::{
-    Badge, BadgeVariant, Button, ButtonVariant, Checkbox, Combobox, ComboboxOption, ComboboxState,
-    Dialog, IconButton, Kit, ScrollBar, SegmentedControl, Select, SplitAxis, SplitPane, Switch,
-    TextArea, TextInput, Toast, ToastRegion, glyphs,
+    Badge, BadgeVariant, Button, ButtonVariant, Callout, Checkbox, Combobox, ComboboxOption,
+    ComboboxState, Dialog, IconButton, Kit, ListRow, ScrollBar, SegmentedControl, Select,
+    SplitAxis, SplitPane, Switch, TextArea, TextInput, Toast, ToastRegion, glyphs,
 };
 use santhra_models::speech_languages;
 use santhra_transcript::ExportFormat;
@@ -525,10 +525,10 @@ pub fn history_body(s: &State, kit: &Kit, overlays: &mut Vec<El>, narrow: bool) 
 
 fn list_view(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
     let search = TextInput::new(&s.history.query)
-        .placeholder("Search titles and transcripts")
+        .placeholder("Search titles and text")
         .leading_icon(&glyphs::SEARCH)
         .clear_button()
-        .width(Some(320.0))
+        .width(None)
         .on_edit(|s: &mut State| &mut s.history.query)
         .on_change(|s: &mut State, tx: &mut Tx| {
             s.history.dirty = true;
@@ -537,7 +537,7 @@ fn list_view(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
         .build(kit);
 
     let range = SegmentedControl::new(
-        &["All time", "24 hours", "7 days", "30 days"],
+        &["All", "24h", "7d", "30d"],
         Some(match s.history.range {
             DateRange::All => 0,
             DateRange::Day => 1,
@@ -585,21 +585,22 @@ fn list_view(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
     })
     .build(kit, overlays);
 
-    let mut content = col().w_full().gap(14.0).child(
+    let mut content = col().w_full().gap(14.0).child(search).child(
         row()
             .gap(12.0)
             .center_y()
             .flex_wrap()
-            .child(search)
             .child(range)
             .child(language),
     );
 
     if let Some(error) = &s.history.error {
         content = content.child(
-            text(format!("History unavailable: {error}"))
-                .font(kit.ty.small)
-                .color(kit.c.danger.fg),
+            Callout::danger()
+                .title("History unavailable")
+                .description(error.clone())
+                .role("alert")
+                .build(kit),
         );
     }
     if s.history.sessions.is_empty() && s.history.error.is_none() {
@@ -633,54 +634,16 @@ fn list_view(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
             meta.push(language.clone());
         }
         meta.push(session.model_id.clone());
-        let mut title_row = row()
-            .gap(8.0)
-            .center_y()
-            .child(
-                text(title)
-                    .font(kit.ty.body_medium)
-                    .color(kit.c.text_base)
-                    .truncate(),
-            )
-            .child(
-                Badge::new(ago(session.updated_at_ms))
-                    .variant(BadgeVariant::Neutral)
-                    .build(kit),
-            );
+        let mut row = ListRow::new(title)
+            .key(format!("session-{}", id))
+            .description(meta.join("  ·  "))
+            .selected(active)
+            .on_press(move |s: &mut State| open_session(s, id));
         if active {
-            title_row =
-                title_row.child(Badge::new("Open").variant(BadgeVariant::Accent).build(kit));
+            row =
+                row.trailing_accessory(Badge::new("Open").variant(BadgeVariant::Accent).build(kit));
         }
-        content = content.child(
-            el().key(format!("session-{}", id))
-                .w_full()
-                .fill(if active {
-                    kit.c.layer_02
-                } else {
-                    kit.c.layer_01
-                })
-                .radius(8.0)
-                .border(
-                    1.0,
-                    if active {
-                        kit.c.border_focus
-                    } else {
-                        kit.c.border_muted
-                    },
-                )
-                .px(14.0)
-                .py(12.0)
-                .gap(4.0)
-                .cursor(Cursor::Pointer)
-                .on_press(move |s: &mut State| open_session(s, id))
-                .child(title_row)
-                .child(
-                    text(meta.join("  ·  "))
-                        .font(kit.ty.small)
-                        .color(kit.c.text_muted)
-                        .truncate(),
-                ),
-        );
+        content = content.child(row.build(kit));
     }
     content
 }
@@ -849,9 +812,11 @@ fn transcript_body(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
 
     if let Some(error) = &s.history.error {
         page = page.child(
-            text(format!("History unavailable: {error}"))
-                .font(kit.ty.small)
-                .color(kit.c.danger.fg),
+            Callout::danger()
+                .title("History unavailable")
+                .description(error.clone())
+                .role("alert")
+                .build(kit),
         );
     }
     if let Some(filter) = &open.filter {
