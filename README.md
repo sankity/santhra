@@ -5,7 +5,8 @@ sherpa-onnx. Santhra captures what your speakers play — no virtual microphone,
 — and turns it into streaming captions in a terminal or a desktop window.
 
 Linux and Windows system audio are supported; macOS and Android are planned, and microphone
-capture is not implemented yet.
+capture is not implemented yet. Android has an audio backend adapter but no Android app shell
+in this repository yet.
 
 ## Features
 
@@ -32,6 +33,10 @@ capture is not implemented yet.
   sandbox the app needs `--socket=pulseaudio` to reach PipeWire/PulseAudio.
 - Windows needs no extra packages: system audio is captured with WASAPI loopback from an output
   device. There is no per-application capture and no microphone capture yet.
+- Android is not a runnable target in this repository yet: `santhra-runtime` has the
+  AudioPlaybackCapture adapter, but an Android host app must provide `RECORD_AUDIO`, the
+  MediaProjection consent prompt, a `mediaProjection` foreground service and the `AudioRecord`
+  (see `docs/ARCHITECTURE.md`). Only media/game playback that allows capture can be recorded.
 - Internet on the first build only: `sherpa-onnx-sys` downloads prebuilt native libraries and
   the speech model is fetched separately.
 

@@ -3941,6 +3941,8 @@ name = "santhra-runtime"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "jni 0.22.4",
+ "ndk-context",
  "pipewire",
  "santhra-models",
  "santhra-transcript",

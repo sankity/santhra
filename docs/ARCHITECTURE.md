@@ -9,7 +9,7 @@ documentation is in `README.md`. This is the only developer document.
 |---|---:|---|---|---|---:|
 | `santhra-models` | 1696 | Modules `catalog` + `download` + `device`: catalog with RAM estimates, language metadata, language-ID/VAD helpers, device probe + model-fit recommendations, data-dir resolution, SHA256 verification, HTTPS downloads (`download_all`, `Progress`) | `santhra-runtime`, `santhra-transcript`, CLI, desktop | `anyhow`, `sha2`, `ureq` | 19 |
 | `santhra-transcript` | 1973 | Modules `caption`, `domain`, `export`, `storage`: timed captions + translation fields, transcript types, `Storage`/FTS5, 5 export formats | `santhra-runtime`, CLI, desktop | `santhra-models`, `serde`, `serde_json`, `rusqlite` (bundled) | 39 |
-| `santhra-runtime` | 4592 | Modules `audio`, `asr`, `language_id`, `preset`, `vad`, `session`, `translation`: Audio Core boundary (`AudioBackend`, `AudioCapabilities`, `AudioFormat`, `AudioSourceInfo`) over PipeWire (Linux) and WASAPI loopback (Windows) backends, sherpa-onnx ASR, start-of-session language detection, recognition presets (knobs + model tier), Silero VAD endpointing, translation queue/sidecar client, session threading, `Session`, `SessionOptions`, `Message` | CLI, desktop | `santhra-models`, `santhra-transcript`, `pipewire` (Linux), `windows` (Windows), `sherpa-onnx` | 59 |
+| `santhra-runtime` | 4766 | Modules `audio`, `asr`, `language_id`, `preset`, `vad`, `session`, `translation`: Audio Core boundary (`AudioBackend`, `AudioCapabilities`, `AudioFormat`, `AudioSourceInfo`) over PipeWire (Linux), WASAPI loopback (Windows) and AudioPlaybackCapture (Android) backends, sherpa-onnx ASR, start-of-session language detection, recognition presets (knobs + model tier), Silero VAD endpointing, translation queue/sidecar client, session threading, `Session`, `SessionOptions`, `Message` | CLI, desktop | `santhra-models`, `santhra-transcript`, `pipewire` (Linux), `windows` (Windows), `jni`/`ndk-context` (Android), `sherpa-onnx` | 59 |
 | `santhra-cli` | 951 | `live` (with `--no-save`, `--auto-language`, `--vad`, `--preset`), `transcribe`, `transcribe-batch` (timing + streaming fields), `models *` (RAM + device fit), `history list`, `export` | end users | all three crates, `clap`, `serde_json` | via scripts |
 | `santhra-desktop` | 4429 | Rune UI, settings, recognition presets, device-fit warnings, overlay, pickers, history/search, export/copy, edit/bookmark/selection/notes | end users | all three crates, `rune` (`native-file-dialog`), `rune-kit`, `toml` | 22 |
 
@@ -109,6 +109,7 @@ Platform-specific dependencies:
 |---|---|---|
 | `pipewire` / `pipewire-sys` | Linux only | bindgen at build time |
 | `windows` | Windows only | WASAPI loopback via `windows-rs` 0.62 |
+| `jni`, `ndk-context` | Android only | JNI bridge to the Android host shell |
 | `pactl` | Linux runtime | app enumeration; missing binary → notice, sinks still listed |
 | `rune`, `rune-kit` | desktop only | git rev `dd91cc3`; desktop links `-lxkbcommon` |
 | `sherpa-onnx-sys` | all ASR consumers | downloads native libs into `target/sherpa-onnx-prebuilt` |
@@ -127,7 +128,7 @@ Workspace additions, in phase order:
 |---|---|---|
 | `santhra-transcript` | 1 | transcript domain, caption state, export and SQLite persistence |
 | `translation` module in `santhra-runtime` | 2 | translation provider + queue |
-| `audio-windows`, `audio-macos`, `audio-android` modules | 4–6 | second audio backend; `audio-windows` landed in 4.3 (SAN-12) |
+| `audio-windows`, `audio-macos`, `audio-android` modules | 4–6 | second audio backend; `audio-windows` landed in 4.3 (SAN-12), `audio-android` adapter in 4.5 (SAN-11, host app still Phase 6) |
 | `santhra-settings` | 5+ | see Decisions |
 
 Not created: a crate whose only content is an unused trait, and `speech-language-id` (sherpa-onnx
@@ -508,7 +509,7 @@ Bookmark; Export still renders the entire transcript. Session notes are edited i
 
 | Coupling | Impact | Disposition |
 |---|---|---|
-| `santhra-runtime::audio` has Linux (PipeWire) and Windows (WASAPI) backends | macOS/Android compile against the `unsupported` backend: `sources()` is empty and `open()` fails with a clear error | Phase 4–6 (SAN-21, SAN-11/54) |
+| `santhra-runtime::audio` has Linux (PipeWire), Windows (WASAPI) and Android (AudioPlaybackCapture adapter) backends | macOS compiles against the `unsupported` backend; Android has no app host in this repo yet, so the adapter is compile-checked but not device-tested | Phase 4–6 (SAN-21, SAN-11 host) |
 | Windows backend captures an output device, not per-app streams | `App` targets resolve to the default sink | accepted; WASAPI classic has no per-app loopback |
 | Windows endpoint ids are machine-specific | a settings file copied from another PC points at a missing device → clear startup error | accepted |
 | `settings.rs` → `rune::Color`, `rune_kit::Hsv`, `santhra_runtime::Target`, `santhra_runtime::SessionOptions` | settings not reusable by CLI/Android | phase 5+, see Decisions |
@@ -636,5 +637,21 @@ live in `santhra-runtime`; `catalog`, `download` live in `santhra-models`.
     double retry. WASAPI classic has no per-app loopback, so `App` targets resolve to the
     default output device; endpoint ids are machine-specific and a missing one fails at open.
     `capabilities()` reports `app_streams: false` and `microphone: false`.
+16. **Android playback capture (Phase 4.5).** `AudioPlaybackCapture` is a Java framework API
+    (`AudioRecord` + `AudioPlaybackCaptureConfiguration`), not NDK, so `audio/android.rs`
+    implements `AudioBackend` as a JNI client of the Android host shell: the host owns
+    `RECORD_AUDIO`, the `MediaProjection` consent prompt, the `mediaProjection` foreground
+    service and the `AudioRecord`; Rust owns the blocking read loop, i16 downmix/resample via
+    `audio/convert.rs`, the bounded queue and `dropped`. The host contract is
+    `dev.santhra.audio.SystemAudio` with `acquire()`, `sampleRate()`, `channelCount()` and
+    `release()`. `sources()` exposes one `Target::Default` ("System playback") because
+    playback capture has no device or per-app selection. Platform limits are inherent:
+    only `USAGE_MEDIA`/`GAME`/`UNKNOWN`, source apps may opt out (`ALLOW_CAPTURE_BY_NONE`),
+    DRM/protected content may be excluded, capture needs the same user profile, and the
+    projection can be stopped by the user or system at any time (`onStop` → `release()`;
+    `AudioRecord.read` then fails and the stream closes for session recovery). The
+    `android-check` CI job is not added; local `cargo check --target aarch64-linux-android`
+    with the NDK covers compilation until a host app exists. Battery measurement and
+    device-level tests wait for Phase 6.
 
 

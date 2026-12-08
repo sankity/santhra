@@ -1,5 +1,6 @@
 use super::SAMPLE_RATE;
 
+#[allow(dead_code)] // shared by the Windows and Android backends; each target uses a subset
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     F32,
@@ -38,6 +39,7 @@ impl Converter {
         }
     }
 
+    #[allow(dead_code)] // used by the Windows backend
     pub fn push_zeros(&mut self, frames: usize) -> Vec<f32> {
         self.push_mono(&vec![0.0; frames])
     }

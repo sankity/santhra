@@ -6,14 +6,16 @@ use anyhow::Result;
 
 mod core;
 
+#[cfg(target_os = "android")]
+mod android;
 #[cfg(target_os = "linux")]
 mod linux;
-#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+#[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "android")))]
 mod unsupported;
 #[cfg(target_os = "windows")]
 mod windows;
 
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "windows", target_os = "android", test))]
 mod convert;
 
 #[cfg(test)]
@@ -98,7 +100,9 @@ pub fn backend() -> &'static dyn AudioBackend {
     static BACKEND: linux::PipeWire = linux::PipeWire;
     #[cfg(target_os = "windows")]
     static BACKEND: windows::Wasapi = windows::Wasapi;
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    #[cfg(target_os = "android")]
+    static BACKEND: android::Android = android::Android;
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "android")))]
     static BACKEND: unsupported::Unsupported = unsupported::Unsupported;
     &BACKEND
 }
