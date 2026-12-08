@@ -36,16 +36,23 @@ cargo build -p santhra-cli
 
 step "level 1: build manifests from the model's test wavs"
 python3 - "$FIXTURE" "$WORK" <<'PY'
-import json, pathlib, sys
+import json, pathlib, sys, wave
 
 fixture, work = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
 refs = dict(line.split(" ", 1) for line in (fixture / "trans.txt").read_text().splitlines())
+
+
+def duration_seconds(path: pathlib.Path) -> float:
+    with wave.open(str(path)) as handle:
+        return handle.getnframes() / handle.getframerate()
+
+
 samples = [
     {
         "id": name,
         "audio_path": str((fixture / name).resolve()),
         "reference": text,
-        "duration_seconds": 3.0,
+        "duration_seconds": duration_seconds(fixture / name),
     }
     for name, text in refs.items()
     if name != "8k.wav"
@@ -96,6 +103,53 @@ for sample in samples:
         assert segment["start_ms"] >= 0, "negative start_ms"
         assert segment["end_ms"] is None or segment["end_ms"] >= segment["start_ms"], "bad end_ms"
 print("OK: segments carry timing")
+PY
+
+step "level 1: streaming metrics (zipformer-en-20m)"
+python3 scripts/test-asr-language.py streaming \
+  --manifest "$WORK/english.json" --model zipformer-en-20m --output-dir "$WORK/eval-stream"
+STREAM_RUN="${WORK}/eval-stream/runs/$(ls "$WORK/eval-stream/runs" | head -1)"
+[[ -f "$STREAM_RUN/summary.json" ]] || fail "no streaming summary.json under $STREAM_RUN"
+
+python3 - "$STREAM_RUN" <<'PY' || fail "streaming metrics incomplete"
+import csv, glob, json, pathlib, sys
+
+run = pathlib.Path(sys.argv[1])
+report = json.loads((run / "summary.json").read_text())
+pair = report["pairs"][0]
+required = {
+    "corpus_cer",
+    "corpus_wer",
+    "mean_rtf",
+    "mean_first_partial_ms",
+    "mean_partial_rate_hz",
+    "mean_finalize_ms",
+    "peak_rss_kb",
+    "cpu_percent",
+    "dropped_chunks",
+}
+missing = sorted(key for key in required if key not in pair or pair[key] is None)
+assert not missing, f"missing streaming metrics: {missing}"
+assert report["paced"] is False
+assert "capture queue" in report["dropped_chunks_source"]
+
+samples = [
+    json.loads(line)
+    for path in glob.glob(str(run / "batch-*.jsonl"))
+    for line in open(path)
+    if json.loads(line).get("type") == "sample"
+]
+assert samples, "no batch samples"
+for sample in samples:
+    assert sample.get("finalize_ms") is not None, "finalize_ms missing"
+    assert "dropped_chunks" in sample, "dropped_chunks missing"
+
+report_csv = run / "reports" / "streaming.csv"
+assert report_csv.is_file(), "reports/streaming.csv missing"
+with report_csv.open() as handle:
+    header = set(next(csv.reader(handle)))
+assert required <= header, f"CSV missing columns: {sorted(required - header)}"
+print("OK: all streaming metrics reported")
 PY
 
 step "level 1: failure path (broken audio -> audio_error, exit 1)"

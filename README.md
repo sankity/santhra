@@ -253,7 +253,7 @@ cheapest installed streaming model that fits.
 cargo fmt --all --check
 cargo clippy --all-targets --all-features -- -D warnings
 cargo test --all
-python3 -m unittest scripts/test_asr_eval.py       # 42 Python tests
+python3 -m unittest scripts/test_asr_eval.py       # 44 Python tests
 bash scripts/test-eval.sh                          # level 0 + 1 ASR checks, no network
 bash scripts/live-smoke.sh                         # plays a sample WAV through the default sink
 ```
@@ -273,7 +273,7 @@ only.
 | `smoke` | 3 | model loads, produces text, no crash (compatibility check, not a ranking) |
 | `screening` | 25 | quick CER/WER/RTF shortlisting |
 | `accuracy` | 150 | repeatable run with a fixed manifest |
-| `streaming` | — | not implemented yet |
+| `streaming` | 25 | streaming metrics: partial latency, partial rate, finalization, CPU, RSS, drops |
 | `compare` | — | accuracy / efficiency / live-caption views from a finished run |
 
 ```bash
@@ -282,6 +282,7 @@ python3 scripts/test-asr-language.py smoke --language english --samples 3
 python3 scripts/test-asr-language.py smoke --all-languages --all-models --samples 3
 python3 scripts/test-asr-language.py screening --language indonesia --all-models --samples 25
 python3 scripts/test-asr-language.py accuracy --language indonesia --model whisper-small-multilingual --samples 150
+python3 scripts/test-asr-language.py streaming --manifest fixtures.json --model zipformer-en-20m
 python3 scripts/test-asr-language.py compare --latest
 ```
 
@@ -292,6 +293,16 @@ listed for a language are evaluated; downloads and dataset fetches are opt-in
 (`--download-missing-models`, `--yes-download-large`). Models run one batch at a time on CPU.
 Batch sample records also carry `segments` with `start_ms`/`end_ms`; the legacy `finals` key
 stays an array of strings so the evaluator is unaffected.
+
+The `streaming` stage runs only streaming models and writes
+`evaluation/runs/<id>/reports/streaming.csv`. It adds first-partial latency
+(`mean/median/max_first_partial_ms`), partial update frequency (`mean_partial_rate_hz`),
+finalization latency (`mean/median/max_finalize_ms`, the time in `finish()` after the last
+chunk), CPU time/percent for the whole batch process, peak RSS, and `dropped_chunks`. The batch
+path feeds audio as fast as it can and has no capture queue, so first-partial/finalization values
+are **decode latency**, not live wall-clock latency, and `dropped_chunks` is always 0 there; live
+sessions report their own drop count. Use `--manifest` for deterministic fixtures; the report
+records `paced: false` and the drop-source note.
 
 FLEURS is pinned to revision `4683b04af03d2d9549064c7d72060a9a94bb6046` (CC-BY-4.0).
 Archives can be hundreds of MB; the first run needs `--yes-download-large`. Cache layout:
@@ -314,13 +325,16 @@ Metrics: CER/WER (edits / reference units; WER is `n/a` for Chinese and Japanese
 SER, success rate, RTF, model load time, peak RSS, model size. Text is normalized with NFKC +
 casefold + Unicode punctuation/whitespace removal; raw text is preserved next to normalized
 text. Failed inferences are reported as failures, never as empty successful transcripts; a
-model below `--min-success-rate` (default 0.9) is marked `recommendable: false`.
+model below `--min-success-rate` (default 0.9) is marked `recommendable: false`. The
+`streaming` stage adds first-partial latency, partial update frequency, finalization latency,
+CPU time/percent, and dropped chunks, and writes `reports/streaming.csv` inside the run.
 
 Limitations: FLEURS is read speech, not music or lyrics; offline models are evaluated through
 the ~2.5 s buffering live path, not a full-file decode; `--timeout` is a batch wall-clock limit;
 peak RSS is Linux-only and process-wide; no bootstrap confidence intervals yet. Streaming
-metrics (`first_partial_ms`, `partial_count`, `final_caption_ms`) are already emitted by the
-batch runner but the `streaming` stage is not implemented.
+latency is decode-time from the unpaced batch path, not live wall-clock latency; live drop
+counts come from `Message::Stopped`, while the batch reports `dropped_chunks = 0` with its
+source recorded in `summary.json`.
 
 ## Documentation
 

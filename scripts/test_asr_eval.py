@@ -303,6 +303,8 @@ class BatchProtocolTest(unittest.TestCase):
             "partial_count": 2,
             "first_partial_ms": 100.0,
             "final_caption_ms": 480.0,
+            "finalize_ms": 12.5,
+            "dropped_chunks": 0,
             "error": None,
         }
         row.update(overrides)
@@ -319,6 +321,8 @@ class BatchProtocolTest(unittest.TestCase):
         meta, samples, summary = evaluator.parse_batch_output(text)
         self.assertEqual(meta["model_id"], "m")
         self.assertEqual(len(samples), 1)
+        self.assertEqual(samples[0]["finalize_ms"], 12.5)
+        self.assertEqual(samples[0]["dropped_chunks"], 0)
         self.assertEqual(summary["peak_rss_kb"], 100)
 
     def test_extra_segments_key_is_preserved(self):
@@ -426,6 +430,74 @@ class RowsTest(unittest.TestCase):
             "run", {"id": "model"}, "english", rows, meta, None, 0.5
         )
         self.assertTrue(relaxed["recommendable"])
+
+    def test_streaming_fields_are_mapped_and_summarized(self):
+        records = [
+            {
+                "type": "sample",
+                "id": "a.wav",
+                "status": "success",
+                "finals": ["hello world"],
+                "elapsed_ms": 500.0,
+                "partial_count": 4,
+                "first_partial_ms": 80.0,
+                "final_caption_ms": 480.0,
+                "finalize_ms": 12.5,
+                "dropped_chunks": 0,
+            },
+            {
+                "type": "sample",
+                "id": "b.wav",
+                "status": "success",
+                "finals": ["second one"],
+                "elapsed_ms": 900.0,
+                "partial_count": 6,
+                "first_partial_ms": 120.0,
+                "final_caption_ms": 870.0,
+                "finalize_ms": 20.0,
+                "dropped_chunks": 1,
+            },
+        ]
+        rows = evaluator.build_rows(
+            "run", "model", "english", self.manifest_samples()[:2], records, ""
+        )
+        self.assertAlmostEqual(rows[0]["partial_rate_hz"], 2.0)
+        self.assertAlmostEqual(rows[1]["partial_rate_hz"], 1.5)
+        self.assertEqual(rows[0]["finalize_ms"], 12.5)
+        self.assertEqual(rows[1]["dropped_chunks"], 1)
+
+        summary = evaluator.summarize_pair(
+            "run",
+            {"id": "model"},
+            "english",
+            rows,
+            {"model_id": "model", "load_ms": 10.0, "model_files": []},
+            {"peak_rss_kb": 4096},
+            0.9,
+            cpu_seconds=0.5,
+            wall_seconds=1.0,
+        )
+        self.assertEqual(summary["mean_first_partial_ms"], 100.0)
+        self.assertEqual(summary["max_first_partial_ms"], 120.0)
+        self.assertAlmostEqual(summary["mean_partial_rate_hz"], 1.75)
+        self.assertAlmostEqual(summary["mean_finalize_ms"], 16.25)
+        self.assertEqual(summary["dropped_chunks"], 1)
+        self.assertEqual(summary["cpu_percent"], 50.0)
+        self.assertEqual(summary["peak_rss_kb"], 4096)
+
+    def test_streaming_fields_cover_required_metrics(self):
+        required = {
+            "corpus_cer",
+            "corpus_wer",
+            "mean_rtf",
+            "mean_first_partial_ms",
+            "mean_partial_rate_hz",
+            "mean_finalize_ms",
+            "peak_rss_kb",
+            "cpu_percent",
+            "dropped_chunks",
+        }
+        self.assertLessEqual(required, set(evaluator.STREAMING_FIELDS))
 
 
 if __name__ == "__main__":

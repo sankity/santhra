@@ -428,6 +428,10 @@ struct SampleOutcome {
     partial_count: u64,
     first_partial_ms: Option<f64>,
     final_caption_ms: Option<f64>,
+    /// Time spent in `Transcriber::finish()` after the last audio chunk.
+    finalize_ms: Option<f64>,
+    /// The batch path has no capture queue, so this stays 0; live sessions report drops themselves.
+    dropped_chunks: u64,
     error: Option<String>,
 }
 
@@ -441,8 +445,37 @@ impl SampleOutcome {
             partial_count: 0,
             first_partial_ms: None,
             final_caption_ms: None,
+            finalize_ms: None,
+            dropped_chunks: 0,
             error: Some(error),
         }
+    }
+}
+
+fn record_events(outcome: &mut SampleOutcome, start: Instant, events: santhra_runtime::Events) {
+    if events
+        .partial
+        .as_deref()
+        .is_some_and(|text| !text.is_empty())
+    {
+        outcome.partial_count += 1;
+        if outcome.first_partial_ms.is_none() {
+            outcome.first_partial_ms = Some(millis(start));
+        }
+    }
+    for segment in events.finals {
+        outcome.final_caption_ms = Some(millis(start));
+        outcome.finals.push(segment.text.clone());
+        outcome.segments.push(json!({
+            "text": segment.text,
+            "start_ms": segment.start_ms,
+            "end_ms": segment.end_ms,
+            "status": match segment.status {
+                SegmentStatus::Final => "final",
+                SegmentStatus::Partial => "partial",
+            },
+            "confidence": segment.confidence,
+        }));
     }
 }
 
@@ -476,39 +509,22 @@ fn run_sample(transcriber: &mut Transcriber, opts: &AsrOptions, path: &Path) -> 
         partial_count: 0,
         first_partial_ms: None,
         final_caption_ms: None,
+        finalize_ms: None,
+        dropped_chunks: 0,
         error: None,
     };
-    let result = santhra_runtime::transcribe_with(transcriber, &wave, opts, |events| {
-        if events
-            .partial
-            .as_deref()
-            .is_some_and(|text| !text.is_empty())
-        {
-            outcome.partial_count += 1;
-            if outcome.first_partial_ms.is_none() {
-                outcome.first_partial_ms = Some(millis(start));
-            }
-        }
-        for segment in events.finals {
-            outcome.final_caption_ms = Some(millis(start));
-            outcome.finals.push(segment.text.clone());
-            outcome.segments.push(json!({
-                "text": segment.text,
-                "start_ms": segment.start_ms,
-                "end_ms": segment.end_ms,
-                "status": match segment.status {
-                    SegmentStatus::Final => "final",
-                    SegmentStatus::Partial => "partial",
-                },
-                "confidence": segment.confidence,
-            }));
-        }
-    });
+    transcriber.reset();
+    let chunk = santhra_runtime::chunk_size(wave.sample_rate(), opts.chunk_ms);
+    for part in wave.samples().chunks(chunk) {
+        record_events(&mut outcome, start, transcriber.push(part));
+    }
+    let finish_started = Instant::now();
+    let final_events = transcriber.finish();
+    outcome.finalize_ms = Some(millis(finish_started));
+    record_events(&mut outcome, start, final_events);
+
     outcome.elapsed_ms = Some(millis(start));
-    if let Err(error) = result {
-        outcome.status = "model_error";
-        outcome.error = Some(format!("{error:#}"));
-    } else if outcome.finals.iter().all(|text| text.trim().is_empty()) {
+    if outcome.finals.iter().all(|text| text.trim().is_empty()) {
         outcome.status = "empty_transcript";
     }
     outcome
@@ -603,6 +619,8 @@ fn transcribe_batch(
                     "partial_count": 0,
                     "first_partial_ms": Value::Null,
                     "final_caption_ms": Value::Null,
+                    "finalize_ms": Value::Null,
+                    "dropped_chunks": 0,
                     "error": format!("batch timeout after {timeout}s"),
                 }),
             )?;
@@ -643,6 +661,8 @@ fn transcribe_batch(
                 "partial_count": outcome.partial_count,
                 "first_partial_ms": outcome.first_partial_ms,
                 "final_caption_ms": outcome.final_caption_ms,
+                "finalize_ms": outcome.finalize_ms,
+                "dropped_chunks": outcome.dropped_chunks,
                 "error": outcome.error,
             }),
         )?;

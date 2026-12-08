@@ -23,10 +23,16 @@ import struct
 import subprocess
 import sys
 import tarfile
+import time
 import urllib.request
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
+
+try:
+    import resource
+except ImportError:  # pragma: no cover - Windows
+    resource = None
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import asr_metrics as metrics  # noqa: E402
@@ -504,6 +510,19 @@ def parse_batch_output(text: str) -> tuple[dict, list[dict], dict | None]:
     return meta, samples, summary
 
 
+def cpu_snapshot():
+    if resource is None or not hasattr(resource, "RUSAGE_CHILDREN"):
+        return None
+    return resource.getrusage(resource.RUSAGE_CHILDREN)
+
+
+def cpu_delta_seconds(before, after) -> float | None:
+    if before is None or after is None:
+        return None
+    seconds = (after.ru_utime - before.ru_utime) + (after.ru_stime - before.ru_stime)
+    return max(0.0, seconds)
+
+
 def run_batch(
     cli: str,
     model_id: str,
@@ -511,7 +530,7 @@ def run_batch(
     manifest_path: Path,
     output_path: Path,
     args,
-) -> tuple[dict, list[dict], dict | None, str]:
+) -> tuple[dict, list[dict], dict | None, str, float | None, float]:
     command = [
         cli,
         "transcribe-batch",
@@ -536,6 +555,8 @@ def run_batch(
     ]
     if args.no_partial:
         command.append("--no-partial")
+    cpu_before = cpu_snapshot()
+    wall_started = time.monotonic()
     process = subprocess.Popen(
         command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
     )
@@ -546,9 +567,11 @@ def run_batch(
         process.kill()
         stdout, stderr = process.communicate()
         stderr = f"{stderr}\nbatch exceeded the hard {hard_limit}s backstop and was killed"
+    wall_seconds = time.monotonic() - wall_started
+    cpu_seconds = cpu_delta_seconds(cpu_before, cpu_snapshot())
     text = output_path.read_text(encoding="utf-8") if output_path.is_file() else stdout
     meta, samples, summary = parse_batch_output(text)
-    return meta, samples, summary, stderr.strip()
+    return meta, samples, summary, stderr.strip(), cpu_seconds, wall_seconds
 
 
 def build_rows(
@@ -570,12 +593,20 @@ def build_rows(
             elapsed_ms = None
             error = error_text or "batch produced no result for this sample"
             partial_count = 0
+            first_partial_ms = None
+            final_caption_ms = None
+            finalize_ms = None
+            dropped_chunks = 0
         else:
             status = str(record.get("status", "process_error"))
             finals = [str(part) for part in record.get("finals") or []]
             elapsed_ms = record.get("elapsed_ms")
             error = record.get("error")
             partial_count = int(record.get("partial_count") or 0)
+            first_partial_ms = record.get("first_partial_ms")
+            final_caption_ms = record.get("final_caption_ms")
+            finalize_ms = record.get("finalize_ms")
+            dropped_chunks = int(record.get("dropped_chunks") or 0)
         hypothesis = " ".join(part.strip() for part in finals if part.strip())
         if status == "success" and not hypothesis:
             status = "empty_transcript"
@@ -589,6 +620,7 @@ def build_rows(
         }
         inference_seconds = None if elapsed_ms is None else round(elapsed_ms / 1000.0, 6)
         duration = float(sample["duration_seconds"])
+        partial_rate_hz = round(partial_count / duration, 6) if duration > 0 else None
         rows.append(
             {
                 "run_id": run_id,
@@ -609,6 +641,11 @@ def build_rows(
                 "inference_time_seconds": inference_seconds,
                 "rtf": None if inference_seconds is None else round(inference_seconds / duration, 6),
                 "partial_count": partial_count,
+                "partial_rate_hz": partial_rate_hz,
+                "first_partial_ms": first_partial_ms,
+                "final_caption_ms": final_caption_ms,
+                "finalize_ms": finalize_ms,
+                "dropped_chunks": dropped_chunks,
                 "error": error,
             }
         )
@@ -623,6 +660,8 @@ def summarize_pair(
     meta: dict,
     summary_record: dict | None,
     min_success_rate: float,
+    cpu_seconds: float | None = None,
+    wall_seconds: float | None = None,
 ) -> dict:
     attempted = len(rows)
     counts = Counter(row["status"] for row in rows)
@@ -635,6 +674,23 @@ def summarize_pair(
     wer_values = [row["wer"] for row in scorable if row["wer"] is not None]
     times = [row["inference_time_seconds"] for row in success_rows if row["inference_time_seconds"]]
     rtfs = [row["rtf"] for row in success_rows if row["rtf"] is not None]
+    first_partials = [
+        row["first_partial_ms"]
+        for row in success_rows
+        if row.get("first_partial_ms") is not None
+    ]
+    partial_rates = [
+        row["partial_rate_hz"]
+        for row in success_rows
+        if row.get("partial_rate_hz") is not None
+    ]
+    finalizes = [
+        row["finalize_ms"] for row in success_rows if row.get("finalize_ms") is not None
+    ]
+    dropped = sum(int(row.get("dropped_chunks") or 0) for row in rows)
+    cpu_percent = None
+    if cpu_seconds is not None and wall_seconds:
+        cpu_percent = round(100.0 * cpu_seconds / wall_seconds, 3)
     success_rate = len(success_rows) / attempted if attempted else 0.0
     model_bytes = sum(int(file.get("bytes", 0)) for file in meta.get("model_files", []))
     return {
@@ -668,6 +724,16 @@ def summarize_pair(
         "median_inference_seconds": round(statistics.median(times), 6) if times else None,
         "mean_rtf": round(statistics.fmean(rtfs), 6) if rtfs else None,
         "median_rtf": round(statistics.median(rtfs), 6) if rtfs else None,
+        "mean_first_partial_ms": round(statistics.fmean(first_partials), 3) if first_partials else None,
+        "median_first_partial_ms": round(statistics.median(first_partials), 3) if first_partials else None,
+        "max_first_partial_ms": round(max(first_partials), 3) if first_partials else None,
+        "mean_partial_rate_hz": round(statistics.fmean(partial_rates), 6) if partial_rates else None,
+        "mean_finalize_ms": round(statistics.fmean(finalizes), 3) if finalizes else None,
+        "median_finalize_ms": round(statistics.median(finalizes), 3) if finalizes else None,
+        "max_finalize_ms": round(max(finalizes), 3) if finalizes else None,
+        "dropped_chunks": dropped,
+        "cpu_seconds": None if cpu_seconds is None else round(cpu_seconds, 6),
+        "cpu_percent": cpu_percent,
         "load_ms": meta.get("load_ms"),
         "peak_rss_kb": None if not summary_record else summary_record.get("peak_rss_kb"),
         "model_bytes": model_bytes,
@@ -801,11 +867,49 @@ SUMMARY_FIELDS = [
     "median_inference_seconds",
     "mean_rtf",
     "median_rtf",
+    "mean_first_partial_ms",
+    "median_first_partial_ms",
+    "max_first_partial_ms",
+    "mean_partial_rate_hz",
+    "mean_finalize_ms",
+    "median_finalize_ms",
+    "max_finalize_ms",
+    "dropped_chunks",
+    "cpu_seconds",
+    "cpu_percent",
     "load_ms",
     "peak_rss_kb",
     "model_bytes",
     "min_success_rate",
     "recommendable",
+]
+
+STREAMING_FIELDS = [
+    "run_id",
+    "stage",
+    "language",
+    "model_id",
+    "kind",
+    "attempted",
+    "success",
+    "success_rate",
+    "corpus_cer",
+    "corpus_wer",
+    "mean_rtf",
+    "median_rtf",
+    "load_ms",
+    "mean_first_partial_ms",
+    "median_first_partial_ms",
+    "max_first_partial_ms",
+    "mean_partial_rate_hz",
+    "mean_finalize_ms",
+    "median_finalize_ms",
+    "max_finalize_ms",
+    "peak_rss_kb",
+    "cpu_seconds",
+    "cpu_percent",
+    "dropped_chunks",
+    "model_bytes",
 ]
 
 
@@ -839,6 +943,27 @@ def print_table(rows: list[dict]) -> None:
             f"{format_optional(row['mean_rtf']):>7} "
             f"{format_optional(None if row['load_ms'] is None else row['load_ms'] / 1000, 2):>7} "
             f"{size:>8.0f}"
+        )
+
+
+def print_streaming_table(rows: list[dict]) -> None:
+    print("\n=== Streaming metrics (batch decode timing; not live wall-clock latency) ===")
+    header = (
+        f"{'language':<11} {'model':<28} {'first p':>8} {'part/s':>7} "
+        f"{'finalize':>9} {'CPU %':>6} {'drop':>5} {'RSS MB':>7}"
+    )
+    print(header)
+    print("-" * len(header))
+    for row in rows:
+        rss = None if row["peak_rss_kb"] is None else row["peak_rss_kb"] / 1024
+        print(
+            f"{row['language']:<11} {row['model_id']:<28} "
+            f"{format_optional(row['mean_first_partial_ms'], 1):>8} "
+            f"{format_optional(row['mean_partial_rate_hz'], 2):>7} "
+            f"{format_optional(row['mean_finalize_ms'], 1):>9} "
+            f"{format_optional(row['cpu_percent'], 0):>6} "
+            f"{row['dropped_chunks']:>5} "
+            f"{format_optional(rss, 0):>7}"
         )
 
 
@@ -931,26 +1056,6 @@ def new_run_dir(output_dir: Path, stage: str, languages: list[str]) -> tuple[Pat
     return path, run_id
 
 
-def streaming_stub(languages: list[str], args) -> int:
-    cli = args.cli
-    print("Streaming evaluation is not implemented yet (phase F).")
-    for language in languages:
-        try:
-            models = list_models(cli, language)
-        except EvalError as error:
-            print(f"{language}: cannot evaluate streaming ({error})", file=sys.stderr)
-            continue
-        for model in models:
-            if model.get("kind") in STREAMING_KINDS:
-                state = "TODO: streaming metrics are not implemented"
-            else:
-                state = f"not applicable ({model.get('kind')} is an offline model)"
-            print(f"{language:<11} {model['id']:<28} {state}")
-    print("\nChunked timing fields (first_partial_ms, partial_count) are already emitted by")
-    print("`santhra-cli transcribe-batch`; the streaming stage will consume them later.")
-    return 0
-
-
 def print_top_level_help() -> None:
     print("usage: test-asr-language.py <stage> [options]")
     print()
@@ -960,7 +1065,7 @@ def print_top_level_help() -> None:
     print("  smoke      compatibility check, default 3 samples per model")
     print("  screening  25 samples per model/language")
     print("  accuracy   150 samples per model/language, keeps per-sample output")
-    print("  streaming  phase F; reports not applicable/TODO for now")
+    print("  streaming  streaming metrics: partial latency, finalization, CPU, RSS, drops")
     print("  compare    print and export accuracy/efficiency/live-caption views")
     print()
     print("Run 'test-asr-language.py <stage> --help' for that stage's options.")
@@ -1000,6 +1105,8 @@ def main(argv: list[str] | None = None) -> int:
         raise EvalError("--max-cer must be between 0 and 1")
     if not 0 <= args.min_success_rate <= 1:
         raise EvalError("--min-success-rate must be between 0 and 1")
+    if stage == "streaming" and args.no_partial:
+        raise EvalError("streaming evaluation requires partial captions; remove --no-partial")
 
     manifests: dict[str, dict] = {}
     if args.manifest:
@@ -1018,9 +1125,6 @@ def main(argv: list[str] | None = None) -> int:
                 f"no verified FLEURS test mapping for '{language}'. No fixture was substituted.\n"
                 f"FLEURS-backed language ids: {supported}"
             )
-
-    if stage == "streaming":
-        return streaming_stub(languages, args)
 
     cache_dir = Path(args.cache_dir).expanduser()
     output_dir = Path(args.output_dir).expanduser()
@@ -1079,6 +1183,19 @@ def main(argv: list[str] | None = None) -> int:
         models, skipped = choose_models(args.cli, language, args)
         for reason in skipped:
             print(f"Skipped model {reason}", file=sys.stderr)
+        if stage == "streaming":
+            for model in models:
+                if model.get("kind") not in STREAMING_KINDS:
+                    print(
+                        f"Skipped model {model['id']}: not a streaming model",
+                        file=sys.stderr,
+                    )
+            models = [model for model in models if model.get("kind") in STREAMING_KINDS]
+            if not models:
+                raise EvalError(
+                    f"no installed streaming model for '{language}'; "
+                    "choose a zipformer, paraformer-online, or nemo-streaming model"
+                )
         if not models:
             print(
                 f"No installed compatible models for '{language}'. "
@@ -1092,7 +1209,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"\n=== {language} / {model_id} ===", flush=True)
             batch_output = run_dir / f"batch-{language}-{model_id}.jsonl"
             try:
-                meta, batch_samples, batch_summary, stderr = run_batch(
+                meta, batch_samples, batch_summary, stderr, cpu_seconds, wall_seconds = run_batch(
                     args.cli, model_id, language, manifest_path, batch_output, args
                 )
             except (OSError, EvalError) as error:
@@ -1120,6 +1237,16 @@ def main(argv: list[str] | None = None) -> int:
                         "median_inference_seconds": None,
                         "mean_rtf": None,
                         "median_rtf": None,
+                        "mean_first_partial_ms": None,
+                        "median_first_partial_ms": None,
+                        "max_first_partial_ms": None,
+                        "mean_partial_rate_hz": None,
+                        "mean_finalize_ms": None,
+                        "median_finalize_ms": None,
+                        "max_finalize_ms": None,
+                        "dropped_chunks": 0,
+                        "cpu_seconds": None,
+                        "cpu_percent": None,
                         "load_ms": None,
                         "peak_rss_kb": None,
                         "model_bytes": int(sum(int(f.get("bytes", 0)) for f in model.get("files", []))),
@@ -1137,7 +1264,15 @@ def main(argv: list[str] | None = None) -> int:
             rows = build_rows(run_id, model_id, language, manifest["samples"], batch_samples, stderr)
             all_rows.extend(rows)
             summary = summarize_pair(
-                run_id, model, language, rows, meta, batch_summary, args.min_success_rate
+                run_id,
+                model,
+                language,
+                rows,
+                meta,
+                batch_summary,
+                args.min_success_rate,
+                cpu_seconds=cpu_seconds,
+                wall_seconds=wall_seconds,
             )
             summary["stage"] = stage
             summaries.append(summary)
@@ -1186,12 +1321,19 @@ def main(argv: list[str] | None = None) -> int:
     (run_dir / "failures.json").write_text(
         json.dumps(failures, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
+    if stage == "streaming":
+        write_csv(run_dir / "reports" / "streaming.csv", STREAMING_FIELDS, summaries)
     report = {
         "run_id": run_id,
         "stage": stage,
         "dataset": "google/fleurs",
         "revision": args.dataset_revision,
         "seed": args.seed,
+        "paced": False,
+        "dropped_chunks_source": (
+            "the batch path has no capture queue, so dropped_chunks is 0; "
+            "live sessions report their own count via Message::Stopped"
+        ),
         "policy": {
             "min_success_rate": args.min_success_rate,
             "accuracy_over": "successful inferences only; success rate reported separately",
@@ -1210,6 +1352,8 @@ def main(argv: list[str] | None = None) -> int:
 
     print()
     print_table(summaries)
+    if stage == "streaming":
+        print_streaming_table(summaries)
     if len(summaries) > 1:
         print_views(summaries)
     print(f"\nRun directory: {run_dir}")

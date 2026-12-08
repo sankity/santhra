@@ -401,7 +401,7 @@ impl Transcriber {
 
     /// Clear per-utterance state without reloading the model. The clock restarts too, so batch
     /// samples are timed relative to themselves; a live session never calls this.
-    fn reset(&mut self) {
+    pub fn reset(&mut self) {
         self.clock.reset();
         match &mut self.engine {
             Engine::Online {

@@ -1,6 +1,6 @@
 # Architecture
 
-Status: current implementation (Phase 3.1–3.4; streaming evaluation pending). User-facing
+Status: current implementation (Phase 3.1–3.5). User-facing
 documentation is in `README.md`. This is the only developer document.
 
 ## 1. Current structure
@@ -9,9 +9,9 @@ documentation is in `README.md`. This is the only developer document.
 |---|---:|---|---|---|---:|
 | `santhra-models` | 1696 | Modules `catalog` + `download` + `device`: catalog with RAM estimates, language metadata, language-ID/VAD helpers, device probe + model-fit recommendations, data-dir resolution, SHA256 verification, HTTPS downloads (`download_all`, `Progress`) | `santhra-runtime`, `santhra-transcript`, CLI, desktop | `anyhow`, `sha2`, `ureq` | 19 |
 | `santhra-transcript` | 1973 | Modules `caption`, `domain`, `export`, `storage`: timed captions + translation fields, transcript types, `Storage`/FTS5, 5 export formats | `santhra-runtime`, CLI, desktop | `santhra-models`, `serde`, `serde_json`, `rusqlite` (bundled) | 39 |
-| `santhra-runtime` | 3448 | Modules `audio`, `asr`, `language_id`, `preset`, `vad`, `session`, `translation`: PipeWire capture, sherpa-onnx ASR, start-of-session language detection, recognition presets (knobs + model tier), Silero VAD endpointing, translation queue/sidecar client, session threading, `Session`, `SessionOptions`, `Message` | CLI, desktop | `santhra-models`, `santhra-transcript`, `pipewire`, `sherpa-onnx` | 37 |
-| `santhra-cli` | 928 | `live` (with `--no-save`, `--auto-language`, `--vad`, `--preset`), `transcribe`, `transcribe-batch`, `models *` (RAM + device fit), `history list`, `export` | end users | all three crates, `clap`, `serde_json` | via scripts |
-| `santhra-desktop` | 4418 | Rune UI, settings, recognition presets, device-fit warnings, overlay, pickers, history/search, export/copy, edit/bookmark/selection/notes | end users | all three crates, `rune` (`native-file-dialog`), `rune-kit`, `toml` | 22 |
+| `santhra-runtime` | 3478 | Modules `audio`, `asr`, `language_id`, `preset`, `vad`, `session`, `translation`: PipeWire capture, sherpa-onnx ASR, start-of-session language detection, recognition presets (knobs + model tier), Silero VAD endpointing, translation queue/sidecar client, session threading, `Session`, `SessionOptions`, `Message` | CLI, desktop | `santhra-models`, `santhra-transcript`, `pipewire`, `sherpa-onnx` | 38 |
+| `santhra-cli` | 951 | `live` (with `--no-save`, `--auto-language`, `--vad`, `--preset`), `transcribe`, `transcribe-batch` (timing + streaming fields), `models *` (RAM + device fit), `history list`, `export` | end users | all three crates, `clap`, `serde_json` | via scripts |
+| `santhra-desktop` | 4429 | Rune UI, settings, recognition presets, device-fit warnings, overlay, pickers, history/search, export/copy, edit/bookmark/selection/notes | end users | all three crates, `rune` (`native-file-dialog`), `rune-kit`, `toml` | 22 |
 
 The former nine crates are now internal modules: `caption`, `domain`, `export`, `storage`, `audio`,
 `asr`, `download`, `session`. Public types are re-exported at each crate root, so call sites keep
@@ -217,6 +217,7 @@ pub struct CaptionLine { /* ..., translated_text: Option<String>, translation_st
 // santhra-runtime::session
 pub enum Message {
     Captions(CaptionSnapshot),
+    Language { code: Option<String>, model_id: String, note: Option<String>, matches: u32 },
     Stopped { dropped: u64 },
     Failed(String),
 }
@@ -224,7 +225,10 @@ pub enum Message {
 
 Times are milliseconds from session start (from each sample in batch runs). The CLI keeps its
 legacy `finals` array of strings and adds a `segments` array of the objects above; the
-evaluator ignores the new key.
+evaluator ignores the new key. Batch samples also carry `finalize_ms` (time in
+`Transcriber::finish()`) and `dropped_chunks` (always 0 on the batch path); the `streaming`
+evaluation stage turns these plus `first_partial_ms`/`partial_count` into
+`reports/streaming.csv`.
 
 ### ASR boundary (current)
 
@@ -511,9 +515,8 @@ Bookmark; Export still renders the entire transcript. Session notes are edited i
 | Save dialog needs Rune `native-file-dialog` | transitive `rfd` and an XDG portal FileChooser on Linux | accepted in 1.4 |
 | Translation uses a sidecar binary | packaging must ship `santhra-translate` beside the main app | accepted in 2.5 fix |
 
-Still missing: punctuation, speaker diarization, and streaming-evaluation reporting. Translation is
-implemented but experimental. Live mid-session model switching is deferred. Mac/Windows/Android
-audio is Phase 4–6.
+Still missing: punctuation and speaker diarization. Translation is implemented but experimental.
+Live mid-session model switching is deferred. Mac/Windows/Android audio is Phase 4–6.
 
 `start_on_launch` is stored and toggled but never read. `list_targets()` blocks up to 2 s on
 the UI thread. The overlay uses a transparent `WindowSpec`, not `rune::Overlay`.
