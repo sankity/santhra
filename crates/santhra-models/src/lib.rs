@@ -1,5 +1,7 @@
+pub mod device;
 pub mod download;
 
+pub use device::{DeviceResources, Fit, fit, probe, recommended_model};
 pub use download::{Progress, download_all};
 
 use std::fmt;
@@ -242,6 +244,9 @@ pub struct ModelEntry {
     pub kind: ModelKind,
     pub license: &'static str,
     pub source: &'static str,
+    /// Estimated resident memory in MB when loaded. Measured once on the reference machine and
+    /// rounded up; translation models run in a separate sidecar process.
+    pub ram_mb: u32,
     pub files: &'static [RemoteFile],
 }
 
@@ -263,6 +268,7 @@ static CATALOG: &[ModelEntry] = &[
         kind: ModelKind::ZipformerTransducer,
         license: "Apache-2.0",
         source: "csukuangfj/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17",
+        ram_mb: 112,
         files: &[
             RemoteFile {
                 name: "encoder-epoch-99-avg-1.int8.onnx",
@@ -305,6 +311,7 @@ static CATALOG: &[ModelEntry] = &[
         kind: ModelKind::ParaformerOffline,
         license: "MIT",
         source: "csukuangfj/sherpa-onnx-paraformer-zh-2023-03-28",
+        ram_mb: 416,
         files: &[
             RemoteFile {
                 name: "model.int8.onnx",
@@ -333,6 +340,7 @@ static CATALOG: &[ModelEntry] = &[
         kind: ModelKind::ParaformerOnline,
         license: "Apache-2.0",
         source: "csukuangfj/sherpa-onnx-streaming-paraformer-zh",
+        ram_mb: 400,
         files: &[
             RemoteFile {
                 name: "encoder.int8.onnx",
@@ -368,6 +376,7 @@ static CATALOG: &[ModelEntry] = &[
         kind: ModelKind::WhisperOffline,
         license: "MIT",
         source: "csukuangfj/sherpa-onnx-whisper-tiny",
+        ram_mb: 272,
         files: &[
             RemoteFile {
                 name: "tiny-encoder.int8.onnx",
@@ -403,6 +412,7 @@ static CATALOG: &[ModelEntry] = &[
         kind: ModelKind::WhisperOffline,
         license: "MIT",
         source: "csukuangfj/sherpa-onnx-whisper-base",
+        ram_mb: 384,
         files: &[
             RemoteFile {
                 name: "base-encoder.int8.onnx",
@@ -438,6 +448,7 @@ static CATALOG: &[ModelEntry] = &[
         kind: ModelKind::WhisperOffline,
         license: "MIT",
         source: "csukuangfj/sherpa-onnx-whisper-small",
+        ram_mb: 848,
         files: &[
             RemoteFile {
                 name: "small-encoder.int8.onnx",
@@ -476,6 +487,7 @@ static CATALOG: &[ModelEntry] = &[
         kind: ModelKind::WhisperOffline,
         license: "Apache-2.0",
         source: "maleo-ai/whisper-tiny-id",
+        ram_mb: 320,
         files: &[
             RemoteFile {
                 name: "tiny-id-encoder.onnx",
@@ -519,6 +531,7 @@ static CATALOG: &[ModelEntry] = &[
         kind: ModelKind::ZipformerTransducer,
         license: "Apache-2.0",
         source: "csukuangfj/sherpa-onnx-streaming-zipformer-ar_en_id_ja_ru_th_vi_zh-2025-02-10",
+        ram_mb: 512,
         files: &[
             RemoteFile {
                 name: "encoder-epoch-75-avg-11-chunk-16-left-128.int8.onnx",
@@ -575,6 +588,7 @@ static CATALOG: &[ModelEntry] = &[
         kind: ModelKind::NemoStreamingTransducer,
         license: "OpenMDW-1.1",
         source: "csukuangfj2/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11",
+        ram_mb: 1024,
         files: &[
             RemoteFile {
                 name: "encoder.int8.onnx",
@@ -619,6 +633,7 @@ static CATALOG: &[ModelEntry] = &[
         kind: ModelKind::Vad,
         license: "MIT",
         source: "k2-fsa/sherpa-onnx (silero-vad)",
+        ram_mb: 16,
         files: &[RemoteFile {
             name: "silero_vad.int8.onnx",
             url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.int8.onnx",
@@ -638,6 +653,7 @@ static CATALOG: &[ModelEntry] = &[
         kind: ModelKind::Translation,
         license: "Apache-2.0 / CC BY 4.0 attribution",
         source: "sankity/opus-mt-en-id-ct2-int8",
+        ram_mb: 160,
         files: &[
             RemoteFile {
                 name: "model.bin",
@@ -694,6 +710,7 @@ static CATALOG: &[ModelEntry] = &[
         kind: ModelKind::Translation,
         license: "Apache-2.0 / CC BY 4.0 attribution",
         source: "sankity/opus-mt-id-en-ct2-int8",
+        ram_mb: 160,
         files: &[
             RemoteFile {
                 name: "model.bin",
@@ -976,6 +993,12 @@ mod tests {
                 assert_eq!(file.sha256.len(), 64);
                 assert!(file.bytes > 0);
             }
+            assert!(
+                u64::from(item.ram_mb) >= item.total_bytes() / 1_000_000,
+                "{}: ram_mb {} is below its file size",
+                item.id,
+                item.ram_mb
+            );
         }
     }
 

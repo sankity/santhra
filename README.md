@@ -221,18 +221,18 @@ Wayland gaps when `WAYLAND_DISPLAY` is set.
 
 ## Models and licenses
 
-| Model | Source | License | Size | Files |
-|---|---|---|---:|---|
-| Streaming Zipformer English 20M INT8 | [sherpa-onnx releases](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models) (HF mirror `csukuangfj/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17`) | Apache-2.0 | ~46 MB | `encoder-epoch-99-avg-1.int8.onnx`, `decoder-epoch-99-avg-1.onnx`, `joiner-epoch-99-avg-1.int8.onnx`, `tokens.txt` |
-| Streaming Zipformer Multi 8-lang INT8 | [HF](https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-ar_en_id_ja_ru_th_vi_zh-2025-02-10) | Apache-2.0 | ~339 MB | `encoder-epoch-75-avg-11-chunk-16-left-128.int8.onnx`, `decoder-epoch-75-avg-11-chunk-16-left-128.onnx`, `joiner-epoch-75-avg-11-chunk-16-left-128.int8.onnx`, `tokens.txt` |
-| Offline Paraformer Chinese INT8 | [HF](https://huggingface.co/csukuangfj/sherpa-onnx-paraformer-zh-2023-03-28) | MIT | ~223 MB | `model.int8.onnx`, `tokens.txt` |
-| Streaming Paraformer Chinese INT8 | [HF](https://huggingface.co/csukuangfj/sherpa-onnx-streaming-paraformer-zh) | Apache-2.0 | ~237 MB | `encoder.int8.onnx`, `decoder.int8.onnx`, `tokens.txt` |
-| Whisper Tiny multilingual INT8 | [HF](https://huggingface.co/csukuangfj/sherpa-onnx-whisper-tiny) | MIT | ~103 MB | `tiny-encoder.int8.onnx`, `tiny-decoder.int8.onnx`, `tiny-tokens.txt` |
-| Whisper Base multilingual INT8 | [HF](https://huggingface.co/csukuangfj/sherpa-onnx-whisper-base) | MIT | ~161 MB | `base-encoder.int8.onnx`, `base-decoder.int8.onnx`, `base-tokens.txt` |
-| Whisper Small multilingual INT8 | [HF](https://huggingface.co/csukuangfj/sherpa-onnx-whisper-small) | MIT | ~375 MB | `small-encoder.int8.onnx`, `small-decoder.int8.onnx`, `small-tokens.txt` |
-| Whisper Tiny Indonesian fp32 | upstream [maleo-ai/whisper-tiny-id](https://huggingface.co/maleo-ai/whisper-tiny-id), export [sankity/sherpa-onnx-whisper-tiny-id](https://huggingface.co/sankity/sherpa-onnx-whisper-tiny-id) | Apache-2.0 | ~153 MB | `tiny-id-encoder.onnx`, `tiny-id-decoder.onnx`, `tiny-id-tokens.txt` |
-| Nemotron 3.5 ASR 0.6B streaming INT8 | upstream [nvidia/nemotron-3.5-asr-streaming-0.6b](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b), export [csukuangfj2](https://huggingface.co/csukuangfj2/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11) | OpenMDW-1.1 | ~682 MB | `encoder.int8.onnx`, `decoder.int8.onnx`, `joiner.int8.onnx`, `tokens.txt` |
-| FLEURS test split (evaluation audio) | [google/fleurs](https://huggingface.co/datasets/google/fleurs) | CC-BY-4.0 | — | per-language test archives, cached locally |
+| Model | Source | License | Size | Est. RAM | Files |
+|---|---|---|---:|---:|---|
+| Streaming Zipformer English 20M INT8 | [sherpa-onnx releases](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models) (HF mirror `csukuangfj/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17`) | Apache-2.0 | ~46 MB | ~112 MB | `encoder-epoch-99-avg-1.int8.onnx`, `decoder-epoch-99-avg-1.onnx`, `joiner-epoch-99-avg-1.int8.onnx`, `tokens.txt` |
+| Streaming Zipformer Multi 8-lang INT8 | [HF](https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-ar_en_id_ja_ru_th_vi_zh-2025-02-10) | Apache-2.0 | ~339 MB | ~512 MB | `encoder-epoch-75-avg-11-chunk-16-left-128.int8.onnx`, `decoder-epoch-75-avg-11-chunk-16-left-128.onnx`, `joiner-epoch-75-avg-11-chunk-16-left-128.int8.onnx`, `tokens.txt` |
+| Offline Paraformer Chinese INT8 | [HF](https://huggingface.co/csukuangfj/sherpa-onnx-paraformer-zh-2023-03-28) | MIT | ~223 MB | ~416 MB | `model.int8.onnx`, `tokens.txt` |
+| Streaming Paraformer Chinese INT8 | [HF](https://huggingface.co/csukuangfj/sherpa-onnx-streaming-paraformer-zh) | Apache-2.0 | ~237 MB | ~400 MB | `encoder.int8.onnx`, `decoder.int8.onnx`, `tokens.txt` |
+| Whisper Tiny multilingual INT8 | [HF](https://huggingface.co/csukuangfj/sherpa-onnx-whisper-tiny) | MIT | ~103 MB | ~272 MB | `tiny-encoder.int8.onnx`, `tiny-decoder.int8.onnx`, `tiny-tokens.txt` |
+| Whisper Base multilingual INT8 | [HF](https://huggingface.co/csukuangfj/sherpa-onnx-whisper-base) | MIT | ~161 MB | ~384 MB | `base-encoder.int8.onnx`, `base-decoder.int8.onnx`, `base-tokens.txt` |
+| Whisper Small multilingual INT8 | [HF](https://huggingface.co/csukuangfj/sherpa-onnx-whisper-small) | MIT | ~375 MB | ~848 MB | `small-encoder.int8.onnx`, `small-decoder.int8.onnx`, `small-tokens.txt` |
+| Whisper Tiny Indonesian fp32 | upstream [maleo-ai/whisper-tiny-id](https://huggingface.co/maleo-ai/whisper-tiny-id), export [sankity/sherpa-onnx-whisper-tiny-id](https://huggingface.co/sankity/sherpa-onnx-whisper-tiny-id) | Apache-2.0 | ~153 MB | ~320 MB | `tiny-id-encoder.onnx`, `tiny-id-decoder.onnx`, `tiny-id-tokens.txt` |
+| Nemotron 3.5 ASR 0.6B streaming INT8 | upstream [nvidia/nemotron-3.5-asr-streaming-0.6b](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b), export [csukuangfj2](https://huggingface.co/csukuangfj2/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11) | OpenMDW-1.1 | ~682 MB | ~1024 MB | `encoder.int8.onnx`, `decoder.int8.onnx`, `joiner.int8.onnx`, `tokens.txt` |
+| FLEURS test split (evaluation audio) | [google/fleurs](https://huggingface.co/datasets/google/fleurs) | CC-BY-4.0 | — | — | per-language test archives, cached locally |
 
 Whisper Tiny/Base/Small cover all supported languages; `whisper-tiny-id` is Indonesian-only
 (fp32; the int8 export measured worse); Nemotron covers 39 locales but not Indonesian.
@@ -240,6 +240,12 @@ Streaming Zipformer Multi 8-lang is the default for Indonesian: it is streaming 
 covers ar/en/id/ja/ru/th/vi/zh, while `whisper-tiny-id` remains selectable manually.
 Offline Whisper/Paraformer models buffer about 2.5 s and emit finals only. Licences and source
 cards must be re-verified before public redistribution.
+
+**Est. RAM** is the resident memory of the loaded model, measured once on the reference machine
+and rounded up (the translation sidecar adds ~160 MB in its own process; Silero VAD ~16 MB). The
+desktop and `models list` compare it against the device's free memory minus a reserve for the OS
+and UI: a model over that budget is flagged, not blocked. `models list --language <id>` marks the
+cheapest installed streaming model that fits.
 
 ## Testing and CI
 

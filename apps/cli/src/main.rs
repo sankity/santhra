@@ -730,6 +730,10 @@ fn models_command(action: ModelsCommand) -> Result<()> {
             let matches_category = |item: &&santhra_models::ModelEntry| {
                 category_filter.is_none_or(|value| item.category == value)
             };
+            let device = santhra_models::probe();
+            let recommended = filter
+                .and_then(|id| santhra_models::recommended_model(id, &device))
+                .map(|item| item.id);
             if json {
                 let default_id = filter.and_then(default_for_id).map(|item| item.id);
                 let mut items = Vec::new();
@@ -755,6 +759,13 @@ fn models_command(action: ModelsCommand) -> Result<()> {
                         "installed": installed,
                         "default": default_id == Some(item.id),
                         "bytes": item.total_bytes(),
+                        "ram_mb": item.ram_mb,
+                        "fits_device": match santhra_models::fit(item, &device) {
+                            santhra_models::Fit::Fits => Some(true),
+                            santhra_models::Fit::TooHeavy => Some(false),
+                            santhra_models::Fit::Unknown => None,
+                        },
+                        "recommended": recommended == Some(item.id),
                         "files": item.files.iter().map(|file| json!({
                             "name": file.name,
                             "sha256": file.sha256,
@@ -770,6 +781,10 @@ fn models_command(action: ModelsCommand) -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&items)?);
                 return Ok(());
             }
+            println!(
+                "{:<26} {:<12} {:<18} {:>6} {:>6}  status",
+                "id", "language", "kind", "RAM MB", "file MB"
+            );
             for item in santhra_models::catalog() {
                 if filter.is_some_and(|id| !santhra_models::matches_language_id(item, id))
                     || !matches_category(&item)
@@ -777,17 +792,29 @@ fn models_command(action: ModelsCommand) -> Result<()> {
                     continue;
                 }
                 let installed = santhra_models::resolve(item, &model_dir(item.id)?).is_ok();
+                let recommended_tag = if recommended == Some(item.id) {
+                    "  [recommended for this device]"
+                } else {
+                    ""
+                };
+                let heavy_tag = match santhra_models::fit(item, &device) {
+                    santhra_models::Fit::TooHeavy => "  (needs more than the device budget)",
+                    _ => "",
+                };
                 println!(
-                    "{:<26} {:<12} {:<18} {:>10} MB  {}",
+                    "{:<26} {:<12} {:<18} {:>6} {:>6}  {}{}{}",
                     item.id,
                     item.language.as_str(),
                     item.kind.as_str(),
+                    item.ram_mb,
                     item.total_bytes() / 1_000_000,
                     if installed {
                         "installed"
                     } else {
                         "not downloaded"
-                    }
+                    },
+                    recommended_tag,
+                    heavy_tag,
                 );
             }
         }

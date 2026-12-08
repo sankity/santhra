@@ -7,11 +7,11 @@ is in `README.md`. This is the only developer document.
 
 | Crate | LOC | Owns / public API | Consumers | Depends on | Tests |
 |---|---:|---|---|---|---:|
-| `santhra-models` | 1452 | Modules `catalog` + `download`: catalog, language metadata, language-ID and VAD model helpers, data-dir resolution, SHA256 verification, HTTPS downloads (`download_all`, `Progress`) | `santhra-runtime`, `santhra-transcript`, CLI, desktop | `anyhow`, `sha2`, `ureq` | 15 |
+| `santhra-models` | 1696 | Modules `catalog` + `download` + `device`: catalog with RAM estimates, language metadata, language-ID/VAD helpers, device probe + model-fit recommendations, data-dir resolution, SHA256 verification, HTTPS downloads (`download_all`, `Progress`) | `santhra-runtime`, `santhra-transcript`, CLI, desktop | `anyhow`, `sha2`, `ureq` | 19 |
 | `santhra-transcript` | 1973 | Modules `caption`, `domain`, `export`, `storage`: timed captions + translation fields, transcript types, `Storage`/FTS5, 5 export formats | `santhra-runtime`, CLI, desktop | `santhra-models`, `serde`, `serde_json`, `rusqlite` (bundled) | 39 |
 | `santhra-runtime` | 3448 | Modules `audio`, `asr`, `language_id`, `preset`, `vad`, `session`, `translation`: PipeWire capture, sherpa-onnx ASR, start-of-session language detection, recognition presets (knobs + model tier), Silero VAD endpointing, translation queue/sidecar client, session threading, `Session`, `SessionOptions`, `Message` | CLI, desktop | `santhra-models`, `santhra-transcript`, `pipewire`, `sherpa-onnx` | 37 |
-| `santhra-cli` | 901 | `live` (with `--no-save`, `--auto-language`, `--vad`, `--preset`), `transcribe`, `transcribe-batch`, `models *`, `history list`, `export` | end users | all three crates, `clap`, `serde_json` | via scripts |
-| `santhra-desktop` | 4375 | Rune UI, settings, recognition presets, overlay, pickers, history/search, export/copy, edit/bookmark/selection/notes | end users | all three crates, `rune` (`native-file-dialog`), `rune-kit`, `toml` | 22 |
+| `santhra-cli` | 928 | `live` (with `--no-save`, `--auto-language`, `--vad`, `--preset`), `transcribe`, `transcribe-batch`, `models *` (RAM + device fit), `history list`, `export` | end users | all three crates, `clap`, `serde_json` | via scripts |
+| `santhra-desktop` | 4418 | Rune UI, settings, recognition presets, device-fit warnings, overlay, pickers, history/search, export/copy, edit/bookmark/selection/notes | end users | all three crates, `rune` (`native-file-dialog`), `rune-kit`, `toml` | 22 |
 
 The former nine crates are now internal modules: `caption`, `domain`, `export`, `storage`, `audio`,
 `asr`, `download`, `session`. Public types are re-exported at each crate root, so call sites keep
@@ -60,6 +60,30 @@ download; when the tier is missing the active model is kept and the UI offers th
 `chunk_ms` is consumed by the batch path only; the live path feeds capture chunks as they arrive.
 `SessionOptions.preset` lets start-of-session language detection apply the tier to the detected
 language, falling back to the 3.1 default model when the tier is not installed.
+
+Model resource estimates live on the catalog (`ModelEntry::ram_mb`, measured once and rounded up).
+`santhra_models::device` probes memory (`/proc/meminfo`, cgroup limits) and CPU count, then
+`fit` compares a model's estimate with `available - min(1024 MB, available/3)` and
+`recommended_model` returns the cheapest installed streaming model that fits. This is advisory:
+the desktop warns about an over-budget model and suggests a fitting one, and `models list` marks
+them, but neither switches nor blocks.
+
+Reference measurements (Intel i5-8250U, 2 threads, one 6.625 s 16 kHz WAV via
+`santhra-cli transcribe-batch --model <id>`; peak `VmHWM`; translation via one sidecar request):
+
+| Model | Load ms | RTF | Peak RSS MB |
+|---|---:|---:|---:|
+| `zipformer-en-20m` | 659 | 0.032 | 108 |
+| `zipformer-multilingual-2025-02-10` | 5227 | 0.151 | 503 |
+| `paraformer-zh-online` | 1772 | 0.081 | 395 |
+| `paraformer-zh-offline` | 1782 | 0.045 | 414 |
+| `whisper-tiny-multilingual` | 517 | 0.112 | 265 |
+| `whisper-base-multilingual` | 917 | 0.229 | 377 |
+| `whisper-small-multilingual` | 2139 | 0.800 | 841 |
+| `whisper-tiny-id` | 635 | 0.126 | 316 |
+| `nemotron-3-5-asr-560ms` | 2865 | 0.334 | 960 |
+| `opus-mt-*-ct2-int8` (sidecar) | — | — | 153 |
+| `silero-vad-int8` | — | — | ~16 |
 
 ## 2. Dependency graph
 

@@ -125,6 +125,7 @@ pub(crate) fn recognition_body(
     };
     let active_label = active.map(|item| item.label).unwrap_or("Legacy folder");
     let needs_activate = pending.is_some_and(|item| Some(item.id) != active.map(|a| a.id));
+    let device = santhra_models::probe();
 
     let mut actions = row().gap(8.0).flex_wrap();
     if !installed {
@@ -153,9 +154,10 @@ pub(crate) fn recognition_body(
     let mut summary = Card::new()
         .title("Active model", None)
         .description(format!(
-            "{} • {} MB • buffer {} ms",
+            "{} • {} files MB • ~{} MB RAM • buffer {} ms",
             target.language.label(),
             target.total_bytes() / 1_000_000,
+            target.ram_mb,
             settings.buffer_ms
         ))
         .action(actions)
@@ -237,7 +239,16 @@ pub(crate) fn recognition_body(
             item.category == santhra_models::ModelCategory::Asr
                 && language.is_none_or(|id| santhra_models::matches_language_id(item, id))
         })
-        .map(|item| ComboboxOption::new(item.id, item.label))
+        .map(|item| {
+            let mut option = ComboboxOption::new(item.id, item.label);
+            option.detail = match santhra_models::fit(item, &device) {
+                santhra_models::Fit::TooHeavy => {
+                    format!("~{} MB · needs more memory", item.ram_mb)
+                }
+                _ => format!("~{} MB RAM", item.ram_mb),
+            };
+            option
+        })
         .collect();
     if !model_options.iter().any(|option| option.id == target.id) {
         model_options.push(ComboboxOption::new(target.id, target.label));
@@ -376,6 +387,37 @@ pub(crate) fn recognition_body(
                     .on_press(download_preset_model)
                     .build(kit),
             );
+    }
+    if santhra_models::fit(target, &device) == santhra_models::Fit::TooHeavy {
+        choose_model = choose_model.child(
+            Callout::warning()
+                .title("This model needs more memory")
+                .description(format!(
+                    "{} needs about {} MB; this device can spare about {} MB. Captions may \
+                     stutter or swap.",
+                    target.label,
+                    target.ram_mb,
+                    device.model_budget_mb()
+                ))
+                .build(kit),
+        );
+    }
+    let recommended = santhra_models::recommended_model(
+        settings.language.as_deref().unwrap_or("english"),
+        &device,
+    );
+    if let Some(recommended) = recommended
+        && recommended.id != target.id
+    {
+        choose_model = choose_model.child(
+            text(format!(
+                "Recommended for this device: {} (~{} MB).",
+                recommended.label, recommended.ram_mb
+            ))
+            .wrap()
+            .font(kit.ty.small)
+            .color(kit.c.text_muted),
+        );
     }
     if settings.detect_language {
         let window = settings.detection_window_ms as f32 / 1000.0;
