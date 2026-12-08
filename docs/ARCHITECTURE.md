@@ -9,9 +9,9 @@ is in `README.md`. This is the only developer document.
 |---|---:|---|---|---|---:|
 | `santhra-models` | 1452 | Modules `catalog` + `download`: catalog, language metadata, language-ID and VAD model helpers, data-dir resolution, SHA256 verification, HTTPS downloads (`download_all`, `Progress`) | `santhra-runtime`, `santhra-transcript`, CLI, desktop | `anyhow`, `sha2`, `ureq` | 15 |
 | `santhra-transcript` | 1973 | Modules `caption`, `domain`, `export`, `storage`: timed captions + translation fields, transcript types, `Storage`/FTS5, 5 export formats | `santhra-runtime`, CLI, desktop | `santhra-models`, `serde`, `serde_json`, `rusqlite` (bundled) | 39 |
-| `santhra-runtime` | 3229 | Modules `audio`, `asr`, `language_id`, `vad`, `session`, `translation`: PipeWire capture, sherpa-onnx ASR, start-of-session language detection, Silero VAD endpointing, translation queue/sidecar client, session threading, `Session`, `SessionOptions`, `Message` | CLI, desktop | `santhra-models`, `santhra-transcript`, `pipewire`, `sherpa-onnx` | 33 |
-| `santhra-cli` | 870 | `live` (with `--no-save`, `--auto-language`, `--vad`), `transcribe`, `transcribe-batch`, `models *`, `history list`, `export` | end users | all three crates, `clap`, `serde_json` | via scripts |
-| `santhra-desktop` | 4157 | Rune UI, settings, overlay, pickers, history/search, export/copy, edit/bookmark/selection/notes | end users | all three crates, `rune` (`native-file-dialog`), `rune-kit`, `toml` | 20 |
+| `santhra-runtime` | 3448 | Modules `audio`, `asr`, `language_id`, `preset`, `vad`, `session`, `translation`: PipeWire capture, sherpa-onnx ASR, start-of-session language detection, recognition presets (knobs + model tier), Silero VAD endpointing, translation queue/sidecar client, session threading, `Session`, `SessionOptions`, `Message` | CLI, desktop | `santhra-models`, `santhra-transcript`, `pipewire`, `sherpa-onnx` | 37 |
+| `santhra-cli` | 901 | `live` (with `--no-save`, `--auto-language`, `--vad`, `--preset`), `transcribe`, `transcribe-batch`, `models *`, `history list`, `export` | end users | all three crates, `clap`, `serde_json` | via scripts |
+| `santhra-desktop` | 4375 | Rune UI, settings, recognition presets, overlay, pickers, history/search, export/copy, edit/bookmark/selection/notes | end users | all three crates, `rune` (`native-file-dialog`), `rune-kit`, `toml` | 22 |
 
 The former nine crates are now internal modules: `caption`, `domain`, `export`, `storage`, `audio`,
 `asr`, `download`, `session`. Public types are re-exported at each crate root, so call sites keep
@@ -27,6 +27,8 @@ target (default sink monitor, named sink monitor, or one app stream by object.se
   -> optional santhra-runtime::language_id: Whisper tiny int8, 3 s windows, 2 matching
      predictions; detector unloaded before the ASR model loads, audio replayed
   -> optional santhra-runtime::vad: Silero int8, ends streaming segments on speech end
+  -> optional santhra-runtime::preset: Fast/Balanced/Accurate set chunk_ms/buffer_ms/threads and
+     prefer an installed model tier for the configured or detected language
   -> santhra-runtime::asr ASR thread: sherpa-onnx OnlineRecognizer (greedy, endpointing on)
   -> santhra-transcript::caption: partial + last N finals
   -> santhra-transcript::storage: one session row + one row per accepted final
@@ -42,13 +44,22 @@ Automatic language detection is optional and runs only at session start. It reus
 Whisper multilingual checkpoint (sherpa's LID is Whisper-based; no duplicate model entry) and
 requires two consecutive identical predictions over 3 s windows. Unsupported languages, missing
 target models, silence, and the 6-window limit all keep the configured model. There is no
-mid-session model switching; that waits for VAD in Phase 3.2.
+mid-session model switching; live switching is still deferred after Phase 3.2.
 
 Voice activity detection is optional and streaming-only. When enabled, Silero VAD owns
 finalization: sherpa's own endpointing is turned off (`enable_endpoint = false`) so a segment
 cannot be ended twice. All audio still reaches the recognizer; VAD only decides when to finalize
 and suppresses partial/final text when no speech was detected. Offline models keep their
 buffer-based decoding.
+
+Recognition presets are a thin policy layer over existing knobs: `RecognitionPreset::profile()`
+returns `chunk_ms`, `buffer_ms`, and `threads`, and `model_for(language)` returns a catalog tier
+model (Fast prefers streaming, Balanced follows `default_for_id`, Accurate is Whisper Small).
+`installed_model_for` only returns a tier model that is on disk, so a preset never triggers a
+download; when the tier is missing the active model is kept and the UI offers the download.
+`chunk_ms` is consumed by the batch path only; the live path feeds capture chunks as they arrive.
+`SessionOptions.preset` lets start-of-session language detection apply the tier to the detected
+language, falling back to the 3.1 default model when the tier is not installed.
 
 ## 2. Dependency graph
 

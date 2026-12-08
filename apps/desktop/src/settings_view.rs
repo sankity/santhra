@@ -5,6 +5,7 @@ use rune_kit::{
     ScrollBar, SegmentedControl, Slider, Switch,
 };
 use santhra_models::{Language, catalog, entry, model_dir, speech_language, speech_languages};
+use santhra_runtime::RecognitionPreset;
 
 use crate::app::{
     DownloadStatus, FontChoice, Shared, State, cancel_download, leaked_family, model_ready,
@@ -295,8 +296,51 @@ pub(crate) fn recognition_body(
     })
     .build(kit, overlays);
 
+    let preset = settings
+        .preset
+        .as_deref()
+        .and_then(RecognitionPreset::parse);
+    let preset_index = preset.and_then(|preset| {
+        RecognitionPreset::ALL
+            .iter()
+            .position(|item| *item == preset)
+    });
+    let preset_description = match preset {
+        Some(RecognitionPreset::Fast) => {
+            "Lowest latency: lightweight streaming model when available, 2 threads, 1 s offline buffer."
+        }
+        Some(RecognitionPreset::Balanced) => {
+            "Recommended default: the language's standard model, 2 threads, 2.5 s offline buffer."
+        }
+        Some(RecognitionPreset::Accurate) => {
+            "Best quality: Whisper Small, 4 threads, 4 s offline buffer. More RAM and slower finals."
+        }
+        None => "Custom: knobs were edited manually. Pick a preset to reset them.",
+    };
+    let preset_language = settings.language.as_deref().unwrap_or("english");
+    let preset_installed = preset.and_then(|preset| preset.installed_model_for(preset_language));
+    let preset_model = preset.map(|preset| preset.model_for(preset_language));
+
     let mut choose_model = Card::new()
         .title("Choose model", None)
+        .child(
+            Field::new()
+                .label("Recognition preset")
+                .control(
+                    SegmentedControl::new(&["Fast", "Balanced", "Accurate"], preset_index)
+                        .label("Recognition preset")
+                        .fit()
+                        .on_pick(|s, index, _| set_preset(s, index))
+                        .build(kit),
+                )
+                .build(kit),
+        )
+        .child(
+            text(preset_description)
+                .wrap()
+                .font(kit.ty.small)
+                .color(kit.c.text_muted),
+        )
         .child(
             Field::new()
                 .label("Language")
@@ -313,6 +357,26 @@ pub(crate) fn recognition_body(
                 })
                 .build(kit),
         );
+    if let Some(model) = preset_model
+        && preset_installed.is_none()
+        && target.id != model.id
+    {
+        choose_model = choose_model
+            .child(
+                text(format!(
+                    "This preset prefers {}. Download it to switch; the active model stays as it is.",
+                    model.label
+                ))
+                .wrap()
+                .font(kit.ty.small)
+                .color(kit.c.text_muted),
+            )
+            .child(
+                Button::new(format!("Download {}", model.label))
+                    .on_press(download_preset_model)
+                    .build(kit),
+            );
+    }
     if settings.detect_language {
         let window = settings.detection_window_ms as f32 / 1000.0;
         choose_model = choose_model.child(
@@ -970,19 +1034,74 @@ fn set_language(s: &mut State, id: &'static str) {
         let mut settings = shared.settings.lock().unwrap();
         settings.language = Some(id.to_owned());
         let current = settings.model_id.as_deref().and_then(entry);
-        if current.is_none_or(|item| !santhra_models::matches_language_id(item, id))
-            && let Some(default) = santhra_models::default_for_id(id)
-        {
-            settings.model_id = Some(default.id.into());
-            settings.model_kind = Some(default.kind.as_str().into());
-            settings.model_dir = model_dir(default.id)
-                .map(|dir| dir.display().to_string())
-                .unwrap_or_else(|_| settings.model_dir.clone());
+        if current.is_none_or(|item| !santhra_models::matches_language_id(item, id)) {
+            let preset = settings
+                .preset
+                .as_deref()
+                .and_then(RecognitionPreset::parse);
+            if let Some((model, dir)) = preset.and_then(|preset| preset.installed_model_for(id)) {
+                settings.model_id = Some(model.id.into());
+                settings.model_kind = Some(model.kind.as_str().into());
+                settings.model_dir = dir.display().to_string();
+            } else if let Some(default) = santhra_models::default_for_id(id) {
+                settings.model_id = Some(default.id.into());
+                settings.model_kind = Some(default.kind.as_str().into());
+                settings.model_dir = model_dir(default.id)
+                    .map(|dir| dir.display().to_string())
+                    .unwrap_or_else(|_| settings.model_dir.clone());
+            }
         }
     }
     s.pending_model = None;
     shared.save_settings();
     restart_if_listening(s);
+}
+
+fn set_preset(s: &mut State, index: usize) {
+    let Some(preset) = RecognitionPreset::ALL.get(index).copied() else {
+        return;
+    };
+    let shared = Shared::get();
+    {
+        let mut settings = shared.settings.lock().unwrap();
+        settings.preset = Some(preset.as_str().to_owned());
+        let profile = preset.profile();
+        settings.chunk_ms = profile.chunk_ms;
+        settings.buffer_ms = profile.buffer_ms;
+        settings.threads = profile.threads;
+        let language = settings
+            .language
+            .clone()
+            .unwrap_or_else(|| "english".into());
+        match preset.installed_model_for(&language) {
+            Some((model, dir)) => {
+                settings.model_id = Some(model.id.to_owned());
+                settings.model_kind = Some(model.kind.as_str().to_owned());
+                settings.model_dir = dir.display().to_string();
+                s.pending_model = None;
+            }
+            None => {
+                let wanted = preset.model_for(&language);
+                if settings.model_id.as_deref() != Some(wanted.id) {
+                    s.pending_model = Some(wanted.id);
+                }
+            }
+        }
+    }
+    shared.save_settings();
+    restart_if_listening(s);
+}
+
+fn download_preset_model(_s: &mut State) {
+    let settings = Shared::get().settings();
+    let language = settings.language.as_deref().unwrap_or("english");
+    if let Some(preset) = settings
+        .preset
+        .as_deref()
+        .and_then(RecognitionPreset::parse)
+    {
+        start_download(preset.model_for(language).id);
+    }
 }
 
 fn set_detect_language(s: &mut State, enabled: bool) {
@@ -1159,7 +1278,18 @@ fn persist(shared: &Shared, settled: bool) {
 fn set_threads(_s: &mut State, value: Option<f64>) {
     let Some(value) = value else { return };
     let shared = Shared::get();
-    shared.settings.lock().unwrap().threads = value.round().clamp(1.0, 8.0) as i32;
+    {
+        let mut settings = shared.settings.lock().unwrap();
+        settings.threads = value.round().clamp(1.0, 8.0) as i32;
+        if let Some(preset) = settings
+            .preset
+            .as_deref()
+            .and_then(RecognitionPreset::parse)
+            && settings.threads != preset.profile().threads
+        {
+            settings.preset = None;
+        }
+    }
     shared.save_settings();
 }
 

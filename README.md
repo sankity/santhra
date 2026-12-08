@@ -11,6 +11,7 @@ Linux is the only target for now; Windows, macOS, and Android are planned.
 - Real-time partial captions plus the last N finalized lines.
 - Optional automatic language detection at session start, using the local Whisper model.
 - Optional Silero voice activity detection to end streaming segments on speech.
+- Fast / Balanced / Accurate recognition presets for processing knobs and model tier.
 - Saved transcript history with offline search and filters in the desktop app.
 - CLI for terminal use, desktop GUI with an optional floating overlay.
 - Everything runs locally: no network calls at runtime.
@@ -49,6 +50,7 @@ cargo run -p santhra-cli -- live --target app:<serial>        # one application 
 cargo run -p santhra-cli -- live --translate --target-language id  # local EN→ID translation
 cargo run -p santhra-cli -- live --auto-language               # detect the spoken language
 cargo run -p santhra-cli -- live --vad                         # Silero VAD endpointing
+cargo run -p santhra-cli -- live --preset fast                 # recognition preset
 cargo run -p santhra-cli -- transcribe path/to/file.wav       # 16 kHz mono WAV
 cargo run -p santhra-cli -- transcribe-batch manifest.json    # JSONL batch
 ```
@@ -64,7 +66,8 @@ Live sessions save final segments to `~/.local/share/santhra/santhra.db` (or
 never touch the database.
 
 Other flags: `--no-partial`, `--max-lines <n>`, `--model-dir <path>`, `--threads <n>`,
-`--language <id>`, `--model <id>`, `--buffer-ms <n>`. Supported recognition languages: English,
+`--preset <fast|balanced|accurate>`, `--language <id>`, `--model <id>`, `--buffer-ms <n>`.
+Supported recognition languages: English,
 Mandarin Chinese, Spanish, Hindi, Indonesian, French, German, Japanese, Portuguese, Russian.
 Language IDs are passed to the selected model. `--language` and `--model` are still the fallback
 when `--auto-language` is inconclusive.
@@ -85,6 +88,26 @@ finalized twice. All audio still reaches ASR; only partial/final text from segme
 detected speech is suppressed. The threshold (0.1–0.9) and minimum silence (300–2000 ms) are
 configurable. VAD endpointing applies to streaming models only; offline Whisper/Paraformer keep
 their buffer-based decoding.
+
+### Recognition presets
+
+Desktop **Recognition → Recognition preset** and the CLI `--preset fast|balanced|accurate` pick a
+processing profile. A preset sets `chunk_ms`, `buffer_ms`, and `threads`, and prefers a matching
+model tier for the current language. The active model only changes when that tier model is already
+installed, so a preset never forces a download; if it is missing, Settings offers a download while
+the current model keeps running. Editing **Threads** manually switches the selector to Custom.
+
+| Preset | chunk_ms | buffer_ms | threads | Model tier | Trade-off |
+|---|---:|---:|---:|---|---|
+| Fast | 50 | 1000 | 2 | lightweight streaming model when available (Zipformer EN, Paraformer ZH online, Zipformer Multi 8-lang), otherwise Whisper Tiny | earliest partials and quicker offline finals, more decodes |
+| Balanced (default) | 100 | 2500 | 2 | the language's default model | unchanged from before presets |
+| Accurate | 200 | 4000 | 4 | Whisper Small multilingual | better accuracy, more RAM and slower offline finals; offline, so VAD is off |
+
+`chunk_ms` only controls batch/eval event granularity — the live path feeds capture chunks as they
+arrive. `buffer_ms` only affects offline models (Whisper, offline Paraformer); streaming models
+ignore it. Threads is a CPU/latency trade-off, not an accuracy knob. Presets never switch models
+mid-session, and language detection applies the preset tier to the detected language when that
+model is installed.
 
 `--translate` enables a bounded local translation worker using a downloaded Opus-MT CT2 model.
 Desktop live translation is **experimental and off by default**; turn on **Experimental: live
@@ -115,7 +138,7 @@ segment fields.
 Model management:
 
 ```bash
-cargo run -p santhra-cli -- models list [--language <id>] [--category <asr|translation|all>] [--json]
+cargo run -p santhra-cli -- models list [--language <id>] [--category <asr|translation|vad|all>] [--json]
 cargo run -p santhra-cli -- models download <id>
 cargo run -p santhra-cli -- models verify <id>
 cargo run -p santhra-cli -- models uninstall <id>

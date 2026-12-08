@@ -7,6 +7,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::asr::{AsrOptions, Events, ModelFiles, ModelKind, Transcriber};
 use crate::audio::{AppStream, Target};
 use crate::language_id::{DetectOptions, LanguageId, has_speech, stable_code, window_samples};
+use crate::preset::RecognitionPreset;
 use crate::translation::{
     LanguagePair, PARTIAL_DEBOUNCE_MS, PARTIAL_MAX_WORDS, SidecarProvider, TranslationJob,
     TranslationModelMetadata, TranslationQueue, TranslationUpdate, normalize_translation,
@@ -29,6 +30,8 @@ pub struct SessionOptions {
     pub detect_language: bool,
     /// Detection window in milliseconds.
     pub detection_window_ms: u32,
+    /// Preferred model tier for the configured or detected language, when installed.
+    pub preset: Option<RecognitionPreset>,
     /// End streaming segments with Silero VAD instead of sherpa's trailing-silence rules.
     pub vad_enabled: bool,
     pub vad_threshold: f32,
@@ -525,9 +528,17 @@ fn detect_language(rx: &mpsc::Receiver<Vec<f32>>, opts: &SessionOptions) -> Dete
             }
         }
     }
-    let model = code
+    let tier = code
         .as_deref()
-        .and_then(santhra_models::installed_model_for_whisper_code);
+        .and_then(santhra_models::speech_language_by_whisper_code)
+        .and_then(|language| {
+            opts.preset
+                .and_then(|preset| preset.installed_model_for(language.id))
+        });
+    let model = tier.or_else(|| {
+        code.as_deref()
+            .and_then(santhra_models::installed_model_for_whisper_code)
+    });
     let note = match (&code, &model) {
         (Some(_), Some(_)) => None,
         (Some(code), None) => Some(format!(
@@ -688,6 +699,7 @@ mod tests {
             language: None,
             detect_language: true,
             detection_window_ms: 3000,
+            preset: None,
             vad_enabled: false,
             vad_threshold: 0.5,
             vad_min_silence_ms: 800,
@@ -811,6 +823,7 @@ mod tests {
             language: None,
             detect_language: false,
             detection_window_ms: 3000,
+            preset: None,
             vad_enabled: false,
             vad_threshold: 0.5,
             vad_min_silence_ms: 800,

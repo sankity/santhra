@@ -47,6 +47,8 @@ pub struct Settings {
     pub language: Option<String>,
     pub model_id: Option<String>,
     pub model_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
     pub detect_language: bool,
     pub detection_window_ms: u32,
     pub vad_enabled: bool,
@@ -84,6 +86,7 @@ impl Default for Settings {
             language: Some("english".into()),
             model_id: Some("zipformer-en-20m".into()),
             model_kind: Some("zipformer".into()),
+            preset: Some("balanced".into()),
             detect_language: false,
             detection_window_ms: 3000,
             vad_enabled: false,
@@ -168,6 +171,26 @@ impl Settings {
             0.5
         };
         self.vad_min_silence_ms = self.vad_min_silence_ms.clamp(300, 2_000);
+        self.preset = match self
+            .preset
+            .as_deref()
+            .and_then(santhra_runtime::RecognitionPreset::parse)
+        {
+            Some(preset) => {
+                let profile = preset.profile();
+                (self.chunk_ms == profile.chunk_ms
+                    && self.buffer_ms == profile.buffer_ms
+                    && self.threads == profile.threads)
+                    .then(|| preset.as_str().to_owned())
+            }
+            None => {
+                let balanced = santhra_runtime::RecognitionPreset::Balanced.profile();
+                (self.chunk_ms == balanced.chunk_ms
+                    && self.buffer_ms == balanced.buffer_ms
+                    && self.threads == balanced.threads)
+                    .then(|| "balanced".to_owned())
+            }
+        };
         if self
             .language
             .as_deref()
@@ -250,6 +273,10 @@ impl Settings {
             language: whisper_language,
             detect_language: self.detect_language,
             detection_window_ms: self.detection_window_ms,
+            preset: self
+                .preset
+                .as_deref()
+                .and_then(santhra_runtime::RecognitionPreset::parse),
             vad_enabled: self.vad_enabled,
             vad_threshold: self.vad_threshold,
             vad_min_silence_ms: self.vad_min_silence_ms,
@@ -407,6 +434,55 @@ mod tests {
     }
 
     #[test]
+    fn preset_defaults_balanced_and_carries_options() {
+        let settings = Settings::default();
+        assert_eq!(settings.preset.as_deref(), Some("balanced"));
+        let options = settings.session_options();
+        assert_eq!(
+            options.preset,
+            Some(santhra_runtime::RecognitionPreset::Balanced)
+        );
+
+        let settings = Settings {
+            preset: Some("fast".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            settings.session_options().preset,
+            Some(santhra_runtime::RecognitionPreset::Fast)
+        );
+
+        let settings = Settings {
+            preset: None,
+            ..Default::default()
+        };
+        assert_eq!(settings.session_options().preset, None);
+    }
+
+    #[test]
+    fn preset_migrates_from_knobs() {
+        let dir = std::env::temp_dir().join(format!("santhra-preset-{}", std::process::id()));
+        let path = dir.join("config.toml");
+        fs::create_dir_all(&dir).expect("dir");
+        fs::write(&path, "threads = 3\n").expect("write custom");
+        let settings = Settings::load_from(&path);
+        assert_eq!(settings.preset, None);
+
+        fs::write(&path, "threads = 2\nchunk_ms = 100\nbuffer_ms = 2500\n").expect("write default");
+        let settings = Settings::load_from(&path);
+        assert_eq!(settings.preset.as_deref(), Some("balanced"));
+
+        fs::write(&path, "preset = \"turbo\"\n").expect("write unknown");
+        let settings = Settings::load_from(&path);
+        assert_eq!(settings.preset.as_deref(), Some("balanced"));
+
+        fs::write(&path, "preset = \"fast\"\n").expect("write stale preset");
+        let settings = Settings::load_from(&path);
+        assert_eq!(settings.preset, None);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn old_config_without_detection_fields_uses_defaults() {
         let dir = std::env::temp_dir().join(format!("santhra-lid-defaults-{}", std::process::id()));
         let path = dir.join("config.toml");
@@ -424,6 +500,7 @@ model_id = "zipformer-en-20m"
         assert!(!settings.vad_enabled);
         assert_eq!(settings.vad_threshold, 0.5);
         assert_eq!(settings.vad_min_silence_ms, 800);
+        assert_eq!(settings.preset.as_deref(), Some("balanced"));
         let _ = fs::remove_dir_all(dir);
     }
 

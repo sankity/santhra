@@ -12,7 +12,9 @@ use santhra_models::{
 };
 use santhra_models::{Progress, download_all};
 use santhra_runtime::Target;
-use santhra_runtime::{AsrOptions, ModelFiles, ModelKind, Transcriber};
+use santhra_runtime::{
+    AsrOptions, ModelFiles, ModelKind, PresetProfile, RecognitionPreset, Transcriber,
+};
 use santhra_runtime::{Message, Session, SessionOptions};
 use santhra_transcript::{CaptionConfig, CaptionSnapshot, Captions, SegmentStatus};
 use serde_json::{Value, json};
@@ -137,11 +139,19 @@ struct Common {
     #[arg(long, default_value = DEFAULT_MODEL_DIR)]
     model_dir: PathBuf,
 
-    #[arg(long, default_value_t = 100)]
-    chunk_ms: u32,
+    #[arg(
+        long,
+        default_value = "balanced",
+        value_parser = ["fast", "balanced", "accurate"],
+        help = "Recognition preset (sets chunk/buffer/threads; picks a matching installed model)"
+    )]
+    preset: String,
 
-    #[arg(long, default_value_t = 2)]
-    threads: i32,
+    #[arg(long, help = "Chunk size in ms; defaults to the preset value")]
+    chunk_ms: Option<u32>,
+
+    #[arg(long, help = "ASR threads; defaults to the preset value")]
+    threads: Option<i32>,
 
     #[arg(long, default_value = "cpu")]
     provider: String,
@@ -160,10 +170,9 @@ struct Common {
 
     #[arg(
         long,
-        default_value_t = 2500,
-        help = "Buffer size for offline models, in ms"
+        help = "Buffer size for offline models, in ms; defaults to the preset value"
     )]
-    buffer_ms: u32,
+    buffer_ms: Option<u32>,
 
     #[arg(
         long,
@@ -201,10 +210,28 @@ impl Common {
             }
             return Ok(Some(selected));
         }
+        if let Some(language) = self.language.as_deref()
+            && let Some((model, _)) = self.preset().installed_model_for(language)
+        {
+            return Ok(Some(model));
+        }
         self.language
             .as_deref()
             .map(|id| default_for_id(id).with_context(|| format!("unknown language id: {id}")))
             .transpose()
+    }
+
+    fn preset(&self) -> RecognitionPreset {
+        RecognitionPreset::parse(&self.preset).unwrap_or(RecognitionPreset::Balanced)
+    }
+
+    fn profile(&self) -> PresetProfile {
+        let base = self.preset().profile();
+        PresetProfile {
+            chunk_ms: self.chunk_ms.unwrap_or(base.chunk_ms),
+            buffer_ms: self.buffer_ms.unwrap_or(base.buffer_ms),
+            threads: self.threads.unwrap_or(base.threads),
+        }
     }
 
     fn model_dir(&self) -> Result<PathBuf> {
@@ -252,11 +279,12 @@ impl Common {
     }
 
     fn options(&self) -> AsrOptions {
+        let profile = self.profile();
         AsrOptions {
-            chunk_ms: self.chunk_ms,
-            threads: self.threads,
+            chunk_ms: profile.chunk_ms,
+            threads: profile.threads,
             provider: self.provider.clone(),
-            buffer_ms: self.buffer_ms,
+            buffer_ms: profile.buffer_ms,
             language: self.whisper_language(),
             ..AsrOptions::default()
         }
@@ -276,6 +304,7 @@ impl Common {
         detect_language: bool,
     ) -> Result<SessionOptions> {
         let language = self.whisper_language();
+        let profile = self.profile();
         let translation_model_id = language
             .as_deref()
             .and_then(|source| self.translation_model_id(source));
@@ -288,15 +317,16 @@ impl Common {
                 .map(|item| item.id.to_owned())
                 .unwrap_or_else(|| "custom".into()),
             save_transcripts: save,
-            chunk_ms: self.chunk_ms,
-            buffer_ms: self.buffer_ms,
+            chunk_ms: profile.chunk_ms,
+            buffer_ms: profile.buffer_ms,
             language,
             detect_language,
             detection_window_ms: santhra_runtime::language_id::DEFAULT_WINDOW_MS,
+            preset: Some(self.preset()),
             vad_enabled: false,
             vad_threshold: 0.5,
             vad_min_silence_ms: 800,
-            threads: self.threads,
+            threads: profile.threads,
             provider: self.provider.clone(),
             max_lines: self.max_lines,
             show_partial: !self.no_partial,
@@ -533,6 +563,7 @@ fn transcribe_batch(
             "type": "meta",
             "model_id": selected.map(|item| item.id).unwrap_or("custom"),
             "language": common.language,
+            "preset": common.preset().as_str(),
             "kind": common.model_kind().as_str(),
             "load_ms": load_ms,
             "sample_count": samples.len(),

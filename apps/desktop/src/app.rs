@@ -1019,6 +1019,17 @@ pub fn scene_recognition_vad(s: &mut State) {
     Shared::get().settings.lock().unwrap().vad_enabled = true;
 }
 
+/// Headless tooling scene: Accurate recognition preset.
+pub fn scene_recognition_accurate(s: &mut State) {
+    s.section = Section::Recognition;
+    let mut settings = Shared::get().settings.lock().unwrap();
+    settings.preset = Some("accurate".into());
+    let profile = santhra_runtime::RecognitionPreset::Accurate.profile();
+    settings.chunk_ms = profile.chunk_ms;
+    settings.buffer_ms = profile.buffer_ms;
+    settings.threads = profile.threads;
+}
+
 pub fn scene_appearance(s: &mut State) {
     s.section = Section::Appearance;
 }

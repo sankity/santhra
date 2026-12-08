@@ -1,6 +1,7 @@
 pub mod asr;
 pub mod audio;
 pub mod language_id;
+pub mod preset;
 pub mod session;
 pub mod translation;
 pub mod vad;
@@ -14,6 +15,7 @@ pub use audio::{
     to_mono,
 };
 pub use language_id::{DetectOptions, LanguageId, stable_code, window_samples};
+pub use preset::{PresetProfile, RecognitionPreset};
 pub use session::{Message, Session, SessionOptions};
 pub use translation::{
     LanguagePair, TranslationError, TranslationLifecycle, TranslationModelMetadata,

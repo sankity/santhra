@@ -45,6 +45,7 @@ fn main_spec() -> AppSpec<State> {
             ("recognition", app::scene_recognition),
             ("recognition-auto", app::scene_recognition_auto),
             ("recognition-vad", app::scene_recognition_vad),
+            ("recognition-accurate", app::scene_recognition_accurate),
             ("appearance", app::scene_appearance),
             ("about", app::scene_about),
             ("font-picker", app::scene_font_picker),
