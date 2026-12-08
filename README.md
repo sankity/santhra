@@ -25,8 +25,10 @@ Linux is the only target for now; Windows, macOS, and Android are planned.
   plus `pkg-config` on Debian/Ubuntu.
 - `libxkbcommon-dev` on Debian/Ubuntu (`libxkbcommon` on Arch) — Rune's desktop binary links
   `-lxkbcommon`, so the development package is needed to build `santhra-desktop`.
-- `pactl` (PipeWire/PulseAudio tools) for per-application stream enumeration. Without it the
-  application list is silently empty; sink capture still works.
+- `pactl` for per-application stream enumeration: `libpulse` on Arch, `pulseaudio-utils` on
+  Debian/Ubuntu (it talks to `pipewire-pulse`). Without it sink capture still works, the
+  application list is hidden, and the UI shows a notice explaining why. Inside a Flatpak
+  sandbox the app needs `--socket=pulseaudio` to reach PipeWire/PulseAudio.
 - Internet on the first build only: `sherpa-onnx-sys` downloads prebuilt native libraries and
   the speech model is fetched separately.
 

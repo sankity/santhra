@@ -42,6 +42,11 @@ pub trait AudioBackend {
         AudioFormat::WIRE
     }
     fn sources(&self) -> Vec<AudioSourceInfo>;
+    /// Runtime conditions that make `sources()` incomplete (e.g. a missing `pactl`).
+    /// Reflects the last `sources()` call.
+    fn notices(&self) -> Vec<String> {
+        Vec::new()
+    }
     fn open(&self, source: &AudioSource, stop: Arc<AtomicBool>) -> Result<AudioStream>;
 }
 

@@ -20,6 +20,8 @@ use super::{AudioSource, AudioStream, SAMPLE_RATE, Target, to_mono};
 
 pub struct PipeWire;
 
+static NOTICE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
 impl AudioBackend for PipeWire {
     fn capabilities(&self) -> AudioCapabilities {
         AudioCapabilities {
@@ -37,15 +39,25 @@ impl AudioBackend for PipeWire {
 
     fn sources(&self) -> Vec<AudioSourceInfo> {
         let mut sources = sink_sources();
-        sources.extend(list_apps().into_iter().map(|app| AudioSourceInfo {
-            label: if app.title.is_empty() {
-                app.app
-            } else {
-                format!("{} — {}", app.app, app.title)
-            },
-            source: Target::App(app.serial),
-        }));
+        let apps = list_apps();
+        *NOTICE.lock().unwrap() = apps.as_ref().err().cloned();
+        sources.extend(
+            apps.unwrap_or_default()
+                .into_iter()
+                .map(|app| AudioSourceInfo {
+                    label: if app.title.is_empty() {
+                        app.app
+                    } else {
+                        format!("{} — {}", app.app, app.title)
+                    },
+                    source: Target::App(app.serial),
+                }),
+        );
         sources
+    }
+
+    fn notices(&self) -> Vec<String> {
+        NOTICE.lock().unwrap().iter().cloned().collect()
     }
 
     fn open(&self, source: &AudioSource, stop: Arc<AtomicBool>) -> Result<AudioStream> {
@@ -78,24 +90,37 @@ struct AppStream {
 
 /// Application streams as seen by pipewire-pulse. `pactl` exposes `media.name`
 /// (the tab title) next to `object.serial`; registry globals do not.
-fn list_apps() -> Vec<AppStream> {
-    let Ok(output) = Command::new("pactl")
+fn list_apps() -> Result<Vec<AppStream>, String> {
+    let output = Command::new("pactl")
         .args(["-f", "json", "list", "sink-inputs"])
         .output()
-    else {
-        return Vec::new();
-    };
+        .map_err(|err| pactl_unavailable(&err))?;
     if !output.status.success() {
-        return Vec::new();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let detail = stderr.lines().next().unwrap_or("").trim();
+        return Err(if detail.is_empty() {
+            format!("pactl list sink-inputs failed: {}", output.status)
+        } else {
+            format!(
+                "pactl list sink-inputs failed: {} ({detail})",
+                output.status
+            )
+        });
     }
     parse_apps(&String::from_utf8_lossy(&output.stdout))
 }
 
-fn parse_apps(json: &str) -> Vec<AppStream> {
-    let Ok(items) = serde_json::from_str::<Vec<Value>>(json) else {
-        return Vec::new();
-    };
-    items
+fn pactl_unavailable(err: &std::io::Error) -> String {
+    format!(
+        "pactl unavailable ({err}); application streams are hidden \
+         (install pulseaudio-utils or pipewire-pulse)"
+    )
+}
+
+fn parse_apps(json: &str) -> Result<Vec<AppStream>, String> {
+    let items = serde_json::from_str::<Vec<Value>>(json)
+        .map_err(|_| "pactl returned unexpected JSON".to_owned())?;
+    Ok(items
         .iter()
         .filter_map(|item| {
             let props = item.get("properties");
@@ -122,7 +147,7 @@ fn parse_apps(json: &str) -> Vec<AppStream> {
                 title: text("media.name"),
             })
         })
-        .collect()
+        .collect())
 }
 
 fn run(
@@ -405,12 +430,36 @@ mod tests {
               {"index":1213,"properties":{"object.serial":"1213","application.name":"ExampleApp","media.name":"Example tab title"}},
               {"index":1288,"properties":{"object.serial":"1288","node.name":"player","media.name":"clip"}}
             ]"#,
-        );
+        )
+        .unwrap();
         assert_eq!(apps.len(), 2, "entries without object.serial are skipped");
         assert_eq!(apps[0].serial, 1213);
         assert_eq!(apps[0].app, "ExampleApp");
         assert_eq!(apps[0].title, "Example tab title");
         assert_eq!(apps[1].app, "player");
+    }
+
+    #[test]
+    fn parse_apps_reports_bad_json() {
+        assert!(parse_apps("nope").is_err());
+    }
+
+    #[test]
+    fn missing_pactl_is_a_notice() {
+        let notice = pactl_unavailable(&std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "missing",
+        ));
+        assert!(notice.contains("pactl"), "{notice}");
+        assert!(notice.contains("application streams"), "{notice}");
+    }
+
+    #[test]
+    fn pipewire_capabilities() {
+        let capabilities = super::super::backend().capabilities();
+        assert_eq!(capabilities.platform, "pipewire");
+        assert!(capabilities.app_streams);
+        assert!(!capabilities.microphone);
     }
 
     #[test]

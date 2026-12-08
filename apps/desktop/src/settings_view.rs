@@ -53,13 +53,18 @@ pub(crate) fn recognition_body(
     narrow: bool,
 ) -> El {
     let shared = Shared::get();
-    let targets = {
-        let mut guard = shared.targets.lock().unwrap();
-        if guard.is_none() {
-            *guard = Some(santhra_runtime::list_sources());
-        }
-        guard.clone().unwrap_or_default()
+    let (targets, notices, loading) = {
+        let targets = shared.targets.lock().unwrap().clone();
+        let notices = shared.source_notices.lock().unwrap().clone();
+        let loading = shared
+            .sources_loading
+            .load(std::sync::atomic::Ordering::Relaxed);
+        (targets, notices, loading)
     };
+    if targets.is_none() && !loading {
+        crate::app::refresh_sources();
+    }
+    let targets = targets.unwrap_or_default();
     let active = settings.model_id.as_deref().and_then(entry);
     let pending = s.pending_model.and_then(entry);
     let target = pending
@@ -719,14 +724,29 @@ pub(crate) fn recognition_body(
     }
     let translation_card = translation_card.build(kit);
 
-    let audio = Card::new()
-        .title("Audio", None)
-        .child(
-            Field::new()
-                .label("Audio source")
-                .control(source_picker)
-                .build(kit),
-        )
+    let mut audio = Card::new().title("Audio", None).child(
+        Field::new()
+            .label("Audio source")
+            .control(source_picker)
+            .build(kit),
+    );
+    if loading {
+        audio = audio.child(
+            text("Refreshing audio sources…")
+                .wrap()
+                .font(kit.ty.small)
+                .color(kit.c.text_muted),
+        );
+    }
+    for notice in &notices {
+        audio = audio.child(
+            text(notice.clone())
+                .wrap()
+                .font(kit.ty.small)
+                .color(kit.c.text_muted),
+        );
+    }
+    let audio = audio
         .child(
             row().child(
                 Button::new("Refresh model check")
@@ -1028,6 +1048,30 @@ pub(crate) fn about_body(kit: &Kit) -> El {
                 .wrap()
                 .font(kit.ty.body)
                 .color(kit.c.text_muted),
+        )
+        .child(
+            text({
+                let caps = santhra_runtime::backend().capabilities();
+                let mut parts = Vec::new();
+                if caps.default_sink {
+                    parts.push("system audio");
+                }
+                if caps.sinks {
+                    parts.push("sinks");
+                }
+                if caps.app_streams {
+                    parts.push("per-app streams");
+                }
+                parts.push(if caps.microphone {
+                    "microphone"
+                } else {
+                    "microphone off"
+                });
+                format!("Audio: {} — {}", caps.platform, parts.join(", "))
+            })
+            .wrap()
+            .font(kit.ty.small)
+            .color(kit.c.text_muted),
         )
         .child(
             text(format!("Config: {}", Settings::path().display()))

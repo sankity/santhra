@@ -97,8 +97,16 @@ pub fn backend() -> &'static dyn AudioBackend {
 }
 
 pub fn spawn(target: Target, stop: Arc<AtomicBool>) -> Result<Capture> {
-    let target = resolve_target(target, &list_sources());
+    let target = match target {
+        Target::App(_) => resolve_target(target, &list_sources()),
+        other => other,
+    };
     backend().open(&target, stop)
+}
+
+/// Runtime notices from the last source enumeration (see [`AudioBackend::notices`]).
+pub fn source_notices() -> Vec<String> {
+    backend().notices()
 }
 
 /// Enumerate capture sources; bounded so a stuck server cannot hang callers.

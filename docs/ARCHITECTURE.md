@@ -9,7 +9,7 @@ documentation is in `README.md`. This is the only developer document.
 |---|---:|---|---|---|---:|
 | `santhra-models` | 1696 | Modules `catalog` + `download` + `device`: catalog with RAM estimates, language metadata, language-ID/VAD helpers, device probe + model-fit recommendations, data-dir resolution, SHA256 verification, HTTPS downloads (`download_all`, `Progress`) | `santhra-runtime`, `santhra-transcript`, CLI, desktop | `anyhow`, `sha2`, `ureq` | 19 |
 | `santhra-transcript` | 1973 | Modules `caption`, `domain`, `export`, `storage`: timed captions + translation fields, transcript types, `Storage`/FTS5, 5 export formats | `santhra-runtime`, CLI, desktop | `santhra-models`, `serde`, `serde_json`, `rusqlite` (bundled) | 39 |
-| `santhra-runtime` | 3991 | Modules `audio`, `asr`, `language_id`, `preset`, `vad`, `session`, `translation`: Audio Core boundary (`AudioBackend`, `AudioCapabilities`, `AudioFormat`, `AudioSourceInfo`) over a PipeWire backend, sherpa-onnx ASR, start-of-session language detection, recognition presets (knobs + model tier), Silero VAD endpointing, translation queue/sidecar client, session threading, `Session`, `SessionOptions`, `Message` | CLI, desktop | `santhra-models`, `santhra-transcript`, `pipewire`, `sherpa-onnx` | 51 |
+| `santhra-runtime` | 4053 | Modules `audio`, `asr`, `language_id`, `preset`, `vad`, `session`, `translation`: Audio Core boundary (`AudioBackend`, `AudioCapabilities`, `AudioFormat`, `AudioSourceInfo`) over a PipeWire backend, sherpa-onnx ASR, start-of-session language detection, recognition presets (knobs + model tier), Silero VAD endpointing, translation queue/sidecar client, session threading, `Session`, `SessionOptions`, `Message` | CLI, desktop | `santhra-models`, `santhra-transcript`, `pipewire`, `sherpa-onnx` | 54 |
 | `santhra-cli` | 951 | `live` (with `--no-save`, `--auto-language`, `--vad`, `--preset`), `transcribe`, `transcribe-batch` (timing + streaming fields), `models *` (RAM + device fit), `history list`, `export` | end users | all three crates, `clap`, `serde_json` | via scripts |
 | `santhra-desktop` | 4429 | Rune UI, settings, recognition presets, device-fit warnings, overlay, pickers, history/search, export/copy, edit/bookmark/selection/notes | end users | all three crates, `rune` (`native-file-dialog`), `rune-kit`, `toml` | 22 |
 
@@ -108,7 +108,7 @@ Platform-specific dependencies:
 | Dependency | Scope | Notes |
 |---|---|---|
 | `pipewire` / `pipewire-sys` | Linux only | bindgen at build time |
-| `pactl` | Linux runtime | app enumeration; missing binary → silently empty list |
+| `pactl` | Linux runtime | app enumeration; missing binary → notice, sinks still listed |
 | `rune`, `rune-kit` | desktop only | git rev `dd91cc3`; desktop links `-lxkbcommon` |
 | `sherpa-onnx-sys` | all ASR consumers | downloads native libs into `target/sherpa-onnx-prebuilt` |
 | `ureq` | `santhra-models::download` | HTTPS model downloads |
@@ -521,8 +521,9 @@ Bookmark; Export still renders the entire transcript. Session notes are edited i
 Still missing: punctuation and speaker diarization. Translation is implemented but experimental.
 Live mid-session model switching is deferred. Mac/Windows/Android audio is Phase 4–6.
 
-`start_on_launch` is stored and toggled but never read. `list_sources()` blocks up to 2 s on
-the UI thread. The overlay uses a transparent `WindowSpec`, not `rune::Overlay`.
+`start_on_launch` is stored and toggled but never read. `list_sources()` still blocks up to 2 s
+for CLI/session callers (the desktop enumerates off the UI thread). The overlay uses a
+transparent `WindowSpec`, not `rune::Overlay`.
 `models list` defaults to `--category asr`, so translation checkpoints cannot break the evaluator.
 
 ## 7. Decisions
@@ -610,5 +611,15 @@ live in `santhra-runtime`; `catalog`, `download` live in `santhra-models`.
     session reports `Failed` with the last error. `Message::Fallback` carries the mid-session
     fallback, while `Session::fell_back()` remains about start-time resolution. Each reopen gets
     a fresh capture queue and drop counter.
+14. **Audio enumeration and capabilities (Phase 4.2).** `pactl` is a declared runtime dependency
+    (`libpulse` on Arch, `pulseaudio-utils` on Debian, Flatpak `--socket=pulseaudio`): a missing
+    or failing `pactl` hides app streams but keeps sinks, and the reason is surfaced through
+    `AudioBackend::notices()` instead of an unexplained empty list. `capabilities()` describes
+    what the backend supports; `notices()` describes what is broken right now. Desktop
+    enumeration runs off the UI thread (`refresh_sources`, guarded by `sources_loading`) and
+    keeps the previous list while refreshing; it refreshes whenever the Recognition page or
+    model check is opened. `spawn()` only enumerates for `Target::App`, so Start no longer waits
+    up to 2 s for default/sink targets. Probe result: a paused `pw-play` stream stays listed in
+    `pactl -f json list sink-inputs`, so the picker shows paused app streams too.
 
 

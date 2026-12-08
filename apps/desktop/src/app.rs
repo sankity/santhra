@@ -48,6 +48,8 @@ pub struct Shared {
     pub wakers: Mutex<Vec<(&'static str, Waker)>>,
     pub overlay: Mutex<Option<WindowHandle>>,
     pub targets: Mutex<Option<Vec<santhra_runtime::AudioSourceInfo>>>,
+    pub source_notices: Mutex<Vec<String>>,
+    pub sources_loading: AtomicBool,
     pub model_ok: AtomicBool,
     pub running: AtomicBool,
     pub font: Mutex<FontChoice>,
@@ -74,6 +76,8 @@ impl Shared {
                 wakers: Mutex::new(Vec::new()),
                 overlay: Mutex::new(None),
                 targets: Mutex::new(None),
+                source_notices: Mutex::new(Vec::new()),
+                sources_loading: AtomicBool::new(false),
                 model_ok: AtomicBool::new(model_ok),
                 running: AtomicBool::new(false),
                 repaint_until: Mutex::new(None),
@@ -441,12 +445,27 @@ pub fn toggle_overlay(s: &mut State) {
     let _ = s;
 }
 
+pub fn refresh_sources() {
+    let shared = Shared::get();
+    if shared.sources_loading.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    std::thread::spawn(move || {
+        let sources = santhra_runtime::list_sources();
+        let notices = santhra_runtime::source_notices();
+        *shared.targets.lock().unwrap() = Some(sources);
+        *shared.source_notices.lock().unwrap() = notices;
+        shared.sources_loading.store(false, Ordering::Release);
+        shared.publish();
+    });
+}
+
 pub fn refresh_model(s: &mut State) {
     let shared = Shared::get();
     let settings = shared.settings();
     let ok = model_ready(&settings);
     shared.model_ok.store(ok, Ordering::Relaxed);
-    *shared.targets.lock().unwrap() = Some(santhra_runtime::list_sources());
+    refresh_sources();
     shared.publish();
     let _ = s;
 }
@@ -635,7 +654,7 @@ fn nav_row(label: &str, icon: &'static Icon, section: Section, s: &State, kit: &
         .selected(s.section == section)
         .on_select(move |s: &mut State, tx: &mut Tx| {
             if section == Section::Recognition {
-                *Shared::get().targets.lock().unwrap() = Some(santhra_runtime::list_sources());
+                refresh_sources();
             }
             if section == Section::History {
                 s.history.dirty = true;

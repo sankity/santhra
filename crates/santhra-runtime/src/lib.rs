@@ -12,7 +12,7 @@ pub use asr::{
 };
 pub use audio::{
     AudioBackend, AudioCapabilities, AudioFormat, AudioSource, AudioSourceInfo, AudioStream,
-    Capture, Target, backend, list_sources, resolve_target, spawn, to_mono,
+    Capture, Target, backend, list_sources, resolve_target, source_notices, spawn, to_mono,
 };
 pub use language_id::{DetectOptions, LanguageId, stable_code, window_samples};
 pub use preset::{PresetProfile, RecognitionPreset};

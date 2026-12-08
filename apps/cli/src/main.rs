@@ -698,6 +698,9 @@ fn live(
     options.vad_threshold = vad_threshold;
     options.vad_min_silence_ms = vad_min_silence_ms;
     let session = Session::start(options)?;
+    for notice in santhra_runtime::source_notices() {
+        eprintln!("audio: {notice}");
+    }
     let mut printer = Printer::default();
     for message in session.messages() {
         match message {
