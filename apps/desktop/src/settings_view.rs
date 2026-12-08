@@ -56,7 +56,7 @@ pub(crate) fn recognition_body(
     let targets = {
         let mut guard = shared.targets.lock().unwrap();
         if guard.is_none() {
-            *guard = Some(santhra_runtime::list_targets());
+            *guard = Some(santhra_runtime::list_sources());
         }
         guard.clone().unwrap_or_default()
     };
@@ -267,19 +267,11 @@ pub(crate) fn recognition_body(
     .build(kit, overlays);
 
     let mut source_options = vec![ComboboxOption::new("default", "Default sink")];
-    for sink in &targets.sinks {
+    for source in &targets {
         source_options.push(ComboboxOption::new(
-            sink.name.clone(),
-            sink.description.clone(),
+            source.source.key().unwrap_or_else(|| "default".into()),
+            source.label.clone(),
         ));
-    }
-    for app in &targets.apps {
-        let label = if app.title.is_empty() {
-            app.app.clone()
-        } else {
-            format!("{} — {}", app.app, app.title)
-        };
-        source_options.push(ComboboxOption::new(format!("app:{}", app.serial), label));
     }
     if let Some(current) = settings.target.as_deref()
         && !source_options.iter().any(|option| option.id == current)

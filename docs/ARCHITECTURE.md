@@ -9,7 +9,7 @@ documentation is in `README.md`. This is the only developer document.
 |---|---:|---|---|---|---:|
 | `santhra-models` | 1696 | Modules `catalog` + `download` + `device`: catalog with RAM estimates, language metadata, language-ID/VAD helpers, device probe + model-fit recommendations, data-dir resolution, SHA256 verification, HTTPS downloads (`download_all`, `Progress`) | `santhra-runtime`, `santhra-transcript`, CLI, desktop | `anyhow`, `sha2`, `ureq` | 19 |
 | `santhra-transcript` | 1973 | Modules `caption`, `domain`, `export`, `storage`: timed captions + translation fields, transcript types, `Storage`/FTS5, 5 export formats | `santhra-runtime`, CLI, desktop | `santhra-models`, `serde`, `serde_json`, `rusqlite` (bundled) | 39 |
-| `santhra-runtime` | 3478 | Modules `audio`, `asr`, `language_id`, `preset`, `vad`, `session`, `translation`: PipeWire capture, sherpa-onnx ASR, start-of-session language detection, recognition presets (knobs + model tier), Silero VAD endpointing, translation queue/sidecar client, session threading, `Session`, `SessionOptions`, `Message` | CLI, desktop | `santhra-models`, `santhra-transcript`, `pipewire`, `sherpa-onnx` | 38 |
+| `santhra-runtime` | 3735 | Modules `audio`, `asr`, `language_id`, `preset`, `vad`, `session`, `translation`: Audio Core boundary (`AudioBackend`, `AudioCapabilities`, `AudioFormat`, `AudioSourceInfo`) over a PipeWire backend, sherpa-onnx ASR, start-of-session language detection, recognition presets (knobs + model tier), Silero VAD endpointing, translation queue/sidecar client, session threading, `Session`, `SessionOptions`, `Message` | CLI, desktop | `santhra-models`, `santhra-transcript`, `pipewire`, `sherpa-onnx` | 47 |
 | `santhra-cli` | 951 | `live` (with `--no-save`, `--auto-language`, `--vad`, `--preset`), `transcribe`, `transcribe-batch` (timing + streaming fields), `models *` (RAM + device fit), `history list`, `export` | end users | all three crates, `clap`, `serde_json` | via scripts |
 | `santhra-desktop` | 4429 | Rune UI, settings, recognition presets, device-fit warnings, overlay, pickers, history/search, export/copy, edit/bookmark/selection/notes | end users | all three crates, `rune` (`native-file-dialog`), `rune-kit`, `toml` | 22 |
 
@@ -250,19 +250,22 @@ impl Transcriber {
 ### Design sketches (not compiled; implemented with their phase)
 
 ```rust
-// Audio — Phase 4, with audio-core
+// Audio — implemented in Phase 4.1 (SAN-28); backends are modules, not crates
 pub trait AudioBackend {
     fn capabilities(&self) -> AudioCapabilities;
-    fn sources(&self) -> anyhow::Result<Vec<AudioSourceInfo>>;
-    fn open(&self, source: &AudioSourceInfo) -> anyhow::Result<AudioStream>;
+    fn format(&self) -> AudioFormat;
+    fn sources(&self) -> Vec<AudioSourceInfo>;
+    fn open(&self, source: &AudioSource, stop: Arc<AtomicBool>) -> anyhow::Result<AudioStream>;
 }
 pub struct AudioCapabilities {
-    pub system_audio: bool,
-    pub per_application: bool,
+    pub platform: &'static str,
+    pub default_sink: bool,
+    pub sinks: bool,
+    pub app_streams: bool,
     pub microphone: bool,
-    pub resampling: bool,
 }
-// AudioStream must use a bounded queue and expose a dropped-frame counter.
+// AudioFormat::WIRE is 16 kHz mono f32. AudioStream is a bounded queue (64 chunks)
+// plus a dropped-chunk counter; the source label is computed by the backend.
 ```
 
 `santhra-runtime::translation` (compiled in Phase 2.1):
@@ -504,7 +507,7 @@ Bookmark; Export still renders the entire transcript. Session notes are edited i
 
 | Coupling | Impact | Disposition |
 |---|---|---|
-| `santhra-runtime::audio` is Linux/PipeWire only | workspace cannot compile on Windows/macOS | Phase 4 |
+| `santhra-runtime::audio` has one real backend (PipeWire) behind `AudioBackend` | macOS/Windows compile against the `unsupported` backend: `sources()` is empty and `open()` fails with a clear error | Phase 4 (SAN-12/21/11) |
 | `settings.rs` → `rune::Color`, `rune_kit::Hsv`, `santhra_runtime::Target`, `santhra_runtime::SessionOptions` | settings not reusable by CLI/Android | phase 5+, see Decisions |
 | Legacy `Language` (4) beside `SpeechLanguage` (10) in the catalog | registry refactor for categories/translation | Phase 2/3 |
 | `chunk_ms` now flows from `SessionOptions`/`Settings` | presets set it together with `buffer_ms` and `threads` | done in 3.3 |
@@ -518,7 +521,7 @@ Bookmark; Export still renders the entire transcript. Session notes are edited i
 Still missing: punctuation and speaker diarization. Translation is implemented but experimental.
 Live mid-session model switching is deferred. Mac/Windows/Android audio is Phase 4–6.
 
-`start_on_launch` is stored and toggled but never read. `list_targets()` blocks up to 2 s on
+`start_on_launch` is stored and toggled but never read. `list_sources()` blocks up to 2 s on
 the UI thread. The overlay uses a transparent `WindowSpec`, not `rune::Overlay`.
 `models list` defaults to `--category asr`, so translation checkpoints cannot break the evaluator.
 
@@ -535,7 +538,9 @@ live in `santhra-runtime`; `catalog`, `download` live in `santhra-models`.
    design notes, not compiled code.
 2. **Provider boundaries (Phase 0).** The current concrete types are the boundary: ASR =
    `santhra-runtime::asr`, audio = `santhra-runtime::audio`. Add `TranslationProvider`, `AudioBackend`, and
-   transcript traits only with their phases and first consumer. No single-implementation traits.
+   transcript traits only with their phases and first consumer. No single-implementation traits:
+   `AudioBackend` landed in 4.1 with the PipeWire backend, an `unsupported` platform backend and
+   a test-only fake stream.
 3. **Settings stay in `santhra-desktop` (Phase 0).** Extraction requires: colours handled as
    plain hex outside the UI (already persisted as hex), `SessionOptions` moved to
    `santhra-runtime`, and a real second reader of the config file.

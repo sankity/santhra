@@ -11,8 +11,8 @@ pub use asr::{
     transcribe_with,
 };
 pub use audio::{
-    AppStream, Capture, Sink, Target, Targets, list_sinks, list_targets, resolve_target, spawn,
-    to_mono,
+    AudioBackend, AudioCapabilities, AudioFormat, AudioSource, AudioSourceInfo, AudioStream,
+    Capture, Target, backend, list_sources, resolve_target, spawn, to_mono,
 };
 pub use language_id::{DetectOptions, LanguageId, stable_code, window_samples};
 pub use preset::{PresetProfile, RecognitionPreset};

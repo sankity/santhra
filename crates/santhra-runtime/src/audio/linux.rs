@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::process::Command;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
@@ -11,79 +11,69 @@ use pw::properties::properties;
 use pw::spa;
 use pw::stream::StreamState;
 use serde_json::Value;
-use spa::param::audio::{AudioFormat, AudioInfoRaw};
+use spa::param::audio::{AudioFormat as SpaFormat, AudioInfoRaw};
 use spa::param::format::{MediaSubtype, MediaType};
 use spa::param::format_utils;
 
-pub const SAMPLE_RATE: u32 = 16_000;
-const QUEUE_CHUNKS: usize = 64;
+use super::core::{AudioBackend, AudioCapabilities, AudioFormat, AudioSourceInfo, stream};
+use super::{AudioSource, AudioStream, SAMPLE_RATE, Target, to_mono};
 
-pub struct Capture {
-    pub rx: mpsc::Receiver<Vec<f32>>,
-    pub dropped: Arc<AtomicU64>,
-}
+pub struct PipeWire;
 
-/// What a capture stream listens to.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Target {
-    /// Default sink monitor (whole system mix).
-    Default,
-    /// A specific sink's monitor, by `node.name`.
-    Sink(String),
-    /// A single application stream, by `object.serial` (one browser tab, one app).
-    App(u32),
-}
+impl AudioBackend for PipeWire {
+    fn capabilities(&self) -> AudioCapabilities {
+        AudioCapabilities {
+            platform: "pipewire",
+            default_sink: true,
+            sinks: true,
+            app_streams: true,
+            microphone: false,
+        }
+    }
 
-impl Target {
-    /// Decode the `settings.target` / CLI string form. Absent = default sink.
-    pub fn from_key(key: Option<&str>) -> Target {
-        match key {
-            None => Target::Default,
-            Some(key) => match key.strip_prefix("app:") {
-                Some(serial) => match serial.parse() {
-                    Ok(serial) => Target::App(serial),
-                    Err(_) => Target::Sink(key.to_owned()),
-                },
-                None => Target::Sink(key.to_owned()),
+    fn format(&self) -> AudioFormat {
+        AudioFormat::WIRE
+    }
+
+    fn sources(&self) -> Vec<AudioSourceInfo> {
+        let mut sources = sink_sources();
+        sources.extend(list_apps().into_iter().map(|app| AudioSourceInfo {
+            label: if app.title.is_empty() {
+                app.app
+            } else {
+                format!("{} — {}", app.app, app.title)
             },
-        }
+            source: Target::App(app.serial),
+        }));
+        sources
     }
 
-    /// Encode back to the string form (`None` for the default sink).
-    pub fn key(&self) -> Option<String> {
-        match self {
-            Target::Default => None,
-            Target::Sink(name) => Some(name.clone()),
-            Target::App(serial) => Some(format!("app:{serial}")),
-        }
-    }
+    fn open(&self, source: &AudioSource, stop: Arc<AtomicBool>) -> Result<AudioStream> {
+        let (tx, capture) = stream();
+        let dropped = capture.dropped.clone();
+        let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
 
-    /// The sink this target captures; `None` for the default sink and app streams.
-    pub fn sink_name(&self) -> Option<&str> {
-        match self {
-            Target::Sink(name) => Some(name),
-            _ => None,
-        }
+        let target = source.clone();
+        std::thread::Builder::new()
+            .name("pipewire-capture".into())
+            .spawn(move || {
+                if let Err(err) = run(tx, dropped, target, stop, ready_tx.clone()) {
+                    let _ = ready_tx.send(Err(err.to_string()));
+                }
+            })?;
+
+        ready_rx
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(|_| anyhow!("pipewire capture did not start within 5 s"))?
+            .map_err(|err| anyhow!("pipewire: {err}"))?;
+        Ok(capture)
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AppStream {
-    pub serial: u32,
-    pub app: String,
-    pub title: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Sink {
-    pub name: String,
-    pub description: String,
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct Targets {
-    pub sinks: Vec<Sink>,
-    pub apps: Vec<AppStream>,
+struct AppStream {
+    serial: u32,
+    app: String,
+    title: String,
 }
 
 /// Application streams as seen by pipewire-pulse. `pactl` exposes `media.name`
@@ -135,40 +125,9 @@ fn parse_apps(json: &str) -> Vec<AppStream> {
         .collect()
 }
 
-/// An app target that no longer exists falls back to the default sink.
-pub fn resolve_target(target: Target, apps: &[AppStream]) -> Target {
-    match target {
-        Target::App(serial) if apps.iter().any(|app| app.serial == serial) => Target::App(serial),
-        Target::App(_) => Target::Default,
-        other => other,
-    }
-}
-
-pub fn spawn(target: Target, stop: Arc<AtomicBool>) -> Result<Capture> {
-    let target = resolve_target(target, &list_targets().apps);
-    let (tx, rx) = mpsc::sync_channel(QUEUE_CHUNKS);
-    let dropped = Arc::new(AtomicU64::new(0));
-    let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
-
-    let thread_dropped = dropped.clone();
-    std::thread::Builder::new()
-        .name("pipewire-capture".into())
-        .spawn(move || {
-            if let Err(err) = run(tx, thread_dropped, target, stop, ready_tx.clone()) {
-                let _ = ready_tx.send(Err(err.to_string()));
-            }
-        })?;
-
-    ready_rx
-        .recv_timeout(Duration::from_secs(5))
-        .map_err(|_| anyhow!("pipewire capture did not start within 5 s"))?
-        .map_err(|err| anyhow!("pipewire: {err}"))?;
-    Ok(Capture { rx, dropped })
-}
-
 fn run(
     tx: mpsc::SyncSender<Vec<f32>>,
-    dropped: Arc<AtomicU64>,
+    dropped: Arc<std::sync::atomic::AtomicU64>,
     target: Target,
     stop: Arc<AtomicBool>,
     ready: mpsc::Sender<Result<(), String>>,
@@ -253,7 +212,7 @@ fn run(
         .register()?;
 
     let mut audio_info = AudioInfoRaw::new();
-    audio_info.set_format(AudioFormat::F32LE);
+    audio_info.set_format(SpaFormat::F32LE);
     audio_info.set_rate(SAMPLE_RATE);
     audio_info.set_channels(1);
     let object = pw::spa::pod::Object {
@@ -290,38 +249,24 @@ fn run(
     Ok(())
 }
 
-/// Enumerate capture targets: sinks and application streams.
-pub fn list_targets() -> Targets {
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = tx.send(enumerate_targets());
-    });
-    rx.recv_timeout(Duration::from_secs(2)).unwrap_or_default()
-}
-
-/// Sinks only; kept for callers/tests that predate application streams.
-pub fn list_sinks() -> Vec<Sink> {
-    list_targets().sinks
-}
-
-fn enumerate_targets() -> Targets {
+fn sink_sources() -> Vec<AudioSourceInfo> {
     let Ok(mainloop) = pw::main_loop::MainLoopRc::new(None) else {
-        return Targets::default();
+        return Vec::new();
     };
     let Ok(context) = pw::context::ContextRc::new(&mainloop, None) else {
-        return Targets::default();
+        return Vec::new();
     };
     let Ok(core) = context.connect_rc(None) else {
-        return Targets::default();
+        return Vec::new();
     };
     let Ok(registry) = core.get_registry() else {
-        return Targets::default();
+        return Vec::new();
     };
     let Ok(pending) = core.sync(0) else {
-        return Targets::default();
+        return Vec::new();
     };
 
-    let targets = Rc::new(RefCell::new(Targets::default()));
+    let sources = Rc::new(RefCell::new(Vec::new()));
     let done = Rc::new(Cell::new(false));
 
     let _core_listener = core
@@ -341,7 +286,7 @@ fn enumerate_targets() -> Targets {
     let _registry_listener = registry
         .add_listener_local()
         .global({
-            let targets = targets.clone();
+            let sources = sources.clone();
             move |global| {
                 let Some(props) = global.props else { return };
                 if let Some("Audio/Sink") = props.get(*pw::keys::MEDIA_CLASS) {
@@ -352,9 +297,9 @@ fn enumerate_targets() -> Targets {
                         .get(*pw::keys::NODE_DESCRIPTION)
                         .or_else(|| props.get(*pw::keys::NODE_NICK))
                         .unwrap_or(name);
-                    targets.borrow_mut().sinks.push(Sink {
-                        name: name.to_string(),
-                        description: description.to_string(),
+                    sources.borrow_mut().push(AudioSourceInfo {
+                        source: Target::Sink(name.to_string()),
+                        label: description.to_string(),
                     });
                 }
             }
@@ -362,67 +307,13 @@ fn enumerate_targets() -> Targets {
         .register();
 
     mainloop.run();
-    let mut targets = targets.borrow().clone();
     let _ = done.get();
-    targets.apps = list_apps();
-    targets
-}
-
-pub fn to_mono(bytes: &[u8], channels: usize) -> Vec<f32> {
-    let samples: Vec<f32> = bytes
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|b| f32::from_le_bytes(*b))
-        .collect();
-    let channels = channels.max(1);
-    if channels == 1 {
-        return samples;
-    }
-    samples
-        .chunks(channels)
-        .map(|frame| frame.iter().sum::<f32>() / frame.len() as f32)
-        .collect()
+    sources.borrow().clone()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn f32_bytes(values: &[f32]) -> Vec<u8> {
-        values.iter().flat_map(|v| v.to_le_bytes()).collect()
-    }
-
-    #[test]
-    fn to_mono_passthrough_and_average() {
-        assert_eq!(to_mono(&f32_bytes(&[0.5, -0.5]), 1), vec![0.5, -0.5]);
-        let stereo = f32_bytes(&[0.5, -0.5, 1.0, 0.0]);
-        assert_eq!(to_mono(&stereo, 2), vec![0.0, 0.5]);
-    }
-
-    #[test]
-    fn to_mono_ignores_trailing_partial_sample() {
-        assert_eq!(
-            to_mono(&[1, 2, 3, 4, 5], 1),
-            vec![f32::from_le_bytes([1, 2, 3, 4])]
-        );
-    }
-
-    #[test]
-    fn target_key_roundtrip() {
-        assert_eq!(Target::from_key(None), Target::Default);
-        assert_eq!(
-            Target::from_key(Some("default")),
-            Target::Sink("default".into())
-        );
-        assert_eq!(Target::key(&Target::Default), None);
-        for target in [Target::Sink("test-sink".into()), Target::App(645)] {
-            assert_eq!(Target::from_key(target.key().as_deref()), target);
-        }
-        assert_eq!(Target::App(645).key().as_deref(), Some("app:645"));
-        assert_eq!(Target::Sink("s".into()).sink_name(), Some("s"));
-        assert_eq!(Target::Default.sink_name(), None);
-    }
 
     #[test]
     fn parses_app_streams_from_pactl() {
@@ -434,50 +325,26 @@ mod tests {
             ]"#,
         );
         assert_eq!(apps.len(), 2, "entries without object.serial are skipped");
-        assert_eq!(
-            apps[0],
-            AppStream {
-                serial: 1213,
-                app: "ExampleApp".into(),
-                title: "Example tab title".into(),
-            }
-        );
+        assert_eq!(apps[0].serial, 1213);
+        assert_eq!(apps[0].app, "ExampleApp");
+        assert_eq!(apps[0].title, "Example tab title");
         assert_eq!(apps[1].app, "player");
     }
 
     #[test]
-    fn resolve_missing_app_falls_back_to_default() {
-        let apps = vec![AppStream {
-            serial: 645,
-            app: "ExampleApp".into(),
-            title: "a".into(),
-        }];
-        assert_eq!(resolve_target(Target::App(645), &apps), Target::App(645));
-        assert_eq!(resolve_target(Target::App(999), &apps), Target::Default);
-        assert_eq!(
-            resolve_target(Target::Sink("s".into()), &apps),
-            Target::Sink("s".into())
-        );
-        assert_eq!(resolve_target(Target::Default, &apps), Target::Default);
-    }
-
-    #[test]
     #[ignore = "needs a running PipeWire session"]
-    fn lists_sinks() {
-        let sinks = list_sinks();
-        assert!(!sinks.is_empty(), "no Audio/Sink found");
-        assert!(
-            sinks
-                .iter()
-                .all(|sink| !sink.name.is_empty() && !sink.description.is_empty())
-        );
+    fn lists_sources() {
+        let sources = super::super::list_sources();
+        assert!(!sources.is_empty(), "no Audio/Sink found");
+        assert!(sources.iter().all(|source| !source.label.is_empty()));
     }
 
     #[test]
     #[ignore = "needs a running PipeWire session"]
     fn missing_app_target_falls_back_to_default_sink() {
         let stop = Arc::new(AtomicBool::new(false));
-        let capture = spawn(Target::App(u32::MAX), stop.clone()).expect("fallback to default sink");
+        let capture = super::super::spawn(Target::App(u32::MAX), stop.clone())
+            .expect("fallback to default sink");
         stop.store(true, Ordering::Relaxed);
         drop(capture);
     }
@@ -485,13 +352,17 @@ mod tests {
     #[test]
     #[ignore = "needs a running PipeWire session with an app playing audio"]
     fn captures_an_application_stream() {
-        let apps = list_targets().apps;
-        let Some(app) = apps.first() else {
+        let sources = super::super::list_sources();
+        let Some(serial) = sources.iter().find_map(|source| match source.source {
+            Target::App(serial) => Some(serial),
+            _ => None,
+        }) else {
             eprintln!("no application stream playing; skipping");
             return;
         };
         let stop = Arc::new(AtomicBool::new(false));
-        let capture = spawn(Target::App(app.serial), stop.clone()).expect("capture app stream");
+        let capture =
+            super::super::spawn(Target::App(serial), stop.clone()).expect("capture app stream");
         stop.store(true, Ordering::Relaxed);
         drop(capture);
     }

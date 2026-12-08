@@ -47,7 +47,7 @@ pub struct Shared {
     pub revision: AtomicUsize,
     pub wakers: Mutex<Vec<(&'static str, Waker)>>,
     pub overlay: Mutex<Option<WindowHandle>>,
-    pub targets: Mutex<Option<santhra_runtime::Targets>>,
+    pub targets: Mutex<Option<Vec<santhra_runtime::AudioSourceInfo>>>,
     pub model_ok: AtomicBool,
     pub running: AtomicBool,
     pub font: Mutex<FontChoice>,
@@ -442,7 +442,7 @@ pub fn refresh_model(s: &mut State) {
     let settings = shared.settings();
     let ok = model_ready(&settings);
     shared.model_ok.store(ok, Ordering::Relaxed);
-    *shared.targets.lock().unwrap() = Some(santhra_runtime::list_targets());
+    *shared.targets.lock().unwrap() = Some(santhra_runtime::list_sources());
     shared.publish();
     let _ = s;
 }
@@ -631,7 +631,7 @@ fn nav_row(label: &str, icon: &'static Icon, section: Section, s: &State, kit: &
         .selected(s.section == section)
         .on_select(move |s: &mut State, tx: &mut Tx| {
             if section == Section::Recognition {
-                *Shared::get().targets.lock().unwrap() = Some(santhra_runtime::list_targets());
+                *Shared::get().targets.lock().unwrap() = Some(santhra_runtime::list_sources());
             }
             if section == Section::History {
                 s.history.dirty = true;

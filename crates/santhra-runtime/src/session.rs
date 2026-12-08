@@ -5,7 +5,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::asr::{AsrOptions, Events, ModelFiles, ModelKind, Transcriber};
-use crate::audio::{AppStream, Target};
+use crate::audio::{AudioSourceInfo, Target};
 use crate::language_id::{DetectOptions, LanguageId, has_speech, stable_code, window_samples};
 use crate::preset::RecognitionPreset;
 use crate::translation::{
@@ -188,8 +188,8 @@ impl Session {
 
     pub fn start(opts: SessionOptions) -> Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
-        let apps = crate::audio::list_targets().apps;
-        let mut target = crate::audio::resolve_target(opts.target.clone(), &apps);
+        let sources = crate::audio::list_sources();
+        let mut target = crate::audio::resolve_target(opts.target.clone(), &sources);
         let mut fell_back = target != opts.target;
 
         let capture = match crate::audio::spawn(target.clone(), stop.clone()) {
@@ -202,7 +202,7 @@ impl Session {
             }
             Err(err) => return Err(err),
         };
-        let source_label = label_for(&target, &apps);
+        let source_label = label_for(&target, &sources);
         let session_title = source_label.clone();
         let source_id = target.key().unwrap_or_else(|| "default".into());
         let dropped = capture.dropped.clone();
@@ -657,28 +657,20 @@ fn asr_options(opts: &SessionOptions, vad_active: bool) -> AsrOptions {
     }
 }
 
-fn label_for(target: &Target, apps: &[AppStream]) -> String {
-    match target {
-        Target::Default => "Default sink".into(),
-        Target::Sink(name) => name.clone(),
-        Target::App(serial) => {
-            let label = apps
-                .iter()
-                .find(|app| app.serial == *serial)
-                .map(|app| {
-                    if app.title.is_empty() {
-                        app.app.clone()
-                    } else {
-                        format!("{} — {}", app.app, app.title)
-                    }
-                })
-                .unwrap_or_else(|| format!("app:{serial}"));
-            if label.chars().count() > 52 {
-                format!("{}…", label.chars().take(51).collect::<String>())
-            } else {
-                label
-            }
-        }
+fn label_for(target: &Target, sources: &[AudioSourceInfo]) -> String {
+    let label = sources
+        .iter()
+        .find(|info| &info.source == target)
+        .map(|info| info.label.clone())
+        .unwrap_or_else(|| match target {
+            Target::Default => "Default sink".into(),
+            Target::Sink(name) => name.clone(),
+            Target::App(serial) => format!("app:{serial}"),
+        });
+    if matches!(target, Target::App(_)) && label.chars().count() > 52 {
+        format!("{}…", label.chars().take(51).collect::<String>())
+    } else {
+        label
     }
 }
 
@@ -742,15 +734,14 @@ mod tests {
 
     #[test]
     fn source_label_uses_tab_title_or_sink_name() {
-        let apps = vec![AppStream {
-            serial: 7,
-            app: "ExampleApp".into(),
-            title: "A tab".into(),
+        let sources = vec![AudioSourceInfo {
+            source: Target::App(7),
+            label: "ExampleApp — A tab".into(),
         }];
-        assert_eq!(label_for(&Target::Default, &apps), "Default sink");
-        assert_eq!(label_for(&Target::Sink("sink".into()), &apps), "sink");
-        assert_eq!(label_for(&Target::App(7), &apps), "ExampleApp — A tab");
-        assert_eq!(label_for(&Target::App(9), &apps), "app:9");
+        assert_eq!(label_for(&Target::Default, &sources), "Default sink");
+        assert_eq!(label_for(&Target::Sink("sink".into()), &sources), "sink");
+        assert_eq!(label_for(&Target::App(7), &sources), "ExampleApp — A tab");
+        assert_eq!(label_for(&Target::App(9), &sources), "app:9");
     }
 
     #[test]
