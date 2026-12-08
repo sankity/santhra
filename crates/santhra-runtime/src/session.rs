@@ -48,12 +48,14 @@ pub struct SessionOptions {
 
 pub enum Message {
     Captions(CaptionSnapshot),
-    /// Result of start-of-session language detection: the code (when one was accepted) and the
-    /// model actually used. `note` carries a fallback reason.
+    /// Result of start-of-session language detection: the code (when one was accepted), the
+    /// model actually used, and how many consecutive identical predictions backed the code.
+    /// `note` carries a fallback reason.
     Language {
         code: Option<String>,
         model_id: String,
         note: Option<String>,
+        matches: u32,
     },
     Stopped {
         dropped: u64,
@@ -232,6 +234,7 @@ impl Session {
                         code: detection.code,
                         model_id: opts.model_id.clone(),
                         note: detection.note,
+                        matches: detection.matches,
                     });
                 }
                 let kind =
@@ -466,7 +469,17 @@ struct Detection {
     code: Option<String>,
     model: Option<(&'static santhra_models::ModelEntry, PathBuf)>,
     note: Option<String>,
+    /// Consecutive identical predictions that made the code stable (0 when inconclusive).
+    matches: u32,
     buffered: Vec<f32>,
+}
+
+fn matching_run(votes: &[String], code: &str) -> u32 {
+    votes
+        .iter()
+        .rev()
+        .take_while(|vote| vote.as_str() == code)
+        .count() as u32
 }
 
 /// Detect the spoken language from the first few capture windows. The audio consumed here is
@@ -484,6 +497,7 @@ fn detect_language(rx: &mpsc::Receiver<Vec<f32>>, opts: &SessionOptions) -> Dete
                 "download {} to detect language",
                 santhra_models::LID_MODEL_IDS[0]
             )),
+            matches: 0,
             buffered: Vec::new(),
         };
     };
@@ -494,6 +508,7 @@ fn detect_language(rx: &mpsc::Receiver<Vec<f32>>, opts: &SessionOptions) -> Dete
                 code: None,
                 model: None,
                 note: Some(format!("language detection unavailable: {err:#}")),
+                matches: 0,
                 buffered: Vec::new(),
             };
         }
@@ -503,6 +518,7 @@ fn detect_language(rx: &mpsc::Receiver<Vec<f32>>, opts: &SessionOptions) -> Dete
     let mut votes: Vec<String> = Vec::new();
     let mut windows = 0usize;
     let mut code = None;
+    let mut matches = 0u32;
     'windows: while windows < detect.max_windows {
         let Ok(chunk) = rx.recv() else {
             break;
@@ -523,6 +539,7 @@ fn detect_language(rx: &mpsc::Receiver<Vec<f32>>, opts: &SessionOptions) -> Dete
             }
             votes.push(vote);
             if let Some(stable) = stable_code(&votes, detect.required_matches) {
+                matches = matching_run(&votes, &stable);
                 code = Some(stable);
                 break 'windows;
             }
@@ -550,6 +567,7 @@ fn detect_language(rx: &mpsc::Receiver<Vec<f32>>, opts: &SessionOptions) -> Dete
         code,
         model,
         note,
+        matches,
         buffered,
     }
 }
@@ -606,14 +624,18 @@ fn process_chunk(
     }
     let mut out = vec![events];
     if vad.is_some() {
+        // Every segment completed by this update belongs to the same speech state. Capture it
+        // once: after the first endpoint the stream is fresh, so later calls finalize nothing.
+        let finalize = *speech_seen;
         for _ in 0..ended {
-            out.push(transcriber.endpoint(*speech_seen));
+            out.push(transcriber.endpoint(finalize));
             *speech_seen = false;
             *since_endpoint = 0;
         }
         let max_samples = crate::asr::SAMPLE_RATE as u64 * 30;
         if *since_endpoint > max_samples {
-            out.push(transcriber.endpoint(false));
+            // Safety bound for a stalled VAD: never discard speech that was already detected.
+            out.push(transcriber.endpoint(finalize));
             *speech_seen = false;
             *since_endpoint = 0;
         }
@@ -839,5 +861,13 @@ mod tests {
         assert_eq!(asr_options(&opts, false).chunk_ms, 60);
         assert!(asr_options(&opts, false).enable_endpoint);
         assert!(!asr_options(&opts, true).enable_endpoint);
+    }
+
+    #[test]
+    fn matching_run_counts_trailing_votes() {
+        let votes = |values: &[&str]| values.iter().map(|v| v.to_string()).collect::<Vec<_>>();
+        assert_eq!(matching_run(&votes(&["en", "en"]), "en"), 2);
+        assert_eq!(matching_run(&votes(&["id", "en", "en"]), "en"), 2);
+        assert_eq!(matching_run(&votes(&["en", "id"]), "en"), 0);
     }
 }

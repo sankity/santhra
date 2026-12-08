@@ -1,7 +1,7 @@
 # Architecture
 
-Status: current implementation (Phase 1.5 + crate consolidation). User-facing documentation
-is in `README.md`. This is the only developer document.
+Status: current implementation (Phase 3.1–3.4; streaming evaluation pending). User-facing
+documentation is in `README.md`. This is the only developer document.
 
 ## 1. Current structure
 
@@ -71,19 +71,22 @@ them, but neither switches nor blocks.
 Reference measurements (Intel i5-8250U, 2 threads, one 6.625 s 16 kHz WAV via
 `santhra-cli transcribe-batch --model <id>`; peak `VmHWM`; translation via one sidecar request):
 
-| Model | Load ms | RTF | Peak RSS MB |
-|---|---:|---:|---:|
-| `zipformer-en-20m` | 659 | 0.032 | 108 |
-| `zipformer-multilingual-2025-02-10` | 5227 | 0.151 | 503 |
-| `paraformer-zh-online` | 1772 | 0.081 | 395 |
-| `paraformer-zh-offline` | 1782 | 0.045 | 414 |
-| `whisper-tiny-multilingual` | 517 | 0.112 | 265 |
-| `whisper-base-multilingual` | 917 | 0.229 | 377 |
-| `whisper-small-multilingual` | 2139 | 0.800 | 841 |
-| `whisper-tiny-id` | 635 | 0.126 | 316 |
-| `nemotron-3-5-asr-560ms` | 2865 | 0.334 | 960 |
-| `opus-mt-*-ct2-int8` (sidecar) | — | — | 153 |
-| `silero-vad-int8` | — | — | ~16 |
+| Model | Load ms | RTF | CPU s | Peak RSS MB |
+|---|---:|---:|---:|---:|
+| `zipformer-en-20m` | 659 | 0.032 | 1.55 | 108 |
+| `zipformer-multilingual-2025-02-10` | 5227 | 0.151 | 8.75 | 503 |
+| `paraformer-zh-online` | 1772 | 0.081 | 3.02 | 395 |
+| `paraformer-zh-offline` | 1782 | 0.045 | 2.12 | 414 |
+| `whisper-tiny-multilingual` | 517 | 0.112 | 2.29 | 265 |
+| `whisper-base-multilingual` | 917 | 0.229 | 4.12 | 377 |
+| `whisper-small-multilingual` | 2139 | 0.800 | 12.81 | 841 |
+| `whisper-tiny-id` | 635 | 0.126 | 2.54 | 316 |
+| `nemotron-3-5-asr-560ms` | 2865 | 0.334 | 8.56 | 960 |
+| `opus-mt-*-ct2-int8` (sidecar) | — | — | — | 153 |
+| `silero-vad-int8` | — | — | — | ~16 |
+
+CPU s is process time (`utime+stime`, USER_HZ 100) for load plus the whole 6.625 s decode, so it
+can exceed the audio duration when threads run in parallel.
 
 ## 2. Dependency graph
 
@@ -500,7 +503,7 @@ Bookmark; Export still renders the entire transcript. Session notes are edited i
 | `santhra-runtime::audio` is Linux/PipeWire only | workspace cannot compile on Windows/macOS | Phase 4 |
 | `settings.rs` → `rune::Color`, `rune_kit::Hsv`, `santhra_runtime::Target`, `santhra_runtime::SessionOptions` | settings not reusable by CLI/Android | phase 5+, see Decisions |
 | Legacy `Language` (4) beside `SpeechLanguage` (10) in the catalog | registry refactor for categories/translation | Phase 2/3 |
-| `chunk_ms` now flows from `SessionOptions`/`Settings` | latency presets still need UI knobs | Phase 3.3 |
+| `chunk_ms` now flows from `SessionOptions`/`Settings` | presets set it together with `buffer_ms` and `threads` | done in 3.3 |
 | `santhra-runtime::session` writes through `santhra-transcript::storage` | live sessions write to SQLite on every final | accepted in 1.2 |
 | No DB path setting | DB location follows `data_root()`; CLI can only opt out with `live --no-save` | phase 5+ |
 | Desktop opens a second `Storage` handle | two writer connections in one process; WAL + `busy_timeout` cover normal use | share one `Arc<Storage>` if contention appears |
@@ -508,8 +511,10 @@ Bookmark; Export still renders the entire transcript. Session notes are edited i
 | Save dialog needs Rune `native-file-dialog` | transitive `rfd` and an XDG portal FileChooser on Linux | accepted in 1.4 |
 | Translation uses a sidecar binary | packaging must ship `santhra-translate` beside the main app | accepted in 2.5 fix |
 
-Also missing: translation (Phase 2), VAD/LID/punctuation/diarization integration (Phase 3),
-Mac/Windows/Android audio (Phase 4–6).
+Still missing: punctuation, speaker diarization, and streaming-evaluation reporting. Translation is
+implemented but experimental. Live mid-session model switching is deferred. Mac/Windows/Android
+audio is Phase 4–6.
+
 `start_on_launch` is stored and toggled but never read. `list_targets()` blocks up to 2 s on
 the UI thread. The overlay uses a transparent `WindowSpec`, not `rune::Overlay`.
 `models list` defaults to `--category asr`, so translation checkpoints cannot break the evaluator.

@@ -253,7 +253,7 @@ cheapest installed streaming model that fits.
 cargo fmt --all --check
 cargo clippy --all-targets --all-features -- -D warnings
 cargo test --all
-python3 -m unittest scripts/test_asr_eval.py       # 41 offline evaluator tests
+python3 -m unittest scripts/test_asr_eval.py       # 42 Python tests
 bash scripts/test-eval.sh                          # level 0 + 1 ASR checks, no network
 bash scripts/live-smoke.sh                         # plays a sample WAV through the default sink
 ```

@@ -328,7 +328,7 @@ pub(crate) fn recognition_body(
         }
         None => "Custom: knobs were edited manually. Pick a preset to reset them.",
     };
-    let preset_language = settings.language.as_deref().unwrap_or("english");
+    let preset_language = effective_language(s, settings);
     let preset_installed = preset.and_then(|preset| preset.installed_model_for(preset_language));
     let preset_model = preset.map(|preset| preset.model_for(preset_language));
 
@@ -402,10 +402,7 @@ pub(crate) fn recognition_body(
                 .build(kit),
         );
     }
-    let recommended = santhra_models::recommended_model(
-        settings.language.as_deref().unwrap_or("english"),
-        &device,
-    );
+    let recommended = santhra_models::recommended_model(effective_language(s, settings), &device);
     if let Some(recommended) = recommended
         && recommended.id != target.id
     {
@@ -1197,6 +1194,19 @@ fn download_vad(_s: &mut State) {
 
 fn select_model(s: &mut State, id: &'static str) {
     s.pending_model = Some(id);
+}
+
+/// Language the recommendation should target: the detected one when auto-language is on.
+fn effective_language<'a>(s: &State, settings: &'a Settings) -> &'a str {
+    if settings.detect_language
+        && let Some(language) = s
+            .detected_language
+            .as_deref()
+            .and_then(santhra_models::speech_language_by_whisper_code)
+    {
+        return language.id;
+    }
+    settings.language.as_deref().unwrap_or("english")
 }
 
 fn target_model(s: &State) -> &'static santhra_models::ModelEntry {

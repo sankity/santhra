@@ -295,6 +295,7 @@ pub fn poll_main(s: &mut State, _: f64, tx: &mut rune::Tx) -> bool {
                     code,
                     note,
                     model_id: _,
+                    matches,
                 } => {
                     message_changed = true;
                     let source = source_label.clone().unwrap_or_default();
@@ -306,11 +307,11 @@ pub fn poll_main(s: &mut State, _: f64, tx: &mut rune::Tx) -> bool {
                     s.detected_language = code.clone();
                     s.status = match (language, note) {
                         (Some(language), None) => {
-                            format!("Listening — {source} · {language} (auto)")
+                            format!("Listening — {source} · {language} (auto, {matches} windows)")
                         }
-                        (Some(language), Some(note)) => {
-                            format!("Listening — {source} · {language} (auto) — {note}")
-                        }
+                        (Some(language), Some(note)) => format!(
+                            "Listening — {source} · {language} (auto, {matches} windows) — {note}"
+                        ),
                         (None, Some(note)) => format!("Listening — {source} · {note}"),
                         (None, None) => format!("Listening — {source}"),
                     };

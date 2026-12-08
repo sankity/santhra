@@ -686,8 +686,11 @@ fn live(
                 code,
                 model_id,
                 note,
+                matches,
             } => match (code, note) {
-                (Some(code), _) => eprintln!("language: {code} (model {model_id})"),
+                (Some(code), _) => {
+                    eprintln!("language: {code} (stable after {matches} windows, model {model_id})")
+                }
                 (None, Some(note)) => eprintln!("language detection: {note}"),
                 (None, None) => {}
             },
