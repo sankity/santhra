@@ -714,6 +714,10 @@ fn live(
                 (None, Some(note)) => eprintln!("language detection: {note}"),
                 (None, None) => {}
             },
+            Message::Fallback { label } => {
+                print!("\r\x1b[K");
+                eprintln!("source lost, fell back to {label}");
+            }
             Message::Stopped { dropped } => {
                 print!("\r\x1b[K");
                 if dropped > 0 {

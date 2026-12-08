@@ -316,6 +316,10 @@ pub fn poll_main(s: &mut State, _: f64, tx: &mut rune::Tx) -> bool {
                         (None, None) => format!("Listening — {source}"),
                     };
                 }
+                Message::Fallback { label } => {
+                    message_changed = true;
+                    s.status = format!("Listening — {label} (previous source lost)");
+                }
                 Message::Stopped { dropped } => {
                     message_changed = true;
                     s.status = if dropped > 0 {

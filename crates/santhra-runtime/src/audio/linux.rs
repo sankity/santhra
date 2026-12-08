@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, bail};
 use pipewire as pw;
 use pw::properties::properties;
 use pw::spa;
@@ -58,7 +58,7 @@ impl AudioBackend for PipeWire {
             .name("pipewire-capture".into())
             .spawn(move || {
                 if let Err(err) = run(tx, dropped, target, stop, ready_tx.clone()) {
-                    let _ = ready_tx.send(Err(err.to_string()));
+                    let _ = ready_tx.send(Err(format!("{err:#}")));
                 }
             })?;
 
@@ -131,12 +131,85 @@ fn run(
     target: Target,
     stop: Arc<AtomicBool>,
     ready: mpsc::Sender<Result<(), String>>,
-) -> Result<(), pw::Error> {
+) -> Result<()> {
     pw::init();
 
     let mainloop = pw::main_loop::MainLoopRc::new(None)?;
     let context = pw::context::ContextRc::new(&mainloop, None)?;
     let core = context.connect_rc(None)?;
+
+    // A removed target node leaves the capture stream `Paused` rather than failed, so the
+    // registry is the signal that the source is gone. App streams also set
+    // `node.dont-fallback`, which keeps WirePlumber from silently moving them.
+    let watched = Rc::new(Cell::new(None::<u32>));
+    let lost = Rc::new(Cell::new(false));
+    let presence = {
+        let registry = core.get_registry()?;
+        let pending = core.sync(0)?;
+        let done = Rc::new(Cell::new(false));
+        let watch_target = target.clone();
+        let watched_global = watched.clone();
+        let watched_remove = watched.clone();
+        let lost_global = lost.clone();
+
+        let _core_listener = core
+            .add_listener_local()
+            .done({
+                let done = done.clone();
+                move |id, seq| {
+                    if id == pw::core::PW_ID_CORE && seq == pending {
+                        done.set(true);
+                    }
+                }
+            })
+            .register();
+
+        let _registry_listener = registry
+            .add_listener_local()
+            .global(move |global| {
+                if watched_global.get().is_some() {
+                    return;
+                }
+                let Some(props) = global.props else { return };
+                let matches = match &watch_target {
+                    Target::App(serial) => {
+                        props
+                            .get("object.serial")
+                            .and_then(|value| value.parse::<u32>().ok())
+                            == Some(*serial)
+                    }
+                    Target::Sink(name) => props.get(*pw::keys::NODE_NAME) == Some(name.as_str()),
+                    Target::Default => false,
+                };
+                if matches {
+                    watched_global.set(Some(global.id));
+                }
+            })
+            .global_remove({
+                let watched_global = watched_remove;
+                let lost_global = lost_global.clone();
+                move |id| {
+                    if watched_global.get() == Some(id) {
+                        lost_global.set(true);
+                    }
+                }
+            })
+            .register();
+
+        while !done.get() {
+            mainloop
+                .loop_()
+                .iterate(pw::loop_::Timeout::Finite(Duration::from_millis(50)));
+        }
+        (_core_listener, _registry_listener, registry)
+    };
+    let _presence = presence;
+
+    if !matches!(target, Target::Default) && watched.get().is_none() {
+        bail!("audio source not found: {target:?}");
+    }
+
+    let stream_error: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
 
     let mut props = properties! {
         *pw::keys::MEDIA_TYPE => "Audio",
@@ -164,9 +237,13 @@ fn run(
     let stream = pw::stream::StreamBox::new(&core, "santhra-capture", props)?;
 
     let ready_state = ready.clone();
+    let error_state = stream_error.clone();
     let _listener = stream
         .add_local_listener_with_user_data(AudioInfoRaw::default())
         .state_changed(move |_, _, _, new| {
+            if let StreamState::Error(msg) = &new {
+                *error_state.borrow_mut() = Some(msg.clone());
+            }
             if !state_gated {
                 return;
             }
@@ -241,10 +318,15 @@ fn run(
     if !state_gated {
         ready.send(Ok(())).ok();
     }
-    while !stop.load(Ordering::Relaxed) {
+    while !stop.load(Ordering::Relaxed) && !lost.get() && stream_error.borrow().is_none() {
         mainloop
             .loop_()
             .iterate(pw::loop_::Timeout::Finite(Duration::from_millis(200)));
+    }
+    if let Some(err) = stream_error.borrow_mut().take() {
+        eprintln!("audio stream lost: {err}");
+    } else if lost.get() {
+        eprintln!("audio source removed: {target:?}");
     }
     Ok(())
 }
@@ -365,5 +447,93 @@ mod tests {
             super::super::spawn(Target::App(serial), stop.clone()).expect("capture app stream");
         stop.store(true, Ordering::Relaxed);
         drop(capture);
+    }
+
+    /// Writes a mono 16-bit WAV of a quiet sine so `pw-play` has something to play.
+    fn write_tone(path: &std::path::Path, seconds: u32) {
+        let rate = 16_000u32;
+        let samples = rate * seconds;
+        let mut data = Vec::with_capacity(samples as usize * 2);
+        for i in 0..samples {
+            let value = (i as f32 / rate as f32 * 440.0 * std::f32::consts::TAU).sin();
+            data.extend_from_slice(&((value * 2000.0) as i16).to_le_bytes());
+        }
+        let mut wav = Vec::with_capacity(44 + data.len());
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&rate.to_le_bytes());
+        wav.extend_from_slice(&(rate * 2).to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        wav.extend_from_slice(&data);
+        std::fs::write(path, wav).expect("write wav");
+    }
+
+    #[test]
+    #[ignore = "needs a running PipeWire session and pw-play"]
+    fn source_removal_ends_capture() {
+        let path = std::env::temp_dir().join("santhra-probe-tone.wav");
+        write_tone(&path, 30);
+        let before: Vec<u32> = super::super::list_sources()
+            .into_iter()
+            .filter_map(|source| match source.source {
+                Target::App(serial) => Some(serial),
+                _ => None,
+            })
+            .collect();
+        let mut child = Command::new("pw-play")
+            .arg(&path)
+            .spawn()
+            .expect("spawn pw-play");
+
+        let mut serial = None;
+        for _ in 0..50 {
+            serial =
+                super::super::list_sources()
+                    .into_iter()
+                    .find_map(|source| match source.source {
+                        Target::App(serial) if !before.contains(&serial) => Some(serial),
+                        _ => None,
+                    });
+            if serial.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let serial = serial.expect("pw-play did not appear as a new app stream");
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let capture =
+            super::super::spawn(Target::App(serial), stop.clone()).expect("capture app stream");
+        assert!(
+            capture.rx.recv_timeout(Duration::from_secs(5)).is_ok(),
+            "no audio arrived from the app stream"
+        );
+
+        child.kill().expect("kill pw-play");
+        let _ = child.wait();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let mut ended = false;
+        while std::time::Instant::now() < deadline {
+            match capture.rx.recv_timeout(Duration::from_millis(500)) {
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    ended = true;
+                    break;
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) | Ok(_) => {}
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+        let _ = std::fs::remove_file(&path);
+        assert!(
+            ended,
+            "capture kept producing audio after the app stream vanished"
+        );
     }
 }

@@ -58,7 +58,9 @@ cargo run -p santhra-cli -- transcribe-batch manifest.json    # JSONL batch
 `--target app:<serial>` captions one PipeWire stream, so two browser tabs can be handled
 separately. Find the serial with `pw-dump` or the desktop Audio source list (labelled
 `App — tab title`). If the stream disappears before capture starts, Santhra falls back to the
-default sink.
+default sink. If it disappears mid-session, an app stream falls back to the default sink once
+and keeps the transcript going; a named sink is reopened twice (0.5 s / 1 s backoff) and then
+the session stops with a clear error instead of hanging.
 
 Live sessions save final segments to `~/.local/share/santhra/santhra.db` (or
 `$XDG_DATA_HOME/santhra/santhra.db`), file mode `0600`. Partials are never written. Use

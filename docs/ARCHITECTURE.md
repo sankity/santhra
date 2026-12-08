@@ -9,7 +9,7 @@ documentation is in `README.md`. This is the only developer document.
 |---|---:|---|---|---|---:|
 | `santhra-models` | 1696 | Modules `catalog` + `download` + `device`: catalog with RAM estimates, language metadata, language-ID/VAD helpers, device probe + model-fit recommendations, data-dir resolution, SHA256 verification, HTTPS downloads (`download_all`, `Progress`) | `santhra-runtime`, `santhra-transcript`, CLI, desktop | `anyhow`, `sha2`, `ureq` | 19 |
 | `santhra-transcript` | 1973 | Modules `caption`, `domain`, `export`, `storage`: timed captions + translation fields, transcript types, `Storage`/FTS5, 5 export formats | `santhra-runtime`, CLI, desktop | `santhra-models`, `serde`, `serde_json`, `rusqlite` (bundled) | 39 |
-| `santhra-runtime` | 3735 | Modules `audio`, `asr`, `language_id`, `preset`, `vad`, `session`, `translation`: Audio Core boundary (`AudioBackend`, `AudioCapabilities`, `AudioFormat`, `AudioSourceInfo`) over a PipeWire backend, sherpa-onnx ASR, start-of-session language detection, recognition presets (knobs + model tier), Silero VAD endpointing, translation queue/sidecar client, session threading, `Session`, `SessionOptions`, `Message` | CLI, desktop | `santhra-models`, `santhra-transcript`, `pipewire`, `sherpa-onnx` | 47 |
+| `santhra-runtime` | 3991 | Modules `audio`, `asr`, `language_id`, `preset`, `vad`, `session`, `translation`: Audio Core boundary (`AudioBackend`, `AudioCapabilities`, `AudioFormat`, `AudioSourceInfo`) over a PipeWire backend, sherpa-onnx ASR, start-of-session language detection, recognition presets (knobs + model tier), Silero VAD endpointing, translation queue/sidecar client, session threading, `Session`, `SessionOptions`, `Message` | CLI, desktop | `santhra-models`, `santhra-transcript`, `pipewire`, `sherpa-onnx` | 51 |
 | `santhra-cli` | 951 | `live` (with `--no-save`, `--auto-language`, `--vad`, `--preset`), `transcribe`, `transcribe-batch` (timing + streaming fields), `models *` (RAM + device fit), `history list`, `export` | end users | all three crates, `clap`, `serde_json` | via scripts |
 | `santhra-desktop` | 4429 | Rune UI, settings, recognition presets, device-fit warnings, overlay, pickers, history/search, export/copy, edit/bookmark/selection/notes | end users | all three crates, `rune` (`native-file-dialog`), `rune-kit`, `toml` | 22 |
 
@@ -600,5 +600,15 @@ live in `santhra-runtime`; `catalog`, `download` live in `santhra-models`.
     Rust integration was verified separately in a scratch crate: `ct2rs 0.11.3` compiled and
     translated a sample with its SentencePiece tokenizer (`sentencepiece 0.14`, Apache-2.0) in a
     ~5 min cold build with no extra system packages; no dependency entered the workspace.
+13. **Audio source lifecycle (Phase 4.2).** Disconnect is detected from the PipeWire registry
+    (`global_remove` of the target node), not from a data watchdog: a removed node leaves the
+    capture stream `Paused`, and silence is legal, so "no buffers for N seconds" is not a
+    disconnect. `StreamState::Error` is the secondary signal. The target node is resolved once
+    before connecting, so a missing source fails immediately instead of waiting for the 5 s
+    handshake. Mid-session recovery: an app stream falls back once to the default sink and the
+    transcript continues; a named sink is reopened twice (0.5 s / 1 s backoff) and then the
+    session reports `Failed` with the last error. `Message::Fallback` carries the mid-session
+    fallback, while `Session::fell_back()` remains about start-time resolution. Each reopen gets
+    a fresh capture queue and drop counter.
 
 

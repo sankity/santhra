@@ -16,6 +16,28 @@ use crate::vad::{Vad, VadOptions};
 use anyhow::Result;
 use santhra_transcript::{CaptionConfig, CaptionSnapshot, Captions, TranslationStatus};
 
+/// Recovery attempts for a capture whose source disappeared mid-session.
+const RECONNECT_ATTEMPTS: u32 = 2;
+const RECONNECT_DELAY: Duration = Duration::from_millis(500);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reconnect {
+    /// Reopen the source that was being captured.
+    Same,
+    /// An app stream vanished: continue on the default sink instead.
+    Fallback,
+}
+
+/// A disappeared app stream falls back once; anything else is reopened a couple of times
+/// before the session reports a clear failure.
+fn next_attempt(current: &Target, fell_back: bool, attempts: u32) -> Option<Reconnect> {
+    match current {
+        Target::App(_) if !fell_back => Some(Reconnect::Fallback),
+        _ if attempts < RECONNECT_ATTEMPTS => Some(Reconnect::Same),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct SessionOptions {
     pub target: Target,
@@ -61,6 +83,10 @@ pub enum Message {
         dropped: u64,
     },
     Failed(String),
+    /// The captured app stream vanished; capture continues on the default sink.
+    Fallback {
+        label: String,
+    },
 }
 
 pub struct Session {
@@ -205,13 +231,17 @@ impl Session {
         let source_label = label_for(&target, &sources);
         let session_title = source_label.clone();
         let source_id = target.key().unwrap_or_else(|| "default".into());
-        let dropped = capture.dropped.clone();
+        let mut dropped = capture.dropped.clone();
+        let initial_target = target.clone();
+        let initial_fell_back = fell_back;
         let (tx, rx) = mpsc::channel();
+        let capture_stop = stop.clone();
 
         let asr = std::thread::Builder::new()
             .name("santhra-asr".into())
             .spawn(move || {
                 let mut opts = opts;
+                let mut capture = capture;
                 let mut buffered = Vec::new();
                 if opts.detect_language {
                     let started = Instant::now();
@@ -391,16 +421,61 @@ impl Session {
                         feed(events);
                     }
                 }
-                for chunk in capture.rx.iter() {
-                    for events in process_chunk(
-                        &mut vad,
-                        &mut speech_seen,
-                        &mut since_endpoint,
-                        &mut transcriber,
-                        &chunk,
-                    ) {
-                        feed(events);
+                let mut current = initial_target;
+                let mut fell_back = initial_fell_back;
+                let mut attempts = 0u32;
+                let mut failure: Option<String> = None;
+                'capture: loop {
+                    for chunk in capture.rx.iter() {
+                        for events in process_chunk(
+                            &mut vad,
+                            &mut speech_seen,
+                            &mut since_endpoint,
+                            &mut transcriber,
+                            &chunk,
+                        ) {
+                            feed(events);
+                        }
                     }
+                    if capture_stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let mut last_error = String::new();
+                    loop {
+                        let Some(plan) = next_attempt(&current, fell_back, attempts) else {
+                            failure = Some(format!(
+                                "audio source lost: {}{last_error}",
+                                current.key().unwrap_or_else(|| "default".into())
+                            ));
+                            break 'capture;
+                        };
+                        if plan == Reconnect::Fallback {
+                            fell_back = true;
+                            current = Target::Default;
+                        }
+                        attempts += 1;
+                        std::thread::sleep(RECONNECT_DELAY * attempts);
+                        if capture_stop.load(Ordering::Relaxed) {
+                            break 'capture;
+                        }
+                        match crate::audio::backend().open(&current, capture_stop.clone()) {
+                            Ok(next) => {
+                                dropped = next.dropped.clone();
+                                capture = next;
+                                attempts = 0;
+                                if plan == Reconnect::Fallback {
+                                    let _ = tx.send(Message::Fallback {
+                                        label: "Default sink".into(),
+                                    });
+                                }
+                                continue 'capture;
+                            }
+                            Err(err) => last_error = format!(" ({err:#})"),
+                        }
+                    }
+                }
+                if let Some(err) = &failure {
+                    let _ = tx.send(Message::Failed(err.clone()));
                 }
                 if let Some(vad) = vad.as_mut() {
                     let update = vad.flush();
@@ -431,9 +506,11 @@ impl Session {
                 {
                     eprintln!("transcript session could not be closed: {err:#}");
                 }
-                let _ = tx.send(Message::Stopped {
-                    dropped: dropped.load(Ordering::Relaxed),
-                });
+                if failure.is_none() {
+                    let _ = tx.send(Message::Stopped {
+                        dropped: dropped.load(Ordering::Relaxed),
+                    });
+                }
             })?;
 
         Ok(Self {
@@ -860,5 +937,33 @@ mod tests {
         assert_eq!(matching_run(&votes(&["en", "en"]), "en"), 2);
         assert_eq!(matching_run(&votes(&["id", "en", "en"]), "en"), 2);
         assert_eq!(matching_run(&votes(&["en", "id"]), "en"), 0);
+    }
+
+    #[test]
+    fn app_falls_back_before_retrying() {
+        let app = Target::App(7);
+        assert_eq!(next_attempt(&app, false, 0), Some(Reconnect::Fallback));
+        assert_eq!(
+            next_attempt(&Target::Default, true, 0),
+            Some(Reconnect::Same)
+        );
+        assert_eq!(next_attempt(&Target::Default, true, 2), None);
+    }
+
+    #[test]
+    fn sink_retries_twice_then_gives_up() {
+        let sink = Target::Sink("alsa_output.usb".into());
+        assert_eq!(next_attempt(&sink, false, 0), Some(Reconnect::Same));
+        assert_eq!(next_attempt(&sink, false, 1), Some(Reconnect::Same));
+        assert_eq!(next_attempt(&sink, false, 2), None);
+    }
+
+    #[test]
+    fn fallback_never_repeats() {
+        assert_eq!(
+            next_attempt(&Target::App(7), true, 0),
+            Some(Reconnect::Same)
+        );
+        assert_eq!(next_attempt(&Target::App(7), true, 2), None);
     }
 }
