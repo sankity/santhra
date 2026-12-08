@@ -1,10 +1,11 @@
 # Santhra
 
-Offline live captions for system audio on Linux, built with PipeWire and sherpa-onnx. Santhra
-captures what your speakers play — no virtual microphone, no cloud service — and turns it into
-streaming captions in a terminal or a desktop window.
+Offline live captions for system audio on Linux and Windows, built with PipeWire, WASAPI and
+sherpa-onnx. Santhra captures what your speakers play — no virtual microphone, no cloud service
+— and turns it into streaming captions in a terminal or a desktop window.
 
-Linux is the only target for now; Windows, macOS, and Android are planned.
+Linux and Windows system audio are supported; macOS and Android are planned, and microphone
+capture is not implemented yet.
 
 ## Features
 
@@ -19,16 +20,18 @@ Linux is the only target for now; Windows, macOS, and Android are planned.
 
 ## Requirements
 
-- Linux with a running PipeWire session.
+- Linux with a running PipeWire session, or Windows 10/11.
 - Rust 1.85+ (edition 2024; `rust-toolchain.toml` pins the toolchain used in CI).
-- PipeWire development headers, for example `pipewire` on Arch and `libpipewire-0.3-dev`
-  plus `pkg-config` on Debian/Ubuntu.
-- `libxkbcommon-dev` on Debian/Ubuntu (`libxkbcommon` on Arch) — Rune's desktop binary links
-  `-lxkbcommon`, so the development package is needed to build `santhra-desktop`.
+- Linux only: PipeWire development headers, for example `pipewire` on Arch and
+  `libpipewire-0.3-dev` plus `pkg-config` on Debian/Ubuntu.
+- Linux only: `libxkbcommon-dev` on Debian/Ubuntu (`libxkbcommon` on Arch) — Rune's desktop
+  binary links `-lxkbcommon`, so the development package is needed to build `santhra-desktop`.
 - `pactl` for per-application stream enumeration: `libpulse` on Arch, `pulseaudio-utils` on
   Debian/Ubuntu (it talks to `pipewire-pulse`). Without it sink capture still works, the
   application list is hidden, and the UI shows a notice explaining why. Inside a Flatpak
   sandbox the app needs `--socket=pulseaudio` to reach PipeWire/PulseAudio.
+- Windows needs no extra packages: system audio is captured with WASAPI loopback from an output
+  device. There is no per-application capture and no microphone capture yet.
 - Internet on the first build only: `sherpa-onnx-sys` downloads prebuilt native libraries and
   the speech model is fetched separately.
 
@@ -62,7 +65,9 @@ separately. Find the serial with `pw-dump` or the desktop Audio source list (lab
 `App — tab title`). If the stream disappears before capture starts, Santhra falls back to the
 default sink. If it disappears mid-session, an app stream falls back to the default sink once
 and keeps the transcript going; a named sink is reopened twice (0.5 s / 1 s backoff) and then
-the session stops with a clear error instead of hanging.
+the session stops with a clear error instead of hanging. Per-application capture is
+Linux/PipeWire only; on Windows `--target` takes an output endpoint id from the Audio source
+picker and there is no app-stream list.
 
 Live sessions save final segments to `~/.local/share/santhra/santhra.db` (or
 `$XDG_DATA_HOME/santhra/santhra.db`), file mode `0600`. Partials are never written. Use

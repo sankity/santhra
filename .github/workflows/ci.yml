@@ -51,3 +51,28 @@ jobs:
 
       - name: Evaluator unit tests (offline)
         run: python3 -m unittest scripts/test_asr_eval.py
+
+  # The audio backends are platform-specific: PipeWire on Linux, WASAPI on Windows.
+  # Only the runtime crate is in scope here; desktop/CLI Windows support is not yet verified.
+  windows:
+    name: Windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.99.1"
+          components: rustfmt, clippy
+
+      - name: Cache cargo and target
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+
+      - name: Clippy
+        run: cargo clippy -p santhra-runtime --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test -p santhra-runtime

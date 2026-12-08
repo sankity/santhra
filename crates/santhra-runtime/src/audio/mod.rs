@@ -8,8 +8,13 @@ mod core;
 
 #[cfg(target_os = "linux")]
 mod linux;
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
 mod unsupported;
+#[cfg(target_os = "windows")]
+mod windows;
+
+#[cfg(any(target_os = "windows", test))]
+mod convert;
 
 #[cfg(test)]
 mod fake;
@@ -91,7 +96,9 @@ pub fn resolve_target(target: Target, sources: &[AudioSourceInfo]) -> Target {
 pub fn backend() -> &'static dyn AudioBackend {
     #[cfg(target_os = "linux")]
     static BACKEND: linux::PipeWire = linux::PipeWire;
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    static BACKEND: windows::Wasapi = windows::Wasapi;
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     static BACKEND: unsupported::Unsupported = unsupported::Unsupported;
     &BACKEND
 }

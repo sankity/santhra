@@ -9,7 +9,7 @@ documentation is in `README.md`. This is the only developer document.
 |---|---:|---|---|---|---:|
 | `santhra-models` | 1696 | Modules `catalog` + `download` + `device`: catalog with RAM estimates, language metadata, language-ID/VAD helpers, device probe + model-fit recommendations, data-dir resolution, SHA256 verification, HTTPS downloads (`download_all`, `Progress`) | `santhra-runtime`, `santhra-transcript`, CLI, desktop | `anyhow`, `sha2`, `ureq` | 19 |
 | `santhra-transcript` | 1973 | Modules `caption`, `domain`, `export`, `storage`: timed captions + translation fields, transcript types, `Storage`/FTS5, 5 export formats | `santhra-runtime`, CLI, desktop | `santhra-models`, `serde`, `serde_json`, `rusqlite` (bundled) | 39 |
-| `santhra-runtime` | 4053 | Modules `audio`, `asr`, `language_id`, `preset`, `vad`, `session`, `translation`: Audio Core boundary (`AudioBackend`, `AudioCapabilities`, `AudioFormat`, `AudioSourceInfo`) over a PipeWire backend, sherpa-onnx ASR, start-of-session language detection, recognition presets (knobs + model tier), Silero VAD endpointing, translation queue/sidecar client, session threading, `Session`, `SessionOptions`, `Message` | CLI, desktop | `santhra-models`, `santhra-transcript`, `pipewire`, `sherpa-onnx` | 54 |
+| `santhra-runtime` | 4592 | Modules `audio`, `asr`, `language_id`, `preset`, `vad`, `session`, `translation`: Audio Core boundary (`AudioBackend`, `AudioCapabilities`, `AudioFormat`, `AudioSourceInfo`) over PipeWire (Linux) and WASAPI loopback (Windows) backends, sherpa-onnx ASR, start-of-session language detection, recognition presets (knobs + model tier), Silero VAD endpointing, translation queue/sidecar client, session threading, `Session`, `SessionOptions`, `Message` | CLI, desktop | `santhra-models`, `santhra-transcript`, `pipewire` (Linux), `windows` (Windows), `sherpa-onnx` | 59 |
 | `santhra-cli` | 951 | `live` (with `--no-save`, `--auto-language`, `--vad`, `--preset`), `transcribe`, `transcribe-batch` (timing + streaming fields), `models *` (RAM + device fit), `history list`, `export` | end users | all three crates, `clap`, `serde_json` | via scripts |
 | `santhra-desktop` | 4429 | Rune UI, settings, recognition presets, device-fit warnings, overlay, pickers, history/search, export/copy, edit/bookmark/selection/notes | end users | all three crates, `rune` (`native-file-dialog`), `rune-kit`, `toml` | 22 |
 
@@ -108,6 +108,7 @@ Platform-specific dependencies:
 | Dependency | Scope | Notes |
 |---|---|---|
 | `pipewire` / `pipewire-sys` | Linux only | bindgen at build time |
+| `windows` | Windows only | WASAPI loopback via `windows-rs` 0.62 |
 | `pactl` | Linux runtime | app enumeration; missing binary → notice, sinks still listed |
 | `rune`, `rune-kit` | desktop only | git rev `dd91cc3`; desktop links `-lxkbcommon` |
 | `sherpa-onnx-sys` | all ASR consumers | downloads native libs into `target/sherpa-onnx-prebuilt` |
@@ -126,7 +127,7 @@ Workspace additions, in phase order:
 |---|---|---|
 | `santhra-transcript` | 1 | transcript domain, caption state, export and SQLite persistence |
 | `translation` module in `santhra-runtime` | 2 | translation provider + queue |
-| `audio-windows`, `audio-macos`, `audio-android` modules | 4–6 | second audio backend |
+| `audio-windows`, `audio-macos`, `audio-android` modules | 4–6 | second audio backend; `audio-windows` landed in 4.3 (SAN-12) |
 | `santhra-settings` | 5+ | see Decisions |
 
 Not created: a crate whose only content is an unused trait, and `speech-language-id` (sherpa-onnx
@@ -507,7 +508,9 @@ Bookmark; Export still renders the entire transcript. Session notes are edited i
 
 | Coupling | Impact | Disposition |
 |---|---|---|
-| `santhra-runtime::audio` has one real backend (PipeWire) behind `AudioBackend` | macOS/Windows compile against the `unsupported` backend: `sources()` is empty and `open()` fails with a clear error | Phase 4 (SAN-12/21/11) |
+| `santhra-runtime::audio` has Linux (PipeWire) and Windows (WASAPI) backends | macOS/Android compile against the `unsupported` backend: `sources()` is empty and `open()` fails with a clear error | Phase 4–6 (SAN-21, SAN-11/54) |
+| Windows backend captures an output device, not per-app streams | `App` targets resolve to the default sink | accepted; WASAPI classic has no per-app loopback |
+| Windows endpoint ids are machine-specific | a settings file copied from another PC points at a missing device → clear startup error | accepted |
 | `settings.rs` → `rune::Color`, `rune_kit::Hsv`, `santhra_runtime::Target`, `santhra_runtime::SessionOptions` | settings not reusable by CLI/Android | phase 5+, see Decisions |
 | Legacy `Language` (4) beside `SpeechLanguage` (10) in the catalog | registry refactor for categories/translation | Phase 2/3 |
 | `chunk_ms` now flows from `SessionOptions`/`Settings` | presets set it together with `buffer_ms` and `threads` | done in 3.3 |
@@ -550,9 +553,10 @@ live in `santhra-runtime`; `catalog`, `download` live in `santhra-models`.
    current `WindowSpec` overlay until then; drag-resize is ignored in overlays, programmatic
    `OverlayHandle::resize` works.
 5. **CI is Linux-only until the audio abstraction exists (Phase 0).** `santhra-runtime` depends on
-   PipeWire unconditionally, so Windows/macOS jobs move to Phase 4 with the platform adapters. Linux CI
-   installs `libpipewire-0.3-dev`, `libspa-0.2-dev`, `libclang-dev`, `libxkbcommon-dev`,
-   `pkg-config`.
+   platform audio libraries, so platform jobs arrive with the adapters. Linux CI installs
+   `libpipewire-0.3-dev`, `libspa-0.2-dev`, `libclang-dev`, `libxkbcommon-dev`, `pkg-config`.
+   Since SAN-12 the `windows` job covers `santhra-runtime` only (`clippy` + `test`);
+   desktop/CLI on Windows are still unverified.
 6. **Timing source (Phase 0.5).** Use sherpa token timestamps when present: Zipformer and
    Nemotron emit non-empty `timestamps`; `start_time` is always `0` and `is_final` stays false,
    so neither is used. Paraformer online and the installed Whisper export have empty timestamps
@@ -621,5 +625,16 @@ live in `santhra-runtime`; `catalog`, `download` live in `santhra-models`.
     model check is opened. `spawn()` only enumerates for `Target::App`, so Start no longer waits
     up to 2 s for default/sink targets. Probe result: a paused `pw-play` stream stays listed in
     `pactl -f json list sink-inputs`, so the picker shows paused app streams too.
+15. **Windows WASAPI loopback (Phase 4.3).** The Windows backend asks the shared-mode engine
+    for 16 kHz mono f32 with `LOOPBACK | AUTOCONVERTPCM | SRC_DEFAULT_QUALITY`; when a driver
+    rejects that, it takes the mix format and resamples in `audio/convert.rs` (linear
+    interpolation with phase carried across packets). Capture polls
+    `GetNextPacketSize`/`GetBuffer` every 10 ms instead of using an event handle, because
+    event-driven loopback is not available on every supported Windows version. Device loss is
+    detected with `GetState()` once per second (or ~1 s of consecutive packet failures), and
+    the backend then closes the stream: recovery belongs to `session` (SAN-16), so there is no
+    double retry. WASAPI classic has no per-app loopback, so `App` targets resolve to the
+    default output device; endpoint ids are machine-specific and a missing one fails at open.
+    `capabilities()` reports `app_streams: false` and `microphone: false`.
 
 

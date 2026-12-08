@@ -3946,6 +3946,7 @@ dependencies = [
  "santhra-transcript",
  "serde_json",
  "sherpa-onnx",
+ "windows",
 ]
 
 [[package]]
