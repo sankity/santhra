@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 use rune::{Cx, El, Family, Icon, ScrollSpec, TextEdit, TextStyle, Tx, Waker, col, el, row, text};
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, ColorPicker, ComboboxEvent, ComboboxState, Hsv,
-    Kit, Loader, NumberFieldState, ScrollBar, Sidebar, SidebarRow, SidebarSection, Switch, Toolbar,
-    glyphs, root,
+    Kit, Loader, NumberFieldState, ScrollBar, SegmentedControl, Sidebar, SidebarRow,
+    SidebarSection, Switch, Toolbar, glyphs, root,
     shell::{PaneState, SplitView},
 };
 use santhra_runtime::ModelKind;
@@ -708,7 +708,7 @@ fn nav_row(label: &str, icon: &'static Icon, section: Section, s: &State, kit: &
 fn captions_body(s: &State, shared: &Shared, settings: &Settings, kit: &Kit, narrow: bool) -> El {
     let snapshot = shared.snapshot.lock().unwrap().clone();
     let _ = s;
-    let mut captions = col().min_w(0.0).gap(6.0);
+    let mut captions = col().min_w(0.0).max_w(920.0).gap(10.0);
     if snapshot.finals.is_empty() && snapshot.partial.is_empty() {
         captions = captions.child(
             col()
@@ -741,6 +741,7 @@ fn captions_body(s: &State, shared: &Shared, settings: &Settings, kit: &Kit, nar
                     status: line.translation_status,
                     mode: settings.caption_mode,
                     italic: false,
+                    start_ms: Some(line.start_ms),
                 },
                 shared,
                 settings,
@@ -763,6 +764,7 @@ fn captions_body(s: &State, shared: &Shared, settings: &Settings, kit: &Kit, nar
                     status: partial_status,
                     mode: settings.caption_mode,
                     italic: true,
+                    start_ms: None,
                 },
                 shared,
                 settings,
@@ -771,17 +773,78 @@ fn captions_body(s: &State, shared: &Shared, settings: &Settings, kit: &Kit, nar
             ));
         }
     }
+    let mode_header = if settings.translation_enabled {
+        row()
+            .w_full()
+            .px(24.0)
+            .pt(16.0)
+            .pb(4.0)
+            .gap(8.0)
+            .center_y()
+            .child(
+                text("Caption display")
+                    .font(kit.ty.small)
+                    .color(kit.c.text_muted),
+            )
+            .child(
+                SegmentedControl::new(
+                    &["Original", "Translated", "Both"],
+                    Some(caption_mode_index(settings.caption_mode)),
+                )
+                .label("Caption display")
+                .fit()
+                .on_pick(|s: &mut State, index, _| set_caption_mode(s, index))
+                .build(kit),
+            )
+    } else {
+        el()
+    };
+
     col()
-        .key("captions")
         .grow(1.0)
         .w_full()
         .min_h(0.0)
-        .pb(24.0)
-        .scroll(ScrollSpec { stick_bottom: true })
-        .clip_rounded(0.0)
-        .child(captions)
-        // Wrap last: `.child` after `scroll_bar` would land in the wrapper, not the viewport.
-        .scroll_bar(kit)
+        .child(mode_header)
+        .child(
+            col()
+                .key("captions")
+                .grow(1.0)
+                .w_full()
+                .min_h(0.0)
+                .pb(24.0)
+                .scroll(ScrollSpec { stick_bottom: true })
+                .clip_rounded(0.0)
+                .child(captions)
+                // Wrap last: `.child` after `scroll_bar` would land in the wrapper, not the viewport.
+                .scroll_bar(kit),
+        )
+}
+
+fn caption_mode_index(mode: CaptionMode) -> usize {
+    match mode {
+        CaptionMode::Original => 0,
+        CaptionMode::Translated => 1,
+        CaptionMode::Both => 2,
+    }
+}
+
+fn caption_mode_from_index(index: usize) -> CaptionMode {
+    match index {
+        1 => CaptionMode::Translated,
+        2 => CaptionMode::Both,
+        _ => CaptionMode::Original,
+    }
+}
+
+fn set_caption_mode(_s: &mut State, index: usize) {
+    let shared = Shared::get();
+    shared.settings.lock().unwrap().caption_mode = caption_mode_from_index(index);
+    shared.save_settings();
+}
+
+fn format_mmss(ms: u64) -> String {
+    let seconds = ms / 1000;
+    format!("{:02}:{:02}", seconds / 60, seconds % 60)
 }
 
 fn translation_badge(status: TranslationStatus, kit: &Kit) -> Option<El> {
@@ -800,6 +863,7 @@ struct CaptionContent<'a> {
     status: TranslationStatus,
     mode: CaptionMode,
     italic: bool,
+    start_ms: Option<u64>,
 }
 
 fn caption_line(
@@ -823,14 +887,32 @@ fn caption_line(
         .font(style)
         .color(settings.text_color_value());
     let badge = translation_badge(content.status, kit);
-    if !settings.translation_enabled || content.mode == CaptionMode::Original {
-        return row()
+    let stamp = content.start_ms.map(|ms| {
+        text(format_mmss(ms))
+            .font(kit.ty.mono)
+            .color(kit.c.text_muted)
+            .shrink()
+    });
+    let with_stamp = |inner: El| match stamp.clone() {
+        Some(stamp) => row()
             .w_full()
             .min_w(0.0)
             .gap(8.0)
             .items_start()
-            .px(24.0)
-            .child(original);
+            .child(stamp)
+            .child(inner.grow(1.0).shrink().min_w(0.0)),
+        None => inner,
+    };
+    if !settings.translation_enabled || content.mode == CaptionMode::Original {
+        return with_stamp(
+            row()
+                .w_full()
+                .min_w(0.0)
+                .gap(8.0)
+                .items_start()
+                .child(original),
+        )
+        .px(24.0);
     }
     let line = match content.translated {
         Some(translated) if content.mode == CaptionMode::Both => {
@@ -913,7 +995,7 @@ fn caption_line(
                 .child(original),
         },
     };
-    line.px(24.0)
+    with_stamp(line).px(24.0)
 }
 
 pub fn start_download(id: &str) {
@@ -1149,4 +1231,30 @@ pub fn scene_model_picker(s: &mut State) {
     s.model_combo.step(ComboboxEvent::Toggle {
         current: current.as_deref(),
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timestamp_formats_as_minutes_and_seconds() {
+        assert_eq!(format_mmss(0), "00:00");
+        assert_eq!(format_mmss(59_999), "00:59");
+        assert_eq!(format_mmss(83_000), "01:23");
+        assert_eq!(format_mmss(3_600_000), "60:00");
+    }
+
+    #[test]
+    fn caption_mode_index_roundtrips() {
+        for (index, mode) in [
+            (0, CaptionMode::Original),
+            (1, CaptionMode::Translated),
+            (2, CaptionMode::Both),
+        ] {
+            assert_eq!(caption_mode_from_index(index), mode);
+            assert_eq!(caption_mode_index(mode), index);
+        }
+        assert_eq!(caption_mode_from_index(99), CaptionMode::Original);
+    }
 }

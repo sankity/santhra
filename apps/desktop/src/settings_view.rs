@@ -11,9 +11,7 @@ use crate::app::{
     DownloadStatus, FontChoice, Shared, State, cancel_download, leaked_family, model_ready,
     refresh_model, restart_session, start_download, toggle_overlay, use_model,
 };
-use crate::settings::{
-    BACKGROUND_PRESETS, CaptionMode, OverlayAnchor, OverlayLayout, OverlayShadow, Settings,
-};
+use crate::settings::{BACKGROUND_PRESETS, OverlayAnchor, OverlayLayout, OverlayShadow, Settings};
 
 /// Scrollable settings pane body, inset from the section header.
 fn body(kit: &Kit, content: El) -> El {
@@ -454,28 +452,6 @@ pub(crate) fn recognition_body(
                 ),
         };
     }
-    let choose_model = if settings.experimental_translation {
-        choose_model.child(
-            Field::new()
-                .label("Caption display")
-                .control(
-                    SegmentedControl::new(
-                        &["Original", "Translated", "Both"],
-                        Some(match settings.caption_mode {
-                            CaptionMode::Original => 0,
-                            CaptionMode::Translated => 1,
-                            CaptionMode::Both => 2,
-                        }),
-                    )
-                    .label("Caption display")
-                    .on_pick(|s, index, _| set_caption_mode(s, index))
-                    .build(kit),
-                )
-                .build(kit),
-        )
-    } else {
-        choose_model
-    };
     let choose_model = choose_model
         .child(
             text(if needs_activate {
@@ -1384,18 +1360,6 @@ fn target_model(s: &State) -> &'static santhra_models::ModelEntry {
 
 fn download_selected(s: &mut State) {
     start_download(target_model(s).id);
-}
-
-fn set_caption_mode(s: &mut State, index: usize) {
-    let mode = match index {
-        1 => CaptionMode::Translated,
-        2 => CaptionMode::Both,
-        _ => CaptionMode::Original,
-    };
-    let shared = Shared::get();
-    shared.settings.lock().unwrap().caption_mode = mode;
-    shared.save_settings();
-    let _ = s;
 }
 
 fn set_translation_enabled(s: &mut State, enabled: bool) {
