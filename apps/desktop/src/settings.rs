@@ -116,6 +116,20 @@ pub struct Settings {
     pub overlay_height: f32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub overlay_pos: Option<[f32; 2]>,
+    /// UI session state restored on the next launch (captured on quit).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_section: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sidebar_width: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window_size: Option<[f32; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub history_range: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub history_language: Option<String>,
+    pub history_bookmarks_only: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub history_split: Option<f32>,
 }
 
 impl Default for Settings {
@@ -159,6 +173,13 @@ impl Default for Settings {
             overlay_width: 720.0,
             overlay_height: 180.0,
             overlay_pos: None,
+            last_section: None,
+            sidebar_width: None,
+            window_size: None,
+            history_range: None,
+            history_language: None,
+            history_bookmarks_only: false,
+            history_split: None,
         }
     }
 }
@@ -210,6 +231,38 @@ impl Settings {
             .is_some_and(|id| !matches!(id, "en" | "id"))
         {
             self.ui_language = None;
+        }
+        if self.last_section.as_deref().is_some_and(|id| {
+            !matches!(
+                id,
+                "captions" | "history" | "recognition" | "appearance" | "about"
+            )
+        }) {
+            self.last_section = None;
+        }
+        if let Some(width) = self.sidebar_width {
+            self.sidebar_width = width.is_finite().then_some(width.clamp(160.0, 480.0));
+        }
+        if let Some([w, h]) = self.window_size {
+            self.window_size =
+                (w.is_finite() && h.is_finite()).then_some([w.max(640.0), h.max(480.0)]);
+        }
+        if self
+            .history_range
+            .as_deref()
+            .is_some_and(|id| !matches!(id, "all" | "day" | "week" | "month"))
+        {
+            self.history_range = None;
+        }
+        if self
+            .history_language
+            .as_deref()
+            .is_some_and(|id| santhra_models::speech_language(id).is_none())
+        {
+            self.history_language = None;
+        }
+        if let Some(split) = self.history_split {
+            self.history_split = split.is_finite().then_some(split.clamp(0.15, 0.85));
         }
         if self.translation_enabled
             && (self.translation_model_id.is_none() || self.target_language.is_none())
@@ -706,6 +759,42 @@ model_kind = "paraformer-offline"
             path
         });
         assert_eq!(loaded.ui_language, None);
+    }
+
+    #[test]
+    fn session_fields_roundtrip_and_normalize() {
+        let settings: Settings = toml::from_str(
+            "last_section = \"history\"\nsidebar_width = 300.0\nwindow_size = [1280.0, 800.0]\nhistory_range = \"week\"\nhistory_language = \"english\"\nhistory_bookmarks_only = true\nhistory_split = 0.4\n",
+        )
+        .expect("parse");
+        assert_eq!(settings.last_section.as_deref(), Some("history"));
+        assert_eq!(settings.sidebar_width, Some(300.0));
+        assert_eq!(settings.window_size, Some([1280.0, 800.0]));
+        assert_eq!(settings.history_range.as_deref(), Some("week"));
+        assert_eq!(settings.history_language.as_deref(), Some("english"));
+        assert!(settings.history_bookmarks_only);
+        assert_eq!(settings.history_split, Some(0.4));
+
+        let text = toml::to_string_pretty(&settings).expect("serialize");
+        assert!(text.contains("last_section = \"history\""), "{text}");
+
+        let loaded = Settings::load_from(&{
+            let dir = std::env::temp_dir().join(format!("santhra-session-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).expect("mkdir");
+            let path = dir.join("config.toml");
+            std::fs::write(
+                &path,
+                "last_section = \"bogus\"\nsidebar_width = 99999.0\nwindow_size = [10.0, 10.0]\nhistory_range = \"year\"\nhistory_language = \"klingon\"\nhistory_split = 5.0\n",
+            )
+            .expect("write");
+            path
+        });
+        assert_eq!(loaded.last_section, None);
+        assert_eq!(loaded.sidebar_width, Some(480.0));
+        assert_eq!(loaded.window_size, Some([640.0, 480.0]));
+        assert_eq!(loaded.history_range, None);
+        assert_eq!(loaded.history_language, None);
+        assert_eq!(loaded.history_split, Some(0.85));
     }
 
     #[test]

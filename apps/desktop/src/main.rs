@@ -85,8 +85,8 @@ fn close_request(_: &mut State, tx: &mut Tx) -> CloseResponse {
     CloseResponse::Defer
 }
 
-fn quit_cleanup(_: &mut State, _: &mut Tx) {
-    app::on_close();
+fn quit_cleanup(s: &mut State, _: &mut Tx) {
+    app::on_close(s);
 }
 
 /// Ctrl+1..5 jumps between sections, mirroring the sidebar order. Rune reports the
@@ -103,6 +103,11 @@ fn section_shortcut(ev: &KeyEvent) -> Option<app::Section> {
 }
 
 fn main_spec() -> AppSpec<State> {
+    let window_size = Shared::get()
+        .settings()
+        .window_size
+        .map(|[w, h]| (w.max(640.0), h.max(480.0)))
+        .unwrap_or((900.0, 600.0));
     AppSpec {
         min_size: Some((640.0, 480.0)),
         setup: Some(app::setup),
@@ -135,7 +140,7 @@ fn main_spec() -> AppSpec<State> {
         ],
         ..AppSpec::new(
             "Santhra",
-            (900.0, 600.0),
+            window_size,
             || State::new("main"),
             app::view_main,
         )

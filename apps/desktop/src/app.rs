@@ -178,7 +178,7 @@ pub enum Section {
     About,
 }
 
-/// Section shortcut digits (Ctrl/Cmd+1..5), in sidebar order.
+/// Section shortcut digits (Ctrl+1..5), in sidebar order.
 pub fn section_for_number(digit: char) -> Option<Section> {
     match digit {
         '1' => Some(Section::Captions),
@@ -187,6 +187,26 @@ pub fn section_for_number(digit: char) -> Option<Section> {
         '4' => Some(Section::Appearance),
         '5' => Some(Section::About),
         _ => None,
+    }
+}
+
+pub fn section_name(section: Section) -> &'static str {
+    match section {
+        Section::Captions => "captions",
+        Section::History => "history",
+        Section::Recognition => "recognition",
+        Section::Appearance => "appearance",
+        Section::About => "about",
+    }
+}
+
+pub fn section_from_name(name: Option<&str>) -> Section {
+    match name {
+        Some("history") => Section::History,
+        Some("recognition") => Section::Recognition,
+        Some("appearance") => Section::Appearance,
+        Some("about") => Section::About,
+        _ => Section::Captions,
     }
 }
 
@@ -211,6 +231,7 @@ pub struct State {
     pub detected_language: Option<String>,
     pub sidebar_pane: PaneState,
     pub auto_sidebar: bool,
+    pub last_window_size: [f32; 2],
     pub text_hsv: Hsv,
     pub text_hex: TextEdit,
     pub text_picker_open: bool,
@@ -241,16 +262,24 @@ impl State {
         let mut bg_hex = TextEdit::new(bg_hsv.hex());
         ColorPicker::sync_hex(&mut text_hex, text_hsv);
         ColorPicker::sync_hex(&mut bg_hex, bg_hsv);
+        let history = HistoryState {
+            range: crate::history_view::date_range_from_name(settings.history_range.as_deref()),
+            language: settings.history_language.clone(),
+            bookmarks_only: settings.history_bookmarks_only,
+            split_ratio: settings.history_split.unwrap_or(0.32),
+            ..Default::default()
+        };
         State {
             id,
-            section: Section::Captions,
+            section: section_from_name(settings.last_section.as_deref()),
             pending_model: None,
             seen: 0,
             session: None,
             status: crate::i18n::t!("idle").into(),
             detected_language: None,
-            sidebar_pane: PaneState::new(240.0),
+            sidebar_pane: PaneState::new(settings.sidebar_width.unwrap_or(240.0)),
             auto_sidebar: false,
+            last_window_size: settings.window_size.unwrap_or([900.0, 600.0]),
             text_hsv,
             text_hex,
             text_picker_open: false,
@@ -267,7 +296,7 @@ impl State {
             lines_field: NumberFieldState::new(Some(settings.max_lines as f64)),
             font_field: NumberFieldState::new(Some(settings.font_size as f64)),
             shortcut_field: TextEdit::new(settings.shortcut.clone()),
-            history: HistoryState::default(),
+            history,
         }
     }
 }
@@ -596,6 +625,9 @@ pub fn view_main(s: &State, cx: &mut Cx<State>) -> El {
         .build(&kit);
 
     root(shell, overlays).on_layout_tx(|s: &mut State, r, _tx| {
+        if r.len() > 3 {
+            s.last_window_size = [r[2], r[3]];
+        }
         let want_narrow = r[2] < 720.0;
         if want_narrow != s.auto_sidebar {
             s.auto_sidebar = want_narrow;
@@ -1151,13 +1183,25 @@ pub fn use_model(id: &str) {
     shared.apply_settings();
 }
 
-pub fn on_close() {
+pub fn on_close(s: &State) {
     let shared = Shared::get();
     let handle = shared.overlay.lock().unwrap().clone();
     if let Some(handle) = handle {
         handle.close();
     }
-    let _ = shared.settings.lock().unwrap().save();
+    {
+        let mut settings = shared.settings.lock().unwrap();
+        settings.last_section = Some(section_name(s.section).to_owned());
+        settings.sidebar_width = Some(s.sidebar_pane.width());
+        settings.window_size = Some(s.last_window_size);
+        settings.history_range =
+            Some(crate::history_view::date_range_name(s.history.range).to_owned());
+        settings.history_language = s.history.language.clone();
+        settings.history_bookmarks_only = s.history.bookmarks_only;
+        settings.history_split = Some(s.history.split_ratio);
+    }
+    let settings = shared.settings();
+    let _ = settings.save();
 }
 
 /// Headless tooling scene: caption text without a running audio/ASR session.
@@ -1311,6 +1355,21 @@ mod tests {
         assert_eq!(format_mmss(59_999), "00:59");
         assert_eq!(format_mmss(83_000), "01:23");
         assert_eq!(format_mmss(3_600_000), "60:00");
+    }
+
+    #[test]
+    fn section_names_roundtrip() {
+        for section in [
+            Section::Captions,
+            Section::History,
+            Section::Recognition,
+            Section::Appearance,
+            Section::About,
+        ] {
+            assert_eq!(section_from_name(Some(section_name(section))), section);
+        }
+        assert_eq!(section_from_name(None), Section::Captions);
+        assert_eq!(section_from_name(Some("bogus")), Section::Captions);
     }
 
     #[test]

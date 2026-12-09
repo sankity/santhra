@@ -26,6 +26,24 @@ pub enum DateRange {
     Month,
 }
 
+pub fn date_range_name(range: DateRange) -> &'static str {
+    match range {
+        DateRange::All => "all",
+        DateRange::Day => "day",
+        DateRange::Week => "week",
+        DateRange::Month => "month",
+    }
+}
+
+pub fn date_range_from_name(name: Option<&str>) -> DateRange {
+    match name {
+        Some("day") => DateRange::Day,
+        Some("week") => DateRange::Week,
+        Some("month") => DateRange::Month,
+        _ => DateRange::All,
+    }
+}
+
 pub struct HistoryState {
     pub query: TextEdit,
     pub language: Option<String>,
