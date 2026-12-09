@@ -1,4 +1,4 @@
-use rune::{El, ScrollSpec, col, el, row, text};
+use rune::{El, ScrollSpec, col, el, row, text, text_input};
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, Callout, Card, ColorPicker, Combobox,
     ComboboxOption, DescriptionList, Field, Hsv, Kit, NumberField, Placement, Popover, Progress,
@@ -65,6 +65,7 @@ pub(crate) fn recognition_body(
         crate::app::refresh_sources();
     }
     let targets = targets.unwrap_or_default();
+    let shortcut_error = shared.shortcut_error.lock().unwrap().clone();
     let active = settings.model_id.as_deref().and_then(entry);
     let pending = s.pending_model.and_then(entry);
     let target = pending
@@ -766,12 +767,46 @@ pub(crate) fn recognition_body(
         )
         .child(
             Switch::new(settings.start_on_launch)
-                .label("Start listening on launch")
+                .label("Launch at login")
                 .on_toggle({
                     let value = settings.start_on_launch;
                     move |s: &mut State| set_start_on_launch(s, !value)
                 })
                 .build(kit),
+        )
+        .child(
+            Field::new()
+                .label("Global shortcut")
+                .control(
+                    text_input(&s.shortcut_field, kit.ty.body)
+                        .key("shortcut-field")
+                        .label("Global shortcut")
+                        .on_edit(|s: &mut State| &mut s.shortcut_field),
+                )
+                .build(kit),
+        )
+        .child(
+            row()
+                .gap(8.0)
+                .child(
+                    Button::new("Apply shortcut")
+                        .on_press(apply_shortcut)
+                        .build(kit),
+                )
+                .child(
+                    text(match &shortcut_error {
+                        Some(error) => format!(
+                            "Shortcut: {error} · install apps/desktop/santhra.desktop (see README), then restart"
+                        ),
+                        None => format!(
+                            "{} · start/stop listening, applies after restart",
+                            settings.shortcut
+                        ),
+                    })
+                    .wrap()
+                    .font(kit.ty.small)
+                    .color(kit.c.text_muted),
+                ),
         )
         .build(kit);
 
@@ -1420,7 +1455,32 @@ macro_rules! switch_fn {
 }
 
 switch_fn!(set_show_partial, show_partial);
-switch_fn!(set_start_on_launch, start_on_launch);
+
+fn set_start_on_launch(s: &mut State, value: bool) {
+    match rune::login_item::set_enabled(value) {
+        Ok(status) => {
+            let shared = Shared::get();
+            shared.settings.lock().unwrap().start_on_launch = status.is_enabled();
+            shared.save_settings();
+        }
+        Err(err) => {
+            s.status = format!("launch at login: {err}");
+            Shared::get().publish();
+        }
+    }
+}
+
+fn apply_shortcut(s: &mut State) {
+    let chord = s.shortcut_field.text.trim().to_owned();
+    if chord.parse::<rune::Shortcut>().is_err() {
+        s.status = format!("shortcut: invalid chord {chord:?}");
+        return;
+    }
+    let shared = Shared::get();
+    shared.settings.lock().unwrap().shortcut = chord.clone();
+    shared.save_settings();
+    s.status = format!("Shortcut {chord} saved; restart to apply");
+}
 
 fn set_always_on_top(_s: &mut State, value: bool) {
     let shared = Shared::get();

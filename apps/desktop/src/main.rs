@@ -1,28 +1,87 @@
 mod app;
 mod history_view;
+mod notify;
 mod overlay;
 mod settings;
 mod settings_view;
+mod tray;
 
-use rune::{AppSpec, KeyEvent, Tx, WindowOptions, WindowSpec};
+use std::sync::atomic::Ordering;
+
+use rune::{App, AppSpec, CloseResponse, KeyEvent, Tx, WindowOptions, WindowSpec};
 use rune_kit::shell::is_sidebar_toggle;
 
 use app::{Shared, State};
 
 fn main() {
     rune::set_app_id("santhra");
+    let _ = rune_notify::register(&rune_notify::Identity::new("santhra", "Santhra"));
+    rune_notify::on_click(|_| {
+        let window = Shared::get().main_window.lock().unwrap().clone();
+        if let Some(window) = window {
+            window.show();
+            window.focus();
+        }
+    });
     let settings = Shared::get().settings();
-    let main = WindowSpec::new("main", main_spec())
-        .state(State::new("main"))
-        .on_close(|s, _: &mut Tx| {
-            let _ = s;
-            app::on_close();
-        });
-    let mut windows = vec![main];
+
+    let mut main_app = App::new(main_spec())
+        .keep_running()
+        .on_window(|window| {
+            *Shared::get().main_window.lock().unwrap() = Some(window.clone());
+        })
+        .on_close_request(close_request)
+        .on_quit(quit_cleanup);
+    if !rune::is_headless() {
+        main_app = main_app
+            .global_shortcut_named(
+                &settings.shortcut,
+                "toggle-listening",
+                "Start/stop listening",
+                toggle_shortcut,
+            )
+            .global_shortcut_named(
+                "ctrl+alt+o",
+                "toggle-overlay",
+                "Show/hide the caption overlay",
+                toggle_overlay_shortcut,
+            );
+    }
+    let handle = main_app.handle();
+    *Shared::get().app_handle.lock().unwrap() = Some(handle.clone());
+    if !rune::is_headless() {
+        tray::install(handle);
+    }
+
+    let mut windows = vec![WindowSpec::from_app("main", main_app)];
     if settings.overlay_enabled {
         windows.push(overlay_spec().state(State::new("overlay")));
     }
     rune::run_windows(|_| windows);
+}
+
+fn toggle_shortcut(s: &mut State, _: &mut Tx) {
+    app::toggle_listening(s);
+}
+
+fn toggle_overlay_shortcut(s: &mut State, _: &mut Tx) {
+    app::toggle_overlay(s);
+}
+
+fn close_request(_: &mut State, tx: &mut Tx) -> CloseResponse {
+    let shared = Shared::get();
+    if !shared.tray_available.load(Ordering::Relaxed) {
+        tx.quit();
+        return CloseResponse::Close;
+    }
+    if let Some(window) = shared.main_window.lock().unwrap().as_ref() {
+        window.hide();
+    }
+    CloseResponse::Defer
+}
+
+fn quit_cleanup(_: &mut State, _: &mut Tx) {
+    app::on_close();
 }
 
 fn main_spec() -> AppSpec<State> {

@@ -16,6 +16,8 @@ in this repository yet.
 - Fast / Balanced / Accurate recognition presets for processing knobs and model tier.
 - Saved transcript history with offline search and filters in the desktop app.
 - CLI for terminal use, desktop GUI with an optional floating overlay.
+- Desktop integration: system tray with start/stop and quit, global start/stop shortcut,
+  launch at login, and notifications for downloads and capture errors.
 - Everything runs locally: no network calls at runtime.
 - Caption/transcript state, capture, and inference live in three local crates with internal modules (`docs/ARCHITECTURE.md`).
 
@@ -189,6 +191,31 @@ line and **Bookmarks only** to show just those lines. Checkboxes select multiple
 **Copy selected** or **Bookmark selected**; selection does not change what Export writes (always
 the full transcript). **Notes** stores free-form text for the session and is included in JSON
 export. Bookmarks and notes survive a restart.
+
+Closing the window keeps Santhra in the system tray when the desktop has one
+(StatusNotifierItem on Linux; GNOME needs the AppIndicator extension). The tray menu can reopen
+the window, start/stop listening, toggle the overlay, or quit. `Ctrl+Alt+Space` toggles listening
+globally and `Ctrl+Alt+O` toggles the overlay; the listening chord can be changed under
+Recognition (applies after restart). **Launch at login** writes the desktop's autostart entry, and
+notifications report finished/failed model downloads and capture errors when the desktop
+supports them.
+
+On Wayland desktops that provide the GlobalShortcuts portal (for example Umbriel + Noctalia),
+global shortcuts need an app identity before they can be registered. From the repository, install
+the binary on `PATH` and the shipped desktop entry once:
+
+```bash
+cargo build -p santhra-desktop
+ln -sf "$PWD/target/debug/santhra-desktop" ~/.local/bin/santhra-desktop
+install -Dm644 apps/desktop/santhra.desktop ~/.local/share/applications/santhra.desktop
+```
+
+The desktop entry's `Exec=` name must resolve on `PATH`, otherwise the desktop treats the entry as
+invalid and the portal still rejects the request with no app id. Without the entry the shortcut
+request is rejected and no approval dialog appears. With it, new shortcut IDs must be approved
+once: the compositor shows a review dialog and only a physical keyboard can approve it (`Enter`;
+any other key or a click cancels). After approval they are remembered and can be managed with
+`umbriel global-shortcuts --json` or `umbriel global-shortcuts-configure`.
 
 Settings live in `~/.config/santhra/config.toml`; delete it to reset. An unsupported saved
 language falls back to English and an incompatible/stale model id is repaired to the default

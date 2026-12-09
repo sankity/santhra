@@ -50,6 +50,11 @@ pub struct Shared {
     pub targets: Mutex<Option<Vec<santhra_runtime::AudioSourceInfo>>>,
     pub source_notices: Mutex<Vec<String>>,
     pub sources_loading: AtomicBool,
+    pub app_handle: Mutex<Option<rune::AppHandle<State>>>,
+    pub main_window: Mutex<Option<rune::WindowHandle>>,
+    pub tray: Mutex<Option<rune::Tray>>,
+    pub tray_available: AtomicBool,
+    pub shortcut_error: Mutex<Option<String>>,
     pub model_ok: AtomicBool,
     pub running: AtomicBool,
     pub font: Mutex<FontChoice>,
@@ -61,7 +66,11 @@ impl Shared {
     pub fn get() -> &'static Self {
         static SHARED: OnceLock<Shared> = OnceLock::new();
         SHARED.get_or_init(|| {
-            let settings = Settings::load();
+            let mut settings = Settings::load();
+            let login = rune::login_item::status();
+            if login.is_supported() {
+                settings.start_on_launch = login.is_enabled();
+            }
             let font = Mutex::new(FontChoice {
                 family: settings.font_family.as_deref().map(leaked_family),
                 size: settings.font_size,
@@ -78,6 +87,11 @@ impl Shared {
                 targets: Mutex::new(None),
                 source_notices: Mutex::new(Vec::new()),
                 sources_loading: AtomicBool::new(false),
+                app_handle: Mutex::new(None),
+                main_window: Mutex::new(None),
+                tray: Mutex::new(None),
+                tray_available: AtomicBool::new(false),
+                shortcut_error: Mutex::new(None),
                 model_ok: AtomicBool::new(model_ok),
                 running: AtomicBool::new(false),
                 repaint_until: Mutex::new(None),
@@ -191,6 +205,7 @@ pub struct State {
     pub threads_field: NumberFieldState,
     pub lines_field: NumberFieldState,
     pub font_field: NumberFieldState,
+    pub shortcut_field: TextEdit,
     pub history: HistoryState,
 }
 
@@ -230,6 +245,7 @@ impl State {
             threads_field: NumberFieldState::new(Some(settings.threads as f64)),
             lines_field: NumberFieldState::new(Some(settings.max_lines as f64)),
             font_field: NumberFieldState::new(Some(settings.font_size as f64)),
+            shortcut_field: TextEdit::new(settings.shortcut.clone()),
             history: HistoryState::default(),
         }
     }
@@ -276,6 +292,18 @@ fn seen_revision(s: &mut State) -> bool {
 }
 
 pub fn poll_main(s: &mut State, _: f64, tx: &mut rune::Tx) -> bool {
+    let shared = Shared::get();
+    if let Some(handle) = shared.app_handle.lock().unwrap().clone() {
+        let errors = handle.take_shortcut_errors();
+        if !errors.is_empty() {
+            let message = errors
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("; ");
+            *shared.shortcut_error.lock().unwrap() = Some(message);
+        }
+    }
     let mut message_changed = false;
     let source_label = s
         .session
@@ -322,6 +350,7 @@ pub fn poll_main(s: &mut State, _: f64, tx: &mut rune::Tx) -> bool {
                 }
                 Message::Fallback { label } => {
                     message_changed = true;
+                    crate::notify::post(crate::notify::Event::SourceLost(label.clone()));
                     s.status = format!("Listening — {label} (previous source lost)");
                 }
                 Message::Stopped { dropped } => {
@@ -335,13 +364,16 @@ pub fn poll_main(s: &mut State, _: f64, tx: &mut rune::Tx) -> bool {
                     s.session = None;
                     s.history.dirty = true;
                     Shared::get().running.store(false, Ordering::Relaxed);
+                    crate::tray::refresh();
                 }
                 Message::Failed(err) => {
                     message_changed = true;
+                    crate::notify::post(crate::notify::Event::CaptureFailed(err.clone()));
                     s.status = format!("error: {err}");
                     s.detected_language = None;
                     s.session = None;
                     Shared::get().running.store(false, Ordering::Relaxed);
+                    crate::tray::refresh();
                 }
             }
         }
@@ -415,6 +447,7 @@ pub fn start_session(s: &mut State) {
             s.detected_language = None;
             s.session = Some(session);
             Shared::get().running.store(true, Ordering::Relaxed);
+            crate::tray::refresh();
         }
         Err(err) => {
             s.status = format!("cannot start: {err:#}");
@@ -439,9 +472,18 @@ pub fn stop_session(s: &mut State) {
     }
 }
 
+pub fn toggle_listening(s: &mut State) {
+    if s.session.is_some() {
+        stop_session(s);
+    } else {
+        start_session(s);
+    }
+}
+
 pub fn toggle_overlay(s: &mut State) {
     let enabled = !Shared::get().settings().overlay_enabled;
     crate::set_overlay_enabled(enabled);
+    crate::tray::refresh();
     let _ = s;
 }
 
@@ -928,7 +970,11 @@ pub fn start_download(id: &str) {
             }
             Err(err) => DownloadStatus::Failed(format!("{err:#}")),
         };
+        let event = crate::notify::event_for_download(&status);
         *shared.download.lock().unwrap() = status;
+        if let Some(event) = event {
+            crate::notify::post(event);
+        }
         shared.publish();
     });
 }

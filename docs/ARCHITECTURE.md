@@ -11,7 +11,7 @@ documentation is in `README.md`. This is the only developer document.
 | `santhra-transcript` | 1973 | Modules `caption`, `domain`, `export`, `storage`: timed captions + translation fields, transcript types, `Storage`/FTS5, 5 export formats | `santhra-runtime`, CLI, desktop | `santhra-models`, `serde`, `serde_json`, `rusqlite` (bundled) | 39 |
 | `santhra-runtime` | 4766 | Modules `audio`, `asr`, `language_id`, `preset`, `vad`, `session`, `translation`: Audio Core boundary (`AudioBackend`, `AudioCapabilities`, `AudioFormat`, `AudioSourceInfo`) over PipeWire (Linux), WASAPI loopback (Windows) and AudioPlaybackCapture (Android) backends, sherpa-onnx ASR, start-of-session language detection, recognition presets (knobs + model tier), Silero VAD endpointing, translation queue/sidecar client, session threading, `Session`, `SessionOptions`, `Message` | CLI, desktop | `santhra-models`, `santhra-transcript`, `pipewire` (Linux), `windows` (Windows), `jni`/`ndk-context` (Android), `sherpa-onnx` | 59 |
 | `santhra-cli` | 951 | `live` (with `--no-save`, `--auto-language`, `--vad`, `--preset`), `transcribe`, `transcribe-batch` (timing + streaming fields), `models *` (RAM + device fit), `history list`, `export` | end users | all three crates, `clap`, `serde_json` | via scripts |
-| `santhra-desktop` | 4429 | Rune UI, settings, recognition presets, device-fit warnings, overlay, pickers, history/search, export/copy, edit/bookmark/selection/notes | end users | all three crates, `rune` (`native-file-dialog`), `rune-kit`, `toml` | 22 |
+| `santhra-desktop` | 4877 | Rune UI, settings, recognition presets, device-fit warnings, overlay, pickers, history/search, export/copy, edit/bookmark/selection/notes, tray + close-to-tray, global shortcuts, notifications, launch-at-login | end users | all three crates, `rune` (`native-file-dialog`), `rune-kit`, `rune-notify`, `toml` | 27 |
 
 The former nine crates are now internal modules: `caption`, `domain`, `export`, `storage`, `audio`,
 `asr`, `download`, `session`. Public types are re-exported at each crate root, so call sites keep
@@ -525,7 +525,7 @@ Bookmark; Export still renders the entire transcript. Session notes are edited i
 Still missing: punctuation and speaker diarization. Translation is implemented but experimental.
 Live mid-session model switching is deferred. Mac/Windows/Android audio is Phase 4–6.
 
-`start_on_launch` is stored and toggled but never read. `list_sources()` still blocks up to 2 s
+`list_sources()` still blocks up to 2 s
 for CLI/session callers (the desktop enumerates off the UI thread). The overlay uses a
 transparent `WindowSpec`, not `rune::Overlay`.
 `models list` defaults to `--category asr`, so translation checkpoints cannot break the evaluator.
@@ -653,5 +653,22 @@ live in `santhra-runtime`; `catalog`, `download` live in `santhra-models`.
     `android-check` CI job is not added; local `cargo check --target aarch64-linux-android`
     with the NDK covers compilation until a host app exists. Battery measurement and
     device-level tests wait for Phase 6.
+17. **Desktop system integration (Phase 5.1).** The main window is an `App` wrapped by
+    `WindowSpec::from_app`, because tray, `keep_running`, close interception and global
+    shortcuts are `App`-level hooks. Close hides the window and defers the close only while a
+    tray exists; without one it quits, so the app can never be left running invisibly. The tray
+    icon is drawn in code (no binary asset) and tray failures are logged, never fatal. Launch at
+    login uses `rune::login_item` (XDG autostart on Linux) instead of a hand-written
+    `.desktop` file, and the old `start_on_launch` setting is reused but relabelled: it opens
+    the app, it does not start listening. Global chords are registered at startup from the
+    saved setting; changing the chord applies after restart, which avoids opening a
+    GlobalShortcuts portal session from the event thread. Registration conflicts are drained
+    from `AppHandle::take_shortcut_errors` and shown in the status line. The portal only accepts
+    shortcuts from apps it can identify, so the shipped `santhra.desktop` must be installed and
+    its `Exec=` name must resolve on `PATH`; otherwise `set_app_id` registration fails, the
+    portal answers `NotAllowed`, and no approval dialog ever opens (the app id check happens
+    before the compositor is called). Notifications go through `rune-notify` on a background
+    thread (first Linux post can take ~2.5 s), are deduplicated by event id, and are skipped
+    while the window is focused.
 
 

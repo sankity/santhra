@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Santhra
+Comment=Live system-audio captions
+Exec=santhra-desktop
+Icon=santhra
+Terminal=false
+Categories=AudioVideo;Audio;Utility;

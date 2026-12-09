@@ -69,6 +69,7 @@ pub struct Settings {
     pub text_color: String,
     pub background_color: String,
     pub start_on_launch: bool,
+    pub shortcut: String,
     pub overlay_enabled: bool,
     pub overlay_always_on_top: bool,
     pub overlay_click_through: bool,
@@ -108,6 +109,7 @@ impl Default for Settings {
             text_color: "#FFFFFFFF".into(),
             background_color: "#101014E6".into(),
             start_on_launch: false,
+            shortcut: "ctrl+alt+space".into(),
             overlay_enabled: false,
             overlay_always_on_top: true,
             overlay_click_through: false,
@@ -380,6 +382,12 @@ mod tests {
 
         settings.target = Some("app:645".into());
         assert_eq!(settings.session_options().target, Target::App(645));
+    }
+
+    #[test]
+    fn default_shortcut_parses() {
+        let chord = Settings::default().shortcut;
+        assert!(chord.parse::<rune::Shortcut>().is_ok(), "{chord}");
     }
 
     #[test]
