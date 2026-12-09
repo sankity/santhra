@@ -331,7 +331,7 @@ pub(crate) fn recognition_body(
     let preset_model = preset.map(|preset| preset.model_for(preset_language));
 
     let mut choose_model = Card::new()
-        .title("Choose model", None)
+        .title("Model", None)
         .child(
             Field::new()
                 .label("Recognition preset")
@@ -703,7 +703,7 @@ pub(crate) fn recognition_body(
     }
     let translation_card = translation_card.build(kit);
 
-    let mut audio = Card::new().title("Audio", None).child(
+    let mut audio = Card::new().title("Audio & voice", None).child(
         Field::new()
             .label("Audio source")
             .control(source_picker)
@@ -789,17 +789,20 @@ pub(crate) fn recognition_body(
         .build(kit);
 
     let mut secondary = column(narrow)
-        .child(choose_model)
+        .child(audio)
         .child(vad_card)
         .child(experimental);
     if settings.experimental_translation {
         secondary = secondary.child(translation_card);
     }
-    let secondary = secondary.child(audio);
 
     body(
         kit,
-        two_columns(column(narrow).child(summary.build(kit)), secondary, narrow),
+        two_columns(
+            column(narrow).child(summary.build(kit)).child(choose_model),
+            secondary,
+            narrow,
+        ),
     )
 }
 

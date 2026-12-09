@@ -534,7 +534,7 @@ pub fn view_main(s: &State, cx: &mut Cx<State>) -> El {
     };
 
     let toolbar = header(s, &kit, running, failed);
-    let sidebar_el = sidebar(s, &kit, &settings, running, model_ok);
+    let sidebar_el = sidebar(s, &kit, &settings, model_ok);
 
     let shell = SplitView::new(content)
         .sidebar(
@@ -580,9 +580,26 @@ fn header(s: &State, kit: &Kit, running: bool, failed: bool) -> Toolbar {
     );
     Toolbar::new()
         .leading(
-            text("Santhra")
-                .font(kit.ty.body_medium)
-                .color(kit.c.text_base),
+            row()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    text("Santhra")
+                        .font(kit.ty.body_medium)
+                        .color(kit.c.text_base),
+                )
+                .child(
+                    Button::new("Start")
+                        .variant(ButtonVariant::Contrast)
+                        .on_press(start_session)
+                        .build(kit),
+                )
+                .child(
+                    Button::new("Stop")
+                        .disabled(!running)
+                        .on_press(stop_session)
+                        .build(kit),
+                ),
         )
         .title(section_title(s.section))
         .trailing(status)
@@ -598,33 +615,11 @@ fn section_title(section: Section) -> &'static str {
     }
 }
 
-fn sidebar(s: &State, kit: &Kit, settings: &Settings, running: bool, model_ok: bool) -> El {
-    let header = col()
-        .w_full()
-        .gap(10.0)
-        .child(
-            row()
-                .gap(8.0)
-                .flex_wrap()
-                .child(
-                    Button::new("Start")
-                        .variant(ButtonVariant::Contrast)
-                        .on_press(start_session)
-                        .build(kit),
-                )
-                .child(
-                    Button::new("Stop")
-                        .disabled(!running)
-                        .on_press(stop_session)
-                        .build(kit),
-                ),
-        )
-        .child(
-            Switch::new(settings.overlay_enabled)
-                .label("Overlay")
-                .on_toggle(toggle_overlay)
-                .build(kit),
-        );
+fn sidebar(s: &State, kit: &Kit, settings: &Settings, model_ok: bool) -> El {
+    let header = Switch::new(settings.overlay_enabled)
+        .label("Overlay")
+        .on_toggle(toggle_overlay)
+        .build(kit);
     let footer = row()
         .gap(8.0)
         .center_y()
