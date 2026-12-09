@@ -271,6 +271,30 @@ pub(crate) fn recognition_body(
         }
     })
     .build(kit, overlays);
+    let mut details = DescriptionList::new()
+        .key("model-details")
+        .dividers(true)
+        .item(
+            "Status",
+            if installed {
+                "Installed"
+            } else {
+                "Not installed"
+            },
+        )
+        .item("Size", format!("{} MB", target.total_bytes() / 1_000_000))
+        .item("RAM", format!("~{} MB", target.ram_mb))
+        .item("License", target.license)
+        .item("Source", target.source)
+        .item("Language", target.language.label())
+        .item("Kind", target.kind.as_str());
+    for file in target.files {
+        details = details.item(
+            file.name,
+            format!("{:.1} MB", file.bytes as f64 / 1_000_000.0),
+        );
+    }
+    let model_details = details.build(kit);
 
     let mut source_options = vec![ComboboxOption::new("default", "Default sink")];
     for source in &targets {
@@ -357,6 +381,7 @@ pub(crate) fn recognition_body(
                 .build(kit),
         )
         .child(Field::new().label("Model").control(model_picker).build(kit))
+        .child(model_details)
         .child(
             Switch::new(settings.detect_language)
                 .label("Detect language automatically")
