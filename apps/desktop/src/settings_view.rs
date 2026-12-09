@@ -1,8 +1,8 @@
 use rune::{El, OverlaySupport, ScrollSpec, col, el, row, text, text_input};
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, Callout, Card, ColorPicker, Combobox,
-    ComboboxOption, DescriptionList, Field, Hsv, Kit, NumberField, Placement, Popover, Progress,
-    ScrollBar, SegmentedControl, Slider, Switch,
+    ComboboxOption, DescriptionList, Field, Hsv, Kit, Loader, NumberField, Placement, Popover,
+    Progress, ScrollBar, SegmentedControl, Slider, Switch,
 };
 use santhra_models::{Language, catalog, entry, model_dir, speech_language, speech_languages};
 use santhra_runtime::RecognitionPreset;
@@ -87,7 +87,11 @@ pub(crate) fn recognition_body(
             (
                 "DOWNLOADING",
                 BadgeVariant::Subtle,
-                format!("{}% — keep this window open", (ratio * 100.0) as u32),
+                if *total == 0 {
+                    "Downloading — keep this window open".into()
+                } else {
+                    format!("{}% — keep this window open", (ratio * 100.0) as u32)
+                },
                 Some(ratio),
             )
         }
@@ -117,7 +121,7 @@ pub(crate) fn recognition_body(
             file,
             done,
             total,
-        } if id == target.id => Some(format!(
+        } if id == target.id && *total > 0 => Some(format!(
             "{:.1} / {:.1} MB{}",
             *done as f64 / 1_000_000.0,
             *total as f64 / 1_000_000.0,
@@ -198,7 +202,13 @@ pub(crate) fn recognition_body(
                 .color(kit.c.text_muted),
         );
     }
-    if let Some(ratio) = progress {
+    let downloading_unknown = matches!(
+        &download,
+        DownloadStatus::Running { id, total: 0, .. } if id == target.id
+    );
+    if downloading_unknown {
+        summary = summary.child(Progress::new(None).label("Downloading").build(kit));
+    } else if let Some(ratio) = progress {
         let bar = Progress::new(Some(ratio)).label("Downloading").show_value();
         let bar = match progress_text {
             Some(text) => bar.value_text(text),
@@ -627,16 +637,8 @@ pub(crate) fn recognition_body(
             total,
             file,
         } if id == translation_translation.id => {
-            let ratio = if *total == 0 {
-                0.0
-            } else {
-                *done as f32 / *total as f32
-            };
-            let percent = if *total == 0 {
-                0
-            } else {
-                done.saturating_mul(100) / total
-            };
+            let ratio = (*total > 0).then(|| *done as f32 / *total as f32);
+            let percent = (*total > 0).then(|| done.saturating_mul(100) / total);
             Some((ratio, percent, file.clone()))
         }
         _ => None,
@@ -665,7 +667,8 @@ pub(crate) fn recognition_body(
         );
     }
     let translation_status = match &translation_download {
-        Some((_, percent, file)) => format!("Downloading {percent}% — {file}"),
+        Some((_, Some(percent), file)) => format!("Downloading {percent}% — {file}"),
+        Some((_, None, _)) => "Downloading — keep this window open".into(),
         None if matches!(&download, DownloadStatus::Done(id) if id == translation_translation.id) => {
             "Download verified".into()
         }
@@ -720,7 +723,7 @@ pub(crate) fn recognition_body(
         );
     if let Some((ratio, _, _)) = translation_download {
         translation_card = translation_card.child(
-            Progress::new(Some(ratio))
+            Progress::new(ratio)
                 .label("Downloading")
                 .show_value()
                 .build(kit),
@@ -736,10 +739,16 @@ pub(crate) fn recognition_body(
     );
     if loading {
         audio = audio.child(
-            text("Refreshing audio sources…")
-                .wrap()
-                .font(kit.ty.small)
-                .color(kit.c.text_muted),
+            row()
+                .gap(8.0)
+                .center_y()
+                .child(Loader::new().size(14.0).color(kit.c.text_muted).build(kit))
+                .child(
+                    text("Refreshing audio sources…")
+                        .wrap()
+                        .font(kit.ty.small)
+                        .color(kit.c.text_muted),
+                ),
         );
     }
     for notice in &notices {

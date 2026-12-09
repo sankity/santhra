@@ -702,31 +702,42 @@ fn nav_row(label: &str, icon: &'static Icon, section: Section, s: &State, kit: &
 
 fn captions_body(s: &State, shared: &Shared, settings: &Settings, kit: &Kit, narrow: bool) -> El {
     let snapshot = shared.snapshot.lock().unwrap().clone();
-    let _ = s;
     let mut captions = col().min_w(0.0).max_w(920.0).gap(10.0);
     if snapshot.finals.is_empty() && snapshot.partial.is_empty() {
-        captions = captions.child(
-            col()
-                .gap(10.0)
-                .items_start()
-                .px(24.0)
-                .child(
-                    text("No captions yet.")
-                        .font(kit.ty.body)
-                        .color(kit.c.text_muted),
-                )
-                .child(
-                    text("Press Start, then play something.")
-                        .font(kit.ty.small)
-                        .color(kit.c.text_muted),
-                )
-                .child(
-                    Button::new("Start")
-                        .variant(ButtonVariant::Contrast)
-                        .on_press(start_session)
-                        .build(kit),
-                ),
-        );
+        let model_ok = shared.model_ok.load(Ordering::Relaxed);
+        let running = s.session.is_some();
+        let (title, hint) = if !model_ok {
+            (
+                "No model installed yet.",
+                "Download a model in Recognition to get started.",
+            )
+        } else if running {
+            ("Listening…", "No speech detected yet.")
+        } else {
+            ("No captions yet.", "Press Start, then play something.")
+        };
+        let mut empty = col()
+            .gap(10.0)
+            .items_start()
+            .px(24.0)
+            .child(text(title).font(kit.ty.body).color(kit.c.text_muted))
+            .child(text(hint).font(kit.ty.small).color(kit.c.text_muted));
+        if !model_ok {
+            empty = empty.child(
+                Button::new("Open Recognition")
+                    .variant(ButtonVariant::Contrast)
+                    .on_press(|s: &mut State| s.section = Section::Recognition)
+                    .build(kit),
+            );
+        } else if !running {
+            empty = empty.child(
+                Button::new("Start")
+                    .variant(ButtonVariant::Contrast)
+                    .on_press(start_session)
+                    .build(kit),
+            );
+        }
+        captions = captions.child(empty);
     } else {
         for line in &snapshot.finals {
             captions = captions.child(caption_line(

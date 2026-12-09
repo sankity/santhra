@@ -7,7 +7,7 @@ use rune::{
 };
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, Callout, Checkbox, Combobox, ComboboxOption,
-    ComboboxState, Dialog, IconButton, Kit, ListRow, ScrollBar, SegmentedControl, Select,
+    ComboboxState, Dialog, IconButton, Kit, ListRow, Loader, ScrollBar, SegmentedControl, Select,
     SplitAxis, SplitPane, Switch, TextArea, TextInput, Toast, ToastRegion, glyphs,
 };
 use santhra_models::speech_languages;
@@ -603,7 +603,20 @@ fn list_view(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
                 .build(kit),
         );
     }
-    if s.history.sessions.is_empty() && s.history.error.is_none() {
+    if s.history.dirty {
+        content = content.child(
+            row()
+                .gap(8.0)
+                .center_y()
+                .child(Loader::new().size(14.0).color(kit.c.text_muted).build(kit))
+                .child(
+                    text("Loading history…")
+                        .font(kit.ty.small)
+                        .color(kit.c.text_muted),
+                ),
+        );
+    }
+    if s.history.sessions.is_empty() && s.history.error.is_none() && !s.history.dirty {
         return content
             .child(
                 text("No transcripts yet.")
