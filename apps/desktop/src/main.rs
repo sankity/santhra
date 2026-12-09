@@ -8,7 +8,7 @@ mod tray;
 
 use std::sync::atomic::Ordering;
 
-use rune::{App, AppSpec, CloseResponse, KeyEvent, Tx, WindowSpec};
+use rune::{App, AppSpec, CloseResponse, Key, KeyEvent, Tx, WindowSpec};
 use rune_kit::shell::is_sidebar_toggle;
 
 use app::{Shared, State};
@@ -87,6 +87,19 @@ fn quit_cleanup(_: &mut State, _: &mut Tx) {
     app::on_close();
 }
 
+/// Ctrl+1..5 jumps between sections, mirroring the sidebar order. Rune reports the
+/// primary modifier as `cmd` (Ctrl off macOS), and Ctrl chords arrive as `Key::Command`.
+fn section_shortcut(ev: &KeyEvent) -> Option<app::Section> {
+    let m = ev.mods;
+    if !m.cmd || m.shift || m.alt {
+        return None;
+    }
+    match ev.key {
+        Key::Command(digit) => app::section_for_number(digit),
+        _ => None,
+    }
+}
+
 fn main_spec() -> AppSpec<State> {
     AppSpec {
         min_size: Some((640.0, 480.0)),
@@ -95,6 +108,9 @@ fn main_spec() -> AppSpec<State> {
         on_key: Some(|s: &mut State, ev: &KeyEvent, _tx: &mut Tx| {
             if is_sidebar_toggle(ev) {
                 s.sidebar_pane.toggle();
+                true
+            } else if let Some(section) = section_shortcut(ev) {
+                app::go_to_section(s, section);
                 true
             } else {
                 false
@@ -153,4 +169,54 @@ pub(crate) fn set_overlay_enabled(enabled: bool) {
         }
     }
     shared.publish();
+}
+
+#[cfg(test)]
+mod tests {
+    use rune::Mods;
+
+    use super::*;
+
+    fn ctrl_digit(digit: char) -> KeyEvent {
+        // On Linux Rune sets both `ctrl` (the physical key) and `cmd` (the primary
+        // shortcut modifier) for a Ctrl chord, and reports the key as `Command`.
+        KeyEvent {
+            key: Key::Command(digit),
+            mods: Mods {
+                cmd: true,
+                ctrl: true,
+                ..Default::default()
+            },
+        }
+    }
+
+    #[test]
+    fn ctrl_digits_jump_between_sections() {
+        assert_eq!(
+            section_shortcut(&ctrl_digit('1')),
+            Some(app::Section::Captions)
+        );
+        assert_eq!(
+            section_shortcut(&ctrl_digit('3')),
+            Some(app::Section::Recognition)
+        );
+        assert_eq!(
+            section_shortcut(&ctrl_digit('5')),
+            Some(app::Section::About)
+        );
+        assert_eq!(section_shortcut(&ctrl_digit('7')), None);
+    }
+
+    #[test]
+    fn plain_or_shifted_digits_do_not_jump() {
+        let plain = KeyEvent {
+            key: Key::Text("1".into()),
+            mods: Mods::default(),
+        };
+        assert_eq!(section_shortcut(&plain), None);
+
+        let mut shifted = ctrl_digit('1');
+        shifted.mods.shift = true;
+        assert_eq!(section_shortcut(&shifted), None);
+    }
 }

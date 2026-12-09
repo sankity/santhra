@@ -922,10 +922,16 @@ fn transcript_body(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
                     &glyphs::STAR
                 };
                 let star = IconButton::new(star_icon)
+                    .label(if bookmarked {
+                        "Remove bookmark"
+                    } else {
+                        "Bookmark"
+                    })
                     .on_press(move |s: &mut State| toggle_bookmark(s, id))
                     .build(&kit);
                 let edit_text = seg.source_text.clone();
                 let edit_button = IconButton::new(&glyphs::CURSOR_TEXT)
+                    .label("Edit segment text")
                     .on_press(move |s: &mut State| {
                         s.history.editing = Some((id, TextEdit::new(edit_text.clone())));
                     })
@@ -970,6 +976,7 @@ fn transcript_body(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
                     .child({
                         let copy_text = seg.source_text.clone();
                         IconButton::new(&glyphs::COPY)
+                            .label("Copy segment text")
                             .on_press_tx(move |_: &mut State, tx: &mut Tx| {
                                 tx.copy(copy_text.clone());
                             })

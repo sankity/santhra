@@ -178,6 +178,29 @@ pub enum Section {
     About,
 }
 
+/// Section shortcut digits (Ctrl/Cmd+1..5), in sidebar order.
+pub fn section_for_number(digit: char) -> Option<Section> {
+    match digit {
+        '1' => Some(Section::Captions),
+        '2' => Some(Section::History),
+        '3' => Some(Section::Recognition),
+        '4' => Some(Section::Appearance),
+        '5' => Some(Section::About),
+        _ => None,
+    }
+}
+
+/// Switches section, refreshing the data that section loads on open.
+pub fn go_to_section(s: &mut State, section: Section) {
+    if section == Section::Recognition {
+        refresh_sources();
+    }
+    if section == Section::History {
+        s.history.dirty = true;
+    }
+    s.section = section;
+}
+
 pub struct State {
     pub id: &'static str,
     pub section: Section,
@@ -572,6 +595,7 @@ fn header(s: &State, kit: &Kit, running: bool, failed: bool) -> Toolbar {
     };
     let status = row().gap(8.0).center_y().child(status_indicator).child(
         text(&s.status)
+            .role("status")
             .font(kit.ty.small)
             .color(kit.c.text_muted)
             .shrink()
@@ -688,13 +712,7 @@ fn nav_row(label: &str, icon: &'static Icon, section: Section, s: &State, kit: &
         .icon(icon)
         .selected(s.section == section)
         .on_select(move |s: &mut State, tx: &mut Tx| {
-            if section == Section::Recognition {
-                refresh_sources();
-            }
-            if section == Section::History {
-                s.history.dirty = true;
-            }
-            s.section = section;
+            go_to_section(s, section);
             tx.instant();
         })
         .build(kit)
@@ -1249,6 +1267,17 @@ mod tests {
         assert_eq!(format_mmss(59_999), "00:59");
         assert_eq!(format_mmss(83_000), "01:23");
         assert_eq!(format_mmss(3_600_000), "60:00");
+    }
+
+    #[test]
+    fn section_shortcut_digits_map_in_sidebar_order() {
+        assert_eq!(section_for_number('1'), Some(Section::Captions));
+        assert_eq!(section_for_number('2'), Some(Section::History));
+        assert_eq!(section_for_number('3'), Some(Section::Recognition));
+        assert_eq!(section_for_number('4'), Some(Section::Appearance));
+        assert_eq!(section_for_number('5'), Some(Section::About));
+        assert_eq!(section_for_number('0'), None);
+        assert_eq!(section_for_number('6'), None);
     }
 
     #[test]
