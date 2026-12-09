@@ -228,37 +228,34 @@ Failed per segment. The mode is a display preference — enable a translation mo
 
 ### Floating overlay
 
-The overlay is an undecorated, translucent Rune window. The compositor decides which controls
-it honours:
+The overlay is a `rune::Overlay`: a layer-shell surface on Wayland, an override-redirect
+notification window on X11. The Rune backend reports what it can do, and Settings shows that
+report under **Overlay**.
 
-| Feature | Wayland | X11 |
+| Feature | Wayland layer-shell | X11 |
 |---|---|---|
-| Floating window | with a compositor window rule | yes |
-| Drag to move | yes (`xdg_toplevel.move`) | yes |
-| Edge/corner drag-resize | no | no |
+| Floating above tiled windows | yes | yes |
+| Drag to move | yes (saved) | yes (saved) |
+| Corner grip resize | yes | yes |
 | Transparent background | yes | yes |
 | Click-through | yes | yes |
-| Always-on-top | no (`set_window_level` is a no-op) | yes |
-| Restore position | no | yes |
+| Always-on-top | yes | yes |
+| Restore position and size | yes | yes |
 
-Width is set in Settings and applied when the overlay opens; height follows caption content.
-Width is not applied live (drag-resize is ignored in overlays and this compositor ignores
-client-requested Wayland resizes) — reopen the overlay after changing it. The pinned Rune rev
-does expose programmatic `OverlayHandle::resize`; the migration to `rune::Overlay` is a recorded
-decision in `docs/ARCHITECTURE.md`, not yet implemented.
+Width, height and the six anchor presets (top/bottom × left/center/right) apply live, as do the
+caption line layout (Full, Compact, Last line), text shadow (Off, Soft, Strong) and opacity — so
+contrast can be tuned without editing the text or background colours. The overlay is a
+full-display, transparent layer surface with input limited to the caption block, so captions are
+drawn at an ordinary `[x, y]` inside it rather than the surface being moved. Drag the overlay
+anywhere to move it and use the grip in its bottom-right corner to resize; both are saved and
+restored, and picking a preset or **Reset position** in Settings returns it to the anchor. The
+overlay keeps updating when the main window is minimized or unfocused. With click-through off the
+caption block takes the pointer (scroll, drag, grip); with it on, clicks reach the app below and
+drag is off.
 
-Scrolling compositors tile new windows; add a rule to float the overlay:
-
-```toml
-[[window_rule]]
-match.title = "^Santhra captions$"
-default_floating = true
-```
-
-Captions are bottom-anchored: the oldest lines are clipped when the text is too tall. The
-overlay keeps updating when the main window is minimized or unfocused. Dragging works only
-while click-through is off. Verified on Umbriel/Wayland; the Settings page warns about the two
-Wayland gaps when `WAYLAND_DISPLAY` is set.
+Without layer-shell (GNOME) Rune falls back to an undecorated toplevel: the overlay still shows
+and updates, but placement, always-on-top and click-through report as unsupported in Settings.
+No compositor window rule is needed on layer-shell compositors.
 
 ## Models and licenses
 

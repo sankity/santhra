@@ -143,16 +143,22 @@ Verified against `Cargo.lock` and `apps/desktop/Cargo.toml`; later phases reuse 
 
 | Capability | API | Used | Phase |
 |---|---|---|---|
-| Floating overlay | `rune::Overlay`, `OverlaySpec`, `OverlayOptions`, `OverlayHandle` | no (current: `WindowSpec`) | 5 |
-| Overlay placement/level/resize | `OverlayHandle::{place, resize, show, hide}`, `OverlayLevel`, `ContentSizing` | no | 5 |
-| Overlay capability reporting | `OverlaySupport`, `Availability`, `OverlayCapabilities` | no | 5 |
+| Floating overlay | `rune::Overlay`, `OverlaySpec`, `OverlayOptions`, `OverlayHandle` | yes (Phase 5.2) | 5 |
+| Overlay placement/level/resize | `OverlayHandle::{set_placement, resize, show, hide}`, `OverlayPlacement`, `WaylandLayer` | yes | 5 |
+| Overlay capability reporting | `OverlaySupport`, `Availability`, `OverlayCapabilities` | yes | 5 |
 | Tray | `rune::Tray`, `TraySpec`, `TrayEvent` | no | 5 |
 | Global shortcuts | `El::global_shortcut`, `global_shortcut_named` | no | 5 |
 | Notifications / i18n | `rune-notify`, `rune-i18n` (separate crates, same rev) | no | 5 |
 | List virtualization | `El::virtualize`, `El::virtual_rows`, `El::virtual_items` | yes (transcript segments) | 1.3 |
 
 Caveats: `drag_resize_window` is ignored in overlays; `OverlayHandle::resize` works
-programmatically. No verified Rune UI path for Android exists in this rev.
+programmatically. Wayland layer-shell overlays cannot be dragged natively (`.window_drag()` is
+ignored), so Santhra spawns the overlay full-display with `OverlayInput::Regions` and draws the
+caption block at an absolute `[x, y]` inside it: dragging and the corner grip change that layout
+position and size, and the surface never moves, so pointer deltas stay exact. Position and size
+are persisted (`overlay_pos`, `overlay_height`). Without layer-shell (GNOME) the overlay degrades
+to a plain toplevel whose `placement`, `always_on_top` and `click_through` capabilities report
+`Unsupported`. No verified Rune UI path for Android exists in this rev.
 
 ### sherpa-onnx 2.0.3
 
@@ -526,8 +532,8 @@ Still missing: punctuation and speaker diarization. Translation is implemented b
 Live mid-session model switching is deferred. Mac/Windows/Android audio is Phase 4–6.
 
 `list_sources()` still blocks up to 2 s
-for CLI/session callers (the desktop enumerates off the UI thread). The overlay uses a
-transparent `WindowSpec`, not `rune::Overlay`.
+for CLI/session callers (the desktop enumerates off the UI thread). The overlay is a
+`rune::Overlay` (layer-shell on Wayland).
 `models list` defaults to `--category asr`, so translation checkpoints cannot break the evaluator.
 
 ## 7. Decisions
@@ -549,10 +555,15 @@ live in `santhra-runtime`; `catalog`, `download` live in `santhra-models`.
 3. **Settings stay in `santhra-desktop` (Phase 0).** Extraction requires: colours handled as
    plain hex outside the UI (already persisted as hex), `SessionOptions` moved to
    `santhra-runtime`, and a real second reader of the config file.
-4. **Adopt `rune::Overlay` as the overlay target (decided Phase 0, migrate Phase 5).** It gives
-   layer-shell Wayland placement, level/click-through and capability reporting. Keep the
-   current `WindowSpec` overlay until then; drag-resize is ignored in overlays, programmatic
-   `OverlayHandle::resize` works.
+4. **`rune::Overlay` is the overlay backend (Phase 5.2, decided Phase 0).** One overlay is
+   created hidden at startup by the main app and shown/hidden by the toggle, so it shares the
+   app's event loop, fonts and wakers. On Wayland layer-shell it gets placement, stacking and
+   click-through; elsewhere `OverlayCapabilities` reports what degraded and the Settings card
+   shows it. Layer-shell surfaces cannot be dragged natively, so the overlay is a full-display
+   surface with input regions and the caption block is positioned, dragged and grip-resized
+   inside it (`overlay_pos`, `overlay_height`); anchor presets remain the quick path. This keeps
+   pointer deltas exact because the surface never moves. `OverlayHandle::resize` is the live
+   surface-size path where an overlay is not full-screen.
 5. **CI is Linux-only until the audio abstraction exists (Phase 0).** `santhra-runtime` depends on
    platform audio libraries, so platform jobs arrive with the adapters. Linux CI installs
    `libpipewire-0.3-dev`, `libspa-0.2-dev`, `libclang-dev`, `libxkbcommon-dev`, `pkg-config`.

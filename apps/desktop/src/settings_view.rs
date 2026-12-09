@@ -1,4 +1,4 @@
-use rune::{El, ScrollSpec, col, el, row, text, text_input};
+use rune::{El, OverlaySupport, ScrollSpec, col, el, row, text, text_input};
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, Callout, Card, ColorPicker, Combobox,
     ComboboxOption, DescriptionList, Field, Hsv, Kit, NumberField, Placement, Popover, Progress,
@@ -11,7 +11,9 @@ use crate::app::{
     DownloadStatus, FontChoice, Shared, State, cancel_download, leaked_family, model_ready,
     refresh_model, restart_session, start_download, toggle_overlay, use_model,
 };
-use crate::settings::{BACKGROUND_PRESETS, CaptionMode, Settings};
+use crate::settings::{
+    BACKGROUND_PRESETS, CaptionMode, OverlayAnchor, OverlayLayout, OverlayShadow, Settings,
+};
 
 /// Scrollable settings pane body, inset from the section header.
 fn body(kit: &Kit, content: El) -> El {
@@ -832,6 +834,11 @@ pub(crate) fn appearance_body(
     overlays: &mut Vec<El>,
     narrow: bool,
 ) -> El {
+    let caps = Shared::get().overlay_status.lock().unwrap().capabilities;
+    let placement_ok = caps.is_none_or(|caps| caps.placement != OverlaySupport::Unsupported);
+    let click_through_ok =
+        caps.is_none_or(|caps| caps.click_through != OverlaySupport::Unsupported);
+
     let current_font = settings.font_family.as_deref().unwrap_or("default");
     let mut font_options: Vec<ComboboxOption> =
         vec![ComboboxOption::new("default", "System default")];
@@ -995,17 +1002,40 @@ pub(crate) fn appearance_body(
                 .on_toggle(toggle_overlay)
                 .build(kit),
         )
+        .child(position_field(settings, kit, placement_ok))
         .child(
-            Switch::new(settings.overlay_always_on_top)
-                .label("Always on top (X11 only)")
-                .on_toggle({
-                    let value = settings.overlay_always_on_top;
-                    move |s: &mut State| set_always_on_top(s, !value)
-                })
+            Field::new()
+                .label("Caption lines")
+                .control(
+                    SegmentedControl::new(
+                        &["Full", "Compact", "Last line"],
+                        Some(layout_index(settings.overlay_layout)),
+                    )
+                    .label("Caption lines")
+                    .fit()
+                    .on_pick(|s: &mut State, index, _| set_overlay_layout(s, index))
+                    .build(kit),
+                )
+                .build(kit),
+        )
+        .child(
+            Field::new()
+                .label("Text shadow")
+                .control(
+                    SegmentedControl::new(
+                        &["Off", "Soft", "Strong"],
+                        Some(shadow_index(settings.overlay_shadow)),
+                    )
+                    .label("Text shadow")
+                    .fit()
+                    .on_pick(|s: &mut State, index, _| set_overlay_shadow(s, index))
+                    .build(kit),
+                )
                 .build(kit),
         )
         .child(
             Switch::new(settings.overlay_click_through)
+                .disabled(!click_through_ok)
                 .label("Click-through")
                 .on_toggle({
                     let value = settings.overlay_click_through;
@@ -1024,12 +1054,29 @@ pub(crate) fn appearance_body(
         )
         .child(
             Slider::new("width", settings.overlay_width)
-                .range(240.0..=1600.0)
+                .range(crate::overlay::MIN_SIZE.0..=crate::overlay::MAX_SIZE.0)
                 .step(10.0)
-                .label("Width (on open)")
+                .label("Width")
                 .value_text(format!("{:.0} px", settings.overlay_width))
                 .on_change(|s: &mut State, value, settled| set_width(s, value, settled))
                 .build(kit),
+        )
+        .child(
+            Slider::new("height", settings.overlay_height)
+                .range(crate::overlay::MIN_SIZE.1..=crate::overlay::MAX_SIZE.1)
+                .step(10.0)
+                .label("Height")
+                .value_text(format!("{:.0} px", settings.overlay_height))
+                .on_change(|s: &mut State, value, settled| set_height(s, value, settled))
+                .build(kit),
+        )
+        .child(
+            text(crate::overlay::status_text(
+                &Shared::get().overlay_status.lock().unwrap(),
+            ))
+            .wrap()
+            .font(kit.ty.small)
+            .color(kit.c.text_muted),
         )
         .build(kit);
 
@@ -1041,6 +1088,57 @@ pub(crate) fn appearance_body(
             narrow,
         ),
     )
+}
+
+fn position_field(settings: &Settings, kit: &Kit, enabled: bool) -> El {
+    let field = Field::new().label("Position");
+    if !enabled {
+        return field
+            .control(
+                text("The compositor places the overlay; position presets are unavailable.")
+                    .wrap()
+                    .font(kit.ty.small)
+                    .color(kit.c.text_muted),
+            )
+            .build(kit);
+    }
+    let custom = settings.overlay_pos.is_some();
+    let (grid_row, grid_column) = anchor_grid(settings.overlay_anchor);
+    let selected = |index: usize| (!custom).then_some(index);
+    let mut controls = col()
+        .gap(8.0)
+        .child(
+            SegmentedControl::new(&["Top", "Bottom"], selected(grid_row))
+                .label("Vertical")
+                .fit()
+                .on_pick(|s: &mut State, index, _| set_overlay_vertical(s, index))
+                .build(kit),
+        )
+        .child(
+            SegmentedControl::new(&["Left", "Center", "Right"], selected(grid_column))
+                .label("Horizontal")
+                .fit()
+                .on_pick(|s: &mut State, index, _| set_overlay_horizontal(s, index))
+                .build(kit),
+        );
+    if custom {
+        controls = controls.child(
+            row()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    text("Custom position")
+                        .font(kit.ty.small)
+                        .color(kit.c.text_muted),
+                )
+                .child(
+                    Button::new("Reset position")
+                        .on_press(reset_overlay_position)
+                        .build(kit),
+                ),
+        );
+    }
+    field.control(controls).build(kit)
 }
 
 fn color_trigger(hsv: Hsv, kit: &Kit, on_press: fn(&mut State)) -> El {
@@ -1115,20 +1213,16 @@ pub(crate) fn about_body(kit: &Kit) -> El {
                 .color(kit.c.text_muted),
         )
         .child(
-            text("Model, thread and overlay size changes apply on the next start/open.")
+            text("Model and thread changes apply on the next start; overlay size and position apply live.")
                 .wrap()
                 .font(kit.ty.small)
                 .color(kit.c.text_muted),
         )
         .child(
-            if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-                text("Wayland: always-on-top and position restore depend on the compositor.")
-            } else {
-                text("X11: always-on-top and overlay position are restored.")
-            }
-            .wrap()
-            .font(kit.ty.small)
-            .color(kit.c.text_muted),
+            text("Overlay placement, stacking and click-through are reported by the Rune overlay backend in the Overlay card.")
+                .wrap()
+                .font(kit.ty.small)
+                .color(kit.c.text_muted),
         )
         .build(kit);
     let licences = Card::new()
@@ -1435,6 +1529,12 @@ fn set_width(_s: &mut State, value: f32, settled: bool) {
     persist(shared, settled);
 }
 
+fn set_height(_s: &mut State, value: f32, settled: bool) {
+    let shared = Shared::get();
+    shared.settings.lock().unwrap().overlay_height = value;
+    persist(shared, settled);
+}
+
 fn set_font_size(_s: &mut State, value: Option<f64>) {
     let Some(value) = value else { return };
     let value = value.round().clamp(12.0, 72.0) as f32;
@@ -1482,10 +1582,89 @@ fn apply_shortcut(s: &mut State) {
     s.status = format!("Shortcut {chord} saved; restart to apply");
 }
 
-fn set_always_on_top(_s: &mut State, value: bool) {
+fn anchor_grid(anchor: OverlayAnchor) -> (usize, usize) {
+    match anchor {
+        OverlayAnchor::TopLeft => (0, 0),
+        OverlayAnchor::TopCenter => (0, 1),
+        OverlayAnchor::TopRight => (0, 2),
+        OverlayAnchor::BottomLeft => (1, 0),
+        OverlayAnchor::BottomCenter => (1, 1),
+        OverlayAnchor::BottomRight => (1, 2),
+    }
+}
+
+fn anchor_from_grid(row: usize, column: usize) -> OverlayAnchor {
+    match (row, column) {
+        (0, 0) => OverlayAnchor::TopLeft,
+        (0, 1) => OverlayAnchor::TopCenter,
+        (0, _) => OverlayAnchor::TopRight,
+        (_, 0) => OverlayAnchor::BottomLeft,
+        (_, 1) => OverlayAnchor::BottomCenter,
+        _ => OverlayAnchor::BottomRight,
+    }
+}
+
+fn layout_index(layout: OverlayLayout) -> usize {
+    match layout {
+        OverlayLayout::Full => 0,
+        OverlayLayout::Compact => 1,
+        OverlayLayout::LastLine => 2,
+    }
+}
+
+fn shadow_index(shadow: OverlayShadow) -> usize {
+    match shadow {
+        OverlayShadow::Off => 0,
+        OverlayShadow::Soft => 1,
+        OverlayShadow::Strong => 2,
+    }
+}
+
+fn set_overlay_anchor(_s: &mut State, anchor: OverlayAnchor) {
     let shared = Shared::get();
-    shared.settings.lock().unwrap().overlay_always_on_top = value;
-    crate::apply_overlay_options();
+    {
+        let mut settings = shared.settings.lock().unwrap();
+        settings.overlay_anchor = anchor;
+        settings.overlay_pos = None;
+    }
+    shared.save_settings();
+}
+
+fn reset_overlay_position(_s: &mut State) {
+    let shared = Shared::get();
+    shared.settings.lock().unwrap().overlay_pos = None;
+    shared.save_settings();
+}
+
+fn set_overlay_vertical(s: &mut State, index: usize) {
+    let (_, column) = anchor_grid(Shared::get().settings().overlay_anchor);
+    set_overlay_anchor(s, anchor_from_grid(index.min(1), column));
+}
+
+fn set_overlay_horizontal(s: &mut State, index: usize) {
+    let (row, _) = anchor_grid(Shared::get().settings().overlay_anchor);
+    set_overlay_anchor(s, anchor_from_grid(row, index.min(2)));
+}
+
+fn set_overlay_layout(_s: &mut State, index: usize) {
+    let layout = match index {
+        1 => OverlayLayout::Compact,
+        2 => OverlayLayout::LastLine,
+        _ => OverlayLayout::Full,
+    };
+    let shared = Shared::get();
+    shared.settings.lock().unwrap().overlay_layout = layout;
+    shared.save_settings();
+}
+
+fn set_overlay_shadow(_s: &mut State, index: usize) {
+    let shadow = match index {
+        1 => OverlayShadow::Soft,
+        2 => OverlayShadow::Strong,
+        _ => OverlayShadow::Off,
+    };
+    let shared = Shared::get();
+    shared.settings.lock().unwrap().overlay_shadow = shadow;
     shared.save_settings();
 }
 

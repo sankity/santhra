@@ -2,10 +2,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use rune::{
-    Cx, El, Family, Icon, ScrollSpec, TextEdit, TextStyle, Tx, Waker, WindowHandle, col, el, row,
-    text,
-};
+use rune::{Cx, El, Family, Icon, ScrollSpec, TextEdit, TextStyle, Tx, Waker, col, el, row, text};
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, ColorPicker, ComboboxEvent, ComboboxState, Hsv,
     Kit, Loader, NumberFieldState, ScrollBar, Sidebar, SidebarRow, SidebarSection, Switch, Toolbar,
@@ -46,7 +43,8 @@ pub struct Shared {
     pub snapshot: Mutex<CaptionSnapshot>,
     pub revision: AtomicUsize,
     pub wakers: Mutex<Vec<(&'static str, Waker)>>,
-    pub overlay: Mutex<Option<WindowHandle>>,
+    pub overlay: Mutex<Option<rune::OverlayHandle<State>>>,
+    pub overlay_status: Mutex<crate::overlay::Status>,
     pub targets: Mutex<Option<Vec<santhra_runtime::AudioSourceInfo>>>,
     pub source_notices: Mutex<Vec<String>>,
     pub sources_loading: AtomicBool,
@@ -84,6 +82,7 @@ impl Shared {
                 revision: AtomicUsize::new(0),
                 wakers: Mutex::new(Vec::new()),
                 overlay: Mutex::new(None),
+                overlay_status: Mutex::new(crate::overlay::Status::default()),
                 targets: Mutex::new(None),
                 source_notices: Mutex::new(Vec::new()),
                 sources_loading: AtomicBool::new(false),
@@ -115,8 +114,7 @@ impl Shared {
         self.publish();
     }
 
-    /// Persist the current settings and repaint. Used by live settings edits, which do not
-    /// re-create the overlay window the way [`Self::apply_settings`] does.
+    /// Persist the current settings and repaint. Used by live settings edits.
     pub fn save_settings(&self) {
         let settings = self.settings();
         let ok = model_ready(&settings);
@@ -1005,7 +1003,8 @@ pub fn use_model(id: &str) {
 
 pub fn on_close() {
     let shared = Shared::get();
-    if let Some(handle) = shared.overlay.lock().unwrap().clone() {
+    let handle = shared.overlay.lock().unwrap().clone();
+    if let Some(handle) = handle {
         handle.close();
     }
     let _ = shared.settings.lock().unwrap().save();

@@ -8,7 +8,7 @@ mod tray;
 
 use std::sync::atomic::Ordering;
 
-use rune::{App, AppSpec, CloseResponse, KeyEvent, Tx, WindowOptions, WindowSpec};
+use rune::{App, AppSpec, CloseResponse, KeyEvent, Tx, WindowSpec};
 use rune_kit::shell::is_sidebar_toggle;
 
 use app::{Shared, State};
@@ -53,10 +53,13 @@ fn main() {
         tray::install(handle);
     }
 
-    let mut windows = vec![WindowSpec::from_app("main", main_app)];
+    let overlay = main_app.overlay(overlay::configured(&settings), State::new("overlay"));
+    *Shared::get().overlay.lock().unwrap() = Some(overlay.clone());
     if settings.overlay_enabled {
-        windows.push(overlay_spec().state(State::new("overlay")));
+        overlay.show();
     }
+
+    let windows = vec![WindowSpec::from_app("main", main_app)];
     rune::run_windows(|_| windows);
 }
 
@@ -121,55 +124,12 @@ fn main_spec() -> AppSpec<State> {
     }
 }
 
-fn overlay_spec() -> WindowSpec<State> {
-    let settings = Shared::get().settings();
-    let spec = AppSpec {
-        setup: Some(app::setup),
-        poll: Some(app::poll_readonly),
-        scenes: &[("captions", app::scene_captions)],
-        ..AppSpec::new(
-            "Santhra captions",
-            (settings.overlay_width, 180.0),
-            || State::new("overlay"),
-            overlay::view_overlay,
-        )
-    };
-    WindowSpec::new("overlay", spec)
-        .on_close(|s, _: &mut Tx| {
-            let _ = s;
-            let shared = Shared::get();
-            if std::env::var_os("WAYLAND_DISPLAY").is_none() {
-                let handle = { shared.overlay.lock().unwrap().clone() };
-                if let Some(place) = handle.and_then(|h| h.placement()) {
-                    shared.settings.lock().unwrap().overlay_pos =
-                        Some([place.position.0 as f32, place.position.1 as f32]);
-                    let settings = shared.settings();
-                    let _ = settings.save();
-                }
-            }
-            *shared.overlay.lock().unwrap() = None;
-        })
-        .options(WindowOptions {
-            transparent: true,
-            borderless: true,
-            always_on_top: settings.overlay_always_on_top,
-            click_through: settings.overlay_click_through,
-            resizable: true,
-            min_size: Some((240.0, 80.0)),
-            max_size: Some((1600.0, 600.0)),
-            ..Default::default()
-        })
-}
-
 pub(crate) fn apply_overlay_options() {
     let shared = Shared::get();
     let settings = shared.settings();
-    let handle = { shared.overlay.lock().unwrap().clone() };
+    let handle = shared.overlay.lock().unwrap().clone();
     if let Some(handle) = handle {
-        handle.set_always_on_top(settings.overlay_always_on_top);
-        if let Err(err) = handle.set_click_through(settings.overlay_click_through) {
-            eprintln!("click-through: {err}");
-        }
+        handle.set_input(overlay::input_for(settings.overlay_click_through));
     }
 }
 
@@ -184,13 +144,12 @@ pub(crate) fn set_overlay_enabled(enabled: bool) {
     }
     let settings = shared.settings();
     let _ = settings.save();
-    if enabled {
-        let handle = rune::open_window(overlay_spec());
-        *shared.overlay.lock().unwrap() = Some(handle);
-    } else {
-        let handle = { shared.overlay.lock().unwrap().take() };
-        if let Some(handle) = handle {
-            handle.close();
+    let handle = shared.overlay.lock().unwrap().clone();
+    if let Some(handle) = handle {
+        if enabled {
+            handle.show();
+        } else {
+            handle.hide();
         }
     }
     shared.publish();

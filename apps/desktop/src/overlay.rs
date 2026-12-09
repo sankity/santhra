@@ -1,9 +1,286 @@
-use rune::{Cx, El, ScrollSpec, col, el, text};
+use rune::{
+    Align, Availability, Cx, DisplayTarget, Drag, El, KeyPolicy, OverlayCapabilities, OverlayInput,
+    OverlayOptions, OverlayPlacement, OverlaySpec, OverlaySupport, Phase, ScreenEdge, ScrollSpec,
+    Tx, col, el, text,
+};
 
-use crate::app::Shared;
-use crate::settings::{CaptionMode, Settings};
+use crate::app::{Shared, State};
+use crate::settings::{CaptionMode, OverlayAnchor, OverlayLayout, OverlayShadow, Settings};
 
-pub fn view_overlay(_: &crate::app::State, _: &mut Cx<crate::app::State>) -> El {
+/// Caption block size limits, shared by the drag, the grip and the Settings sliders.
+pub const MIN_SIZE: (f32, f32) = (240.0, 80.0);
+pub const MAX_SIZE: (f32, f32) = (1600.0, 600.0);
+const MARGIN: f32 = 24.0;
+const GRIP: f32 = 16.0;
+
+/// What the Rune overlay backend supports on this display, filled after the first show.
+#[derive(Default)]
+pub struct Status {
+    pub availability: Option<Availability>,
+    pub capabilities: Option<OverlayCapabilities>,
+    pub failure: Option<String>,
+}
+
+pub fn configured(settings: &Settings) -> rune::ConfiguredOverlay<State> {
+    OverlaySpec::new(
+        "santhra-captions",
+        (settings.overlay_width, settings.overlay_height),
+        view_overlay,
+    )
+    .options(OverlayOptions {
+        placement: Some(OverlayPlacement::FullScreen),
+        display: DisplayTarget::Primary,
+        keys: KeyPolicy::None,
+        input: input_for(settings.overlay_click_through),
+        ..Default::default()
+    })
+    .setup(crate::app::setup)
+    .poll(crate::app::poll_readonly)
+    .on_created(note_created)
+    .on_availability(note_availability)
+}
+
+pub fn anchor_placement(anchor: OverlayAnchor) -> OverlayPlacement {
+    let (edge, align) = match anchor {
+        OverlayAnchor::TopLeft => (ScreenEdge::Top, Align::Start),
+        OverlayAnchor::TopCenter => (ScreenEdge::Top, Align::Center),
+        OverlayAnchor::TopRight => (ScreenEdge::Top, Align::End),
+        OverlayAnchor::BottomLeft => (ScreenEdge::Bottom, Align::Start),
+        OverlayAnchor::BottomCenter => (ScreenEdge::Bottom, Align::Center),
+        OverlayAnchor::BottomRight => (ScreenEdge::Bottom, Align::End),
+    };
+    OverlayPlacement::Edge {
+        edge,
+        margin: MARGIN,
+        align,
+        inset: MARGIN,
+    }
+}
+
+/// The overlay's top-left in display points, mirroring Rune's edge geometry.
+pub fn origin_of(placement: OverlayPlacement, size: (f32, f32), area: (f32, f32)) -> (f32, f32) {
+    let (w, h) = size;
+    match placement {
+        OverlayPlacement::Edge {
+            edge,
+            margin,
+            align,
+            inset,
+        } => match edge {
+            ScreenEdge::Top | ScreenEdge::Bottom => (
+                match align {
+                    Align::Start => inset,
+                    Align::Center => (area.0 - w) / 2.0,
+                    Align::End => area.0 - w - inset,
+                },
+                if edge == ScreenEdge::Top {
+                    margin
+                } else {
+                    area.1 - h - margin
+                },
+            ),
+            ScreenEdge::Left | ScreenEdge::Right => (
+                if edge == ScreenEdge::Left {
+                    margin
+                } else {
+                    area.0 - w - margin
+                },
+                match align {
+                    Align::Start => inset,
+                    Align::Center => (area.1 - h) / 2.0,
+                    Align::End => area.1 - h - inset,
+                },
+            ),
+        },
+        _ => (0.0, 0.0),
+    }
+}
+
+/// The caption block's top-left: the dragged position, else the anchor preset, clamped.
+pub fn block_origin(settings: &Settings, size: (f32, f32), area: (f32, f32)) -> (f32, f32) {
+    let origin = match settings.overlay_pos {
+        Some([x, y]) => (x, y),
+        None => origin_of(anchor_placement(settings.overlay_anchor), size, area),
+    };
+    clamp_origin(origin, size, area)
+}
+
+pub fn clamp_origin(origin: (f32, f32), size: (f32, f32), area: (f32, f32)) -> (f32, f32) {
+    (
+        origin.0.clamp(0.0, (area.0 - size.0).max(0.0)),
+        origin.1.clamp(0.0, (area.1 - size.1).max(0.0)),
+    )
+}
+
+/// The origin after dragging by `delta` from `start`.
+pub fn moved_origin(
+    start: (f32, f32),
+    delta: (f32, f32),
+    size: (f32, f32),
+    area: (f32, f32),
+) -> (f32, f32) {
+    clamp_origin((start.0 + delta.0, start.1 + delta.1), size, area)
+}
+
+/// The block size after a grip drag: grows right/down from `origin`, within the display.
+pub fn resized_size(
+    start: (f32, f32),
+    delta: (f32, f32),
+    origin: (f32, f32),
+    area: (f32, f32),
+) -> (f32, f32) {
+    let width = (start.0 + delta.0)
+        .clamp(MIN_SIZE.0, MAX_SIZE.0)
+        .min((area.0 - origin.0).max(MIN_SIZE.0));
+    let height = (start.1 + delta.1)
+        .clamp(MIN_SIZE.1, MAX_SIZE.1)
+        .min((area.1 - origin.1).max(MIN_SIZE.1));
+    (width, height)
+}
+
+/// Logical size of the primary display, for positioning and clamping.
+pub fn display_area() -> Option<(f32, f32)> {
+    let displays = rune::displays();
+    let display = displays
+        .iter()
+        .find(|display| display.primary)
+        .or_else(|| displays.first())?;
+    let scale = if display.scale > 0.0 {
+        display.scale as f32
+    } else {
+        1.0
+    };
+    Some((display.size.0 as f32 / scale, display.size.1 as f32 / scale))
+}
+
+fn on_move_drag(_: &mut State, d: &mut Drag, _: &mut Tx) {
+    let shared = Shared::get();
+    let settings = shared.settings();
+    let size = (settings.overlay_width, settings.overlay_height);
+    let Some(area) = display_area() else {
+        return;
+    };
+    match d.phase {
+        Phase::Down => {
+            let origin = block_origin(&settings, size, area);
+            let had = settings.overlay_pos.is_some() as u8 as f32;
+            d.set_data_rect([origin.0, origin.1, had, 0.0]);
+        }
+        Phase::Move => {
+            let [start_x, start_y, ..] = d.data_rect();
+            let (x, y) = moved_origin((start_x, start_y), (d.dx, d.dy), size, area);
+            shared.settings.lock().unwrap().overlay_pos = Some([x, y]);
+            shared.publish();
+        }
+        Phase::Up => {
+            if d.cancelled() {
+                let [start_x, start_y, had, _] = d.data_rect();
+                shared.settings.lock().unwrap().overlay_pos =
+                    (had > 0.5).then_some([start_x, start_y]);
+                shared.publish();
+                return;
+            }
+            shared.save_settings();
+        }
+    }
+}
+
+fn on_resize_drag(_: &mut State, d: &mut Drag, _: &mut Tx) {
+    let shared = Shared::get();
+    let settings = shared.settings();
+    let size = (settings.overlay_width, settings.overlay_height);
+    let Some(area) = display_area() else {
+        return;
+    };
+    match d.phase {
+        Phase::Down => {
+            let origin = block_origin(&settings, size, area);
+            d.data = settings.overlay_pos.is_some() as u8 as f32;
+            d.set_data_rect([size.0, size.1, origin.0, origin.1]);
+        }
+        Phase::Move => {
+            let [start_w, start_h, x, y] = d.data_rect();
+            let (width, height) = resized_size((start_w, start_h), (d.dx, d.dy), (x, y), area);
+            {
+                let mut settings = shared.settings.lock().unwrap();
+                settings.overlay_width = width;
+                settings.overlay_height = height;
+                settings.overlay_pos = Some([x, y]);
+            }
+            shared.publish();
+        }
+        Phase::Up => {
+            if d.cancelled() {
+                let [start_w, start_h, x, y] = d.data_rect();
+                let had = d.data > 0.5;
+                let mut settings = shared.settings.lock().unwrap();
+                settings.overlay_width = start_w;
+                settings.overlay_height = start_h;
+                settings.overlay_pos = had.then_some([x, y]);
+                drop(settings);
+                shared.publish();
+                return;
+            }
+            shared.save_settings();
+        }
+    }
+}
+
+pub fn input_for(click_through: bool) -> OverlayInput {
+    if click_through {
+        OverlayInput::None
+    } else {
+        OverlayInput::Regions
+    }
+}
+
+/// One line for the Settings card, driven by what the backend reports.
+pub fn status_text(status: &Status) -> String {
+    if status.availability == Some(Availability::Unavailable) {
+        return match &status.failure {
+            Some(failure) => format!("Overlay unavailable: {failure}"),
+            None => "Overlay unavailable on this compositor.".into(),
+        };
+    }
+    let Some(caps) = status.capabilities else {
+        return "Overlay backend: show the overlay once to detect platform support.".into();
+    };
+    let mut missing = Vec::new();
+    for (label, support) in [
+        ("placement", caps.placement),
+        ("always-on-top", caps.always_on_top),
+        ("click-through", caps.click_through),
+    ] {
+        if support == OverlaySupport::Unsupported {
+            missing.push(format!("{label} unsupported"));
+        }
+    }
+    if missing.is_empty() {
+        "Overlay backend: placement, always-on-top and click-through supported.".into()
+    } else {
+        format!("Overlay backend: {}.", missing.join(", "))
+    }
+}
+
+fn note_created(created: rune::OverlayCreated) {
+    let shared = Shared::get();
+    shared.overlay_status.lock().unwrap().capabilities = Some(created.capabilities);
+    shared.publish();
+}
+
+fn note_availability(_: &mut State, availability: Availability, _: &mut Tx) {
+    let shared = Shared::get();
+    let handle = shared.overlay.lock().unwrap().clone();
+    let failure = handle.as_ref().and_then(|handle| handle.failure());
+    {
+        let mut status = shared.overlay_status.lock().unwrap();
+        status.availability = Some(availability);
+        status.failure = failure;
+    }
+    shared.publish();
+}
+
+pub fn view_overlay(_: &State, _: &mut Cx<State>) -> El {
     let shared = Shared::get();
     let settings = shared.settings();
     let snapshot = shared.snapshot.lock().unwrap().clone();
@@ -11,7 +288,13 @@ pub fn view_overlay(_: &crate::app::State, _: &mut Cx<crate::app::State>) -> El 
         settings.translation_enabled && settings.caption_mode != CaptionMode::Original;
 
     let mut body = col().w_full().min_w(0.0).padding(12.0).gap(6.0);
-    if snapshot.finals.is_empty() && snapshot.partial.is_empty() {
+    let partial_shown = settings.show_partial && !snapshot.partial.is_empty();
+    let finals = &snapshot.finals[final_range(
+        settings.overlay_layout,
+        snapshot.finals.len(),
+        partial_shown,
+    )];
+    if finals.is_empty() && !partial_shown {
         body = body.child(
             text("No captions yet.")
                 .wrap_anywhere()
@@ -22,7 +305,7 @@ pub fn view_overlay(_: &crate::app::State, _: &mut Cx<crate::app::State>) -> El 
                 .color(settings.text_color_value()),
         );
     } else {
-        for line in &snapshot.finals {
+        for line in finals {
             let content = if translated_mode {
                 line.translated_text.as_deref().unwrap_or(&line.text)
             } else {
@@ -30,7 +313,7 @@ pub fn view_overlay(_: &crate::app::State, _: &mut Cx<crate::app::State>) -> El 
             };
             body = body.child(caption(content, shared, &settings, false));
         }
-        if settings.show_partial && !snapshot.partial.is_empty() {
+        if partial_shown {
             let content = if translated_mode {
                 snapshot
                     .partial_translation
@@ -43,30 +326,251 @@ pub fn view_overlay(_: &crate::app::State, _: &mut Cx<crate::app::State>) -> El 
         }
     }
 
-    let scroll = col()
-        .key("overlay-scroll")
-        .w_full()
-        .h_full()
-        .min_h(0.0)
-        .min_w(0.0)
-        .scroll(ScrollSpec::stick_bottom())
-        .clip_rounded(0.0)
-        .child(body);
+    let size = (settings.overlay_width, settings.overlay_height);
+    let origin = display_area()
+        .map(|area| block_origin(&settings, size, area))
+        .or_else(|| settings.overlay_pos.map(|[x, y]| (x, y)))
+        .unwrap_or((0.0, 0.0));
 
-    col()
-        .key("overlay")
-        .w_full()
-        .h_full()
+    let grip = el()
+        .key("overlay-grip")
+        .size(GRIP, GRIP)
+        .pin(None, None, Some(0.0), Some(0.0))
+        .radius(4.0)
+        .fill(settings.text_color_value().alpha(0.18))
+        .hit()
+        .on_drag(on_resize_drag);
+
+    let block = col()
+        .key("overlay-caption")
+        .absolute(origin.0, origin.1)
+        .w(size.0)
+        .h(size.1)
         .fill(settings.background_color_value())
-        .child(el().w_full().h_full().window_drag().child(scroll))
+        .hit()
+        .on_drag(on_move_drag)
+        .child(
+            col()
+                .key("overlay-scroll")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .min_w(0.0)
+                .scroll(ScrollSpec::stick_bottom())
+                .clip_rounded(0.0)
+                // The focusable scroll viewport can be the press target instead of the block.
+                .on_drag(on_move_drag)
+                .child(body),
+        )
+        .child(grip);
+
+    col().key("overlay").w_full().h_full().child(block)
 }
 
 fn caption(content: &str, shared: &Shared, settings: &Settings, italic: bool) -> El {
-    text(content.to_owned())
+    let el = text(content.to_owned())
         .wrap_anywhere()
         .shrink()
         .grow(1.0)
         .min_w(0.0)
         .font(shared.caption_style(italic))
-        .color(settings.text_color_value())
+        .color(settings.text_color_value());
+    match shadow_spec(settings.overlay_shadow) {
+        Some((dx, dy, blur)) => el.text_shadow(dx, dy, blur, shadow_color()),
+        None => el,
+    }
+}
+
+fn shadow_spec(shadow: OverlayShadow) -> Option<(f32, f32, f32)> {
+    match shadow {
+        OverlayShadow::Off => None,
+        OverlayShadow::Soft => Some((0.0, 1.0, 3.0)),
+        OverlayShadow::Strong => Some((0.0, 2.0, 6.0)),
+    }
+}
+
+fn shadow_color() -> rune::Color {
+    rune::color::hex("#000000B3").unwrap_or(rune::Color::BLACK)
+}
+
+/// Which finals the layout shows: all, the newest one, or none while a partial is visible.
+fn final_range(layout: OverlayLayout, len: usize, partial_shown: bool) -> std::ops::Range<usize> {
+    match layout {
+        OverlayLayout::Full => 0..len,
+        OverlayLayout::Compact => len.saturating_sub(1)..len,
+        OverlayLayout::LastLine if partial_shown => 0..0,
+        OverlayLayout::LastLine => len.saturating_sub(1)..len,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn edge(anchor: OverlayAnchor) -> (ScreenEdge, Align) {
+        match anchor_placement(anchor) {
+            OverlayPlacement::Edge { edge, align, .. } => (edge, align),
+            other => panic!("expected edge placement, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn anchors_map_to_edges_and_alignment() {
+        assert_eq!(
+            edge(OverlayAnchor::TopLeft),
+            (ScreenEdge::Top, Align::Start)
+        );
+        assert_eq!(
+            edge(OverlayAnchor::TopCenter),
+            (ScreenEdge::Top, Align::Center)
+        );
+        assert_eq!(edge(OverlayAnchor::TopRight), (ScreenEdge::Top, Align::End));
+        assert_eq!(
+            edge(OverlayAnchor::BottomLeft),
+            (ScreenEdge::Bottom, Align::Start)
+        );
+        assert_eq!(
+            edge(OverlayAnchor::BottomCenter),
+            (ScreenEdge::Bottom, Align::Center)
+        );
+        assert_eq!(
+            edge(OverlayAnchor::BottomRight),
+            (ScreenEdge::Bottom, Align::End)
+        );
+    }
+
+    #[test]
+    fn click_through_selects_passthrough_input() {
+        assert_eq!(input_for(true), OverlayInput::None);
+        assert_eq!(input_for(false), OverlayInput::Regions);
+    }
+
+    #[test]
+    fn anchors_map_to_origins() {
+        let size = (480.0, 180.0);
+        let area = (1366.0, 768.0);
+        let cases = [
+            (OverlayAnchor::TopLeft, (24.0, 24.0)),
+            (OverlayAnchor::TopCenter, (443.0, 24.0)),
+            (OverlayAnchor::TopRight, (862.0, 24.0)),
+            (OverlayAnchor::BottomLeft, (24.0, 564.0)),
+            (OverlayAnchor::BottomCenter, (443.0, 564.0)),
+            (OverlayAnchor::BottomRight, (862.0, 564.0)),
+        ];
+        for (anchor, origin) in cases {
+            assert_eq!(origin_of(anchor_placement(anchor), size, area), origin);
+        }
+    }
+
+    fn settings_with_pos(pos: [f32; 2]) -> Settings {
+        Settings {
+            overlay_anchor: OverlayAnchor::BottomCenter,
+            overlay_pos: Some(pos),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn custom_position_overrides_the_anchor() {
+        let size = (480.0, 180.0);
+        let area = (1366.0, 768.0);
+        assert_eq!(
+            block_origin(&settings_with_pos([100.0, 300.0]), size, area),
+            (100.0, 300.0)
+        );
+        assert_eq!(
+            block_origin(&settings_with_pos([5000.0, 5000.0]), size, area),
+            (886.0, 588.0)
+        );
+        let preset = Settings {
+            overlay_pos: None,
+            ..settings_with_pos([100.0, 300.0])
+        };
+        assert_eq!(block_origin(&preset, size, area), (443.0, 564.0));
+    }
+
+    #[test]
+    fn move_keeps_the_block_on_screen() {
+        let size = (480.0, 180.0);
+        let area = (1366.0, 768.0);
+        assert_eq!(
+            moved_origin((443.0, 564.0), (10.0, -20.0), size, area),
+            (453.0, 544.0)
+        );
+        assert_eq!(
+            moved_origin((443.0, 564.0), (5000.0, 5000.0), size, area),
+            (886.0, 588.0)
+        );
+        assert_eq!(
+            moved_origin((443.0, 564.0), (-5000.0, -5000.0), size, area),
+            (0.0, 0.0)
+        );
+    }
+
+    #[test]
+    fn resize_grows_within_limits_and_display() {
+        let area = (1366.0, 768.0);
+        assert_eq!(
+            resized_size((480.0, 180.0), (100.0, 50.0), (24.0, 24.0), area),
+            (580.0, 230.0)
+        );
+        assert_eq!(
+            resized_size((480.0, 180.0), (5000.0, 0.0), (443.0, 564.0), area),
+            (923.0, 180.0)
+        );
+        assert_eq!(
+            resized_size((480.0, 180.0), (0.0, 5000.0), (443.0, 564.0), area),
+            (480.0, 204.0)
+        );
+        assert_eq!(
+            resized_size((480.0, 180.0), (-5000.0, -5000.0), (24.0, 24.0), area),
+            (240.0, 80.0)
+        );
+        assert_eq!(
+            resized_size((480.0, 180.0), (5000.0, 5000.0), (0.0, 0.0), area),
+            (1366.0, 600.0)
+        );
+    }
+
+    #[test]
+    fn layouts_select_final_lines() {
+        assert_eq!(final_range(OverlayLayout::Full, 3, true), 0..3);
+        assert_eq!(final_range(OverlayLayout::Compact, 3, false), 2..3);
+        assert_eq!(final_range(OverlayLayout::Compact, 0, true), 0..0);
+        assert_eq!(final_range(OverlayLayout::LastLine, 3, true), 0..0);
+        assert_eq!(final_range(OverlayLayout::LastLine, 3, false), 2..3);
+        assert_eq!(final_range(OverlayLayout::LastLine, 0, false), 0..0);
+    }
+
+    #[test]
+    fn shadow_presets_scale() {
+        assert_eq!(shadow_spec(OverlayShadow::Off), None);
+        assert_eq!(shadow_spec(OverlayShadow::Soft), Some((0.0, 1.0, 3.0)));
+        assert_eq!(shadow_spec(OverlayShadow::Strong), Some((0.0, 2.0, 6.0)));
+    }
+
+    #[test]
+    fn status_reports_backend_capabilities() {
+        let supported = OverlayCapabilities {
+            placement: OverlaySupport::Supported,
+            always_on_top: OverlaySupport::Supported,
+            click_through: OverlaySupport::Supported,
+            ..Default::default()
+        };
+        let mut status = Status {
+            capabilities: Some(supported),
+            ..Default::default()
+        };
+        assert!(status_text(&status).contains("supported"));
+
+        status.capabilities = Some(OverlayCapabilities {
+            placement: OverlaySupport::Unsupported,
+            ..supported
+        });
+        assert!(status_text(&status).contains("placement unsupported"));
+
+        status.availability = Some(Availability::Unavailable);
+        status.failure = Some("no layer-shell".into());
+        assert_eq!(status_text(&status), "Overlay unavailable: no layer-shell");
+    }
 }

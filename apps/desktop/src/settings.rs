@@ -34,6 +34,39 @@ pub enum CaptionMode {
     Both,
 }
 
+/// Where the overlay sits on the selected display.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OverlayAnchor {
+    TopLeft,
+    TopCenter,
+    TopRight,
+    BottomLeft,
+    #[default]
+    BottomCenter,
+    BottomRight,
+}
+
+/// How many caption lines the overlay shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OverlayLayout {
+    #[default]
+    Full,
+    Compact,
+    LastLine,
+}
+
+/// Glyph shadow strength for overlay captions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OverlayShadow {
+    #[default]
+    Off,
+    Soft,
+    Strong,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -71,10 +104,13 @@ pub struct Settings {
     pub start_on_launch: bool,
     pub shortcut: String,
     pub overlay_enabled: bool,
-    pub overlay_always_on_top: bool,
+    pub overlay_anchor: OverlayAnchor,
+    pub overlay_layout: OverlayLayout,
+    pub overlay_shadow: OverlayShadow,
     pub overlay_click_through: bool,
     pub overlay_opacity: f32,
     pub overlay_width: f32,
+    pub overlay_height: f32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub overlay_pos: Option<[f32; 2]>,
 }
@@ -111,10 +147,13 @@ impl Default for Settings {
             start_on_launch: false,
             shortcut: "ctrl+alt+space".into(),
             overlay_enabled: false,
-            overlay_always_on_top: true,
+            overlay_anchor: OverlayAnchor::BottomCenter,
+            overlay_layout: OverlayLayout::Full,
+            overlay_shadow: OverlayShadow::Off,
             overlay_click_through: false,
             overlay_opacity: 0.85,
             overlay_width: 720.0,
+            overlay_height: 180.0,
             overlay_pos: None,
         }
     }
@@ -367,7 +406,7 @@ mod tests {
             target: Some("sink.name".into()),
             overlay_enabled: true,
             overlay_opacity: 0.5,
-            overlay_pos: Some([10.0, 20.0]),
+            overlay_anchor: OverlayAnchor::TopLeft,
             ..Default::default()
         };
         settings.save_to(&path).expect("save");
@@ -597,6 +636,48 @@ model_kind = "paraformer-offline"
             toml::from_str("font_size = 20.0\nfuture_key = 1\n").expect("parse");
         assert_eq!(settings.font_size, 20.0);
         assert_eq!(settings.max_lines, Settings::default().max_lines);
+    }
+
+    #[test]
+    fn overlay_anchor_defaults_and_roundtrips() {
+        let settings: Settings = toml::from_str(
+            "overlay_anchor = \"top_right\"\noverlay_layout = \"compact\"\noverlay_shadow = \"strong\"\noverlay_height = 260.0\noverlay_pos = [12.0, 340.0]\n",
+        )
+        .expect("parse");
+        assert_eq!(settings.overlay_anchor, OverlayAnchor::TopRight);
+        assert_eq!(settings.overlay_layout, OverlayLayout::Compact);
+        assert_eq!(settings.overlay_shadow, OverlayShadow::Strong);
+        assert_eq!(settings.overlay_height, 260.0);
+        assert_eq!(settings.overlay_pos, Some([12.0, 340.0]));
+        assert_eq!(
+            Settings::default().overlay_anchor,
+            OverlayAnchor::BottomCenter
+        );
+        assert_eq!(Settings::default().overlay_layout, OverlayLayout::Full);
+        assert_eq!(Settings::default().overlay_shadow, OverlayShadow::Off);
+        assert_eq!(Settings::default().overlay_height, 180.0);
+        assert_eq!(Settings::default().overlay_pos, None);
+
+        let text = toml::to_string_pretty(&settings).expect("serialize");
+        assert!(text.contains("overlay_anchor = \"top_right\""), "{text}");
+        assert!(text.contains("overlay_layout = \"compact\""), "{text}");
+        assert!(text.contains("overlay_shadow = \"strong\""), "{text}");
+        assert!(text.contains("overlay_height = 260.0"), "{text}");
+        assert!(text.contains("overlay_pos"), "{text}");
+    }
+
+    #[test]
+    fn legacy_overlay_fields_are_dropped() {
+        let settings: Settings = toml::from_str(
+            "overlay_offset = [10.0, 20.0]\noverlay_always_on_top = false\noverlay_pos = [30.0, 40.0]\noverlay_width = 640.0\n",
+        )
+        .expect("parse");
+        assert_eq!(settings.overlay_width, 640.0);
+        assert_eq!(settings.overlay_pos, Some([30.0, 40.0]));
+
+        let text = toml::to_string_pretty(&settings).expect("serialize");
+        assert!(!text.contains("overlay_offset"), "{text}");
+        assert!(!text.contains("overlay_always_on_top"), "{text}");
     }
 
     #[test]
