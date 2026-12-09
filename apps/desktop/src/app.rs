@@ -247,7 +247,7 @@ impl State {
             pending_model: None,
             seen: 0,
             session: None,
-            status: "Idle".into(),
+            status: crate::i18n::t!("idle").into(),
             detected_language: None,
             sidebar_pane: PaneState::new(240.0),
             auto_sidebar: false,
@@ -360,26 +360,44 @@ pub fn poll_main(s: &mut State, _: f64, tx: &mut rune::Tx) -> bool {
                     s.detected_language = code.clone();
                     s.status = match (language, note) {
                         (Some(language), None) => {
-                            format!("Listening — {source} · {language} (auto, {matches} windows)")
+                            crate::i18n::tf!(
+                                "listening_source",
+                                &[
+                                    ("source", &source),
+                                    ("language", &language),
+                                    ("matches", &matches)
+                                ]
+                            )
                         }
-                        (Some(language), Some(note)) => format!(
-                            "Listening — {source} · {language} (auto, {matches} windows) — {note}"
+                        (Some(language), Some(note)) => crate::i18n::tf!(
+                            "listening_source_note",
+                            &[
+                                ("source", &source),
+                                ("language", &language),
+                                ("matches", &matches),
+                                ("note", &note),
+                            ]
                         ),
-                        (None, Some(note)) => format!("Listening — {source} · {note}"),
-                        (None, None) => format!("Listening — {source}"),
+                        (None, Some(note)) => crate::i18n::tf!(
+                            "listening_source_note_only",
+                            &[("source", &source), ("note", &note)]
+                        ),
+                        (None, None) => {
+                            crate::i18n::tf!("listening_source_only", &[("source", &source)])
+                        }
                     };
                 }
                 Message::Fallback { label } => {
                     message_changed = true;
                     crate::notify::post(crate::notify::Event::SourceLost(label.clone()));
-                    s.status = format!("Listening — {label} (previous source lost)");
+                    s.status = crate::i18n::tf!("fallback_status", &[("label", &label)]);
                 }
                 Message::Stopped { dropped } => {
                     message_changed = true;
                     s.status = if dropped > 0 {
-                        format!("Idle, {dropped} audio chunks dropped")
+                        crate::i18n::tf!("idle_dropped", &[("dropped", &dropped)])
                     } else {
-                        "Idle".into()
+                        crate::i18n::t!("idle").into()
                     };
                     s.detected_language = None;
                     s.session = None;
@@ -390,7 +408,7 @@ pub fn poll_main(s: &mut State, _: f64, tx: &mut rune::Tx) -> bool {
                 Message::Failed(err) => {
                     message_changed = true;
                     crate::notify::post(crate::notify::Event::CaptureFailed(err.clone()));
-                    s.status = format!("error: {err}");
+                    s.status = crate::i18n::tf!("error_status", &[("err", &err)]);
                     s.detected_language = None;
                     s.session = None;
                     Shared::get().running.store(false, Ordering::Relaxed);
@@ -442,36 +460,42 @@ pub fn start_session(s: &mut State) {
     }
     let settings = Shared::get().settings();
     if let Err(err) = settings.save() {
-        s.status = format!("cannot save settings: {err:#}");
+        s.status = crate::i18n::tf!("cannot_save_status", &[("err", &format!("{err:#}"))]);
     }
     match Session::start(settings.session_options()) {
         Ok(session) => {
             let label = session.source_label().to_owned();
             let note = if session.fell_back() {
-                " (source not found)"
+                crate::i18n::t!("source_not_found_suffix")
             } else {
                 ""
             };
             let detecting = if settings.detect_language {
-                " · detecting language…"
+                crate::i18n::t!("detecting_suffix")
             } else {
                 ""
             };
             let vad_missing =
                 settings.vad_enabled && santhra_models::installed_vad_model().is_none();
             let vad = if vad_missing {
-                " · VAD unavailable"
+                crate::i18n::t!("vad_unavailable_suffix")
             } else {
                 ""
             };
-            s.status = format!("Listening — {label}{note}{detecting}{vad}");
+            s.status = crate::i18n::tf!(
+                "listening_label_suffixes",
+                &[
+                    ("label", &label),
+                    ("suffixes", &format!("{note}{detecting}{vad}"))
+                ]
+            );
             s.detected_language = None;
             s.session = Some(session);
             Shared::get().running.store(true, Ordering::Relaxed);
             crate::tray::refresh();
         }
         Err(err) => {
-            s.status = format!("cannot start: {err:#}");
+            s.status = crate::i18n::tf!("cannot_start_status", &[("err", &format!("{err:#}"))]);
             Shared::get().running.store(false, Ordering::Relaxed);
         }
     }
@@ -488,7 +512,7 @@ pub fn restart_session(s: &mut State) {
 pub fn stop_session(s: &mut State) {
     if let Some(session) = &s.session {
         session.request_stop();
-        s.status = "Stopping".into();
+        s.status = crate::i18n::t!("stopping").into();
         Shared::get().wake();
     }
 }
@@ -587,7 +611,7 @@ fn header(s: &State, kit: &Kit, running: bool, failed: bool) -> Toolbar {
             .color(kit.c.success.icon)
             .build(kit)
     } else if failed {
-        Badge::new("Error")
+        Badge::new(crate::i18n::t!("error_badge"))
             .variant(BadgeVariant::Neutral)
             .build(kit)
     } else {
@@ -608,18 +632,18 @@ fn header(s: &State, kit: &Kit, running: bool, failed: bool) -> Toolbar {
                 .gap(8.0)
                 .center_y()
                 .child(
-                    text("Santhra")
+                    text(crate::i18n::t!("app_name"))
                         .font(kit.ty.body_medium)
                         .color(kit.c.text_base),
                 )
                 .child(
-                    Button::new("Start")
+                    Button::new(crate::i18n::t!("start"))
                         .variant(ButtonVariant::Contrast)
                         .on_press(start_session)
                         .build(kit),
                 )
                 .child(
-                    Button::new("Stop")
+                    Button::new(crate::i18n::t!("stop"))
                         .disabled(!running)
                         .on_press(stop_session)
                         .build(kit),
@@ -631,30 +655,34 @@ fn header(s: &State, kit: &Kit, running: bool, failed: bool) -> Toolbar {
 
 fn section_title(section: Section) -> &'static str {
     match section {
-        Section::Captions => "Captions",
-        Section::History => "History",
-        Section::Recognition => "Recognition",
-        Section::Appearance => "Appearance",
-        Section::About => "About",
+        Section::Captions => crate::i18n::t!("nav_captions"),
+        Section::History => crate::i18n::t!("nav_history"),
+        Section::Recognition => crate::i18n::t!("nav_recognition"),
+        Section::Appearance => crate::i18n::t!("nav_appearance"),
+        Section::About => crate::i18n::t!("nav_about"),
     }
 }
 
 fn sidebar(s: &State, kit: &Kit, settings: &Settings, model_ok: bool) -> El {
     let header = Switch::new(settings.overlay_enabled)
-        .label("Overlay")
+        .label(crate::i18n::t!("overlay"))
         .on_toggle(toggle_overlay)
         .build(kit);
     let footer = row()
         .gap(8.0)
         .center_y()
         .child(
-            Badge::new(if model_ok { "READY" } else { "NOT INSTALLED" })
-                .variant(if model_ok {
-                    BadgeVariant::Accent
-                } else {
-                    BadgeVariant::Neutral
-                })
-                .build(kit),
+            Badge::new(if model_ok {
+                crate::i18n::t!("ready_upper")
+            } else {
+                crate::i18n::t!("not_installed_upper")
+            })
+            .variant(if model_ok {
+                BadgeVariant::Accent
+            } else {
+                BadgeVariant::Neutral
+            })
+            .build(kit),
         )
         .child(
             text(format!("v{}", env!("CARGO_PKG_VERSION")))
@@ -662,7 +690,7 @@ fn sidebar(s: &State, kit: &Kit, settings: &Settings, model_ok: bool) -> El {
                 .color(kit.c.text_muted),
         );
     Sidebar::new()
-        .label("Santhra")
+        .label(crate::i18n::t!("app_name"))
         .header(header)
         .section(view_section(s, kit))
         .section(settings_section(s, kit))
@@ -671,16 +699,16 @@ fn sidebar(s: &State, kit: &Kit, settings: &Settings, model_ok: bool) -> El {
 }
 
 fn view_section(s: &State, kit: &Kit) -> SidebarSection {
-    SidebarSection::new("View")
+    SidebarSection::new(crate::i18n::t!("nav_view"))
         .row(
-            SidebarRow::new("Captions")
+            SidebarRow::new(crate::i18n::t!("nav_captions"))
                 .icon(&glyphs::MIC)
                 .selected(s.section == Section::Captions)
                 .on_select(|s: &mut State, _: &mut Tx| s.section = Section::Captions)
                 .build(kit),
         )
         .row(nav_row(
-            "History",
+            crate::i18n::t!("nav_history"),
             &glyphs::FILE_TEXT,
             Section::History,
             s,
@@ -689,22 +717,28 @@ fn view_section(s: &State, kit: &Kit) -> SidebarSection {
 }
 
 fn settings_section(s: &State, kit: &Kit) -> SidebarSection {
-    SidebarSection::new("Settings")
+    SidebarSection::new(crate::i18n::t!("nav_settings"))
         .row(nav_row(
-            "Recognition",
+            crate::i18n::t!("nav_recognition"),
             &glyphs::SPARKLE,
             Section::Recognition,
             s,
             kit,
         ))
         .row(nav_row(
-            "Appearance",
+            crate::i18n::t!("nav_appearance"),
             &glyphs::EYE,
             Section::Appearance,
             s,
             kit,
         ))
-        .row(nav_row("About", &glyphs::FILE_TEXT, Section::About, s, kit))
+        .row(nav_row(
+            crate::i18n::t!("nav_about"),
+            &glyphs::FILE_TEXT,
+            Section::About,
+            s,
+            kit,
+        ))
 }
 
 fn nav_row(label: &str, icon: &'static Icon, section: Section, s: &State, kit: &Kit) -> El {
@@ -726,13 +760,19 @@ fn captions_body(s: &State, shared: &Shared, settings: &Settings, kit: &Kit, nar
         let running = s.session.is_some();
         let (title, hint) = if !model_ok {
             (
-                "No model installed yet.",
-                "Download a model in Recognition to get started.",
+                crate::i18n::t!("no_model_title"),
+                crate::i18n::t!("no_model_hint"),
             )
         } else if running {
-            ("Listening…", "No speech detected yet.")
+            (
+                crate::i18n::t!("listening_title"),
+                crate::i18n::t!("no_speech_hint"),
+            )
         } else {
-            ("No captions yet.", "Press Start, then play something.")
+            (
+                crate::i18n::t!("no_captions_yet"),
+                crate::i18n::t!("press_start_hint"),
+            )
         };
         let mut empty = col()
             .gap(10.0)
@@ -742,14 +782,14 @@ fn captions_body(s: &State, shared: &Shared, settings: &Settings, kit: &Kit, nar
             .child(text(hint).font(kit.ty.small).color(kit.c.text_muted));
         if !model_ok {
             empty = empty.child(
-                Button::new("Open Recognition")
+                Button::new(crate::i18n::t!("open_recognition"))
                     .variant(ButtonVariant::Contrast)
                     .on_press(|s: &mut State| s.section = Section::Recognition)
                     .build(kit),
             );
         } else if !running {
             empty = empty.child(
-                Button::new("Start")
+                Button::new(crate::i18n::t!("start"))
                     .variant(ButtonVariant::Contrast)
                     .on_press(start_session)
                     .build(kit),
@@ -806,16 +846,20 @@ fn captions_body(s: &State, shared: &Shared, settings: &Settings, kit: &Kit, nar
             .gap(8.0)
             .center_y()
             .child(
-                text("Caption display")
+                text(crate::i18n::t!("caption_display"))
                     .font(kit.ty.small)
                     .color(kit.c.text_muted),
             )
             .child(
                 SegmentedControl::new(
-                    &["Original", "Translated", "Both"],
+                    &[
+                        crate::i18n::t!("mode_original"),
+                        crate::i18n::t!("mode_translated"),
+                        crate::i18n::t!("mode_both"),
+                    ],
                     Some(caption_mode_index(settings.caption_mode)),
                 )
-                .label("Caption display")
+                .label(crate::i18n::t!("caption_display"))
                 .fit()
                 .on_pick(|s: &mut State, index, _| set_caption_mode(s, index))
                 .build(kit),
@@ -873,9 +917,9 @@ fn format_mmss(ms: u64) -> String {
 
 fn translation_badge(status: TranslationStatus, kit: &Kit) -> Option<El> {
     let (label, variant) = match status {
-        TranslationStatus::Pending => ("Pending", BadgeVariant::Neutral),
-        TranslationStatus::Completed => ("Translated", BadgeVariant::Accent),
-        TranslationStatus::Failed => ("Failed", BadgeVariant::Neutral),
+        TranslationStatus::Pending => (crate::i18n::t!("badge_pending"), BadgeVariant::Neutral),
+        TranslationStatus::Completed => (crate::i18n::t!("mode_translated"), BadgeVariant::Accent),
+        TranslationStatus::Failed => (crate::i18n::t!("badge_failed"), BadgeVariant::Neutral),
         TranslationStatus::NotRequested => return None,
     };
     Some(Badge::new(label).variant(variant).build(kit))

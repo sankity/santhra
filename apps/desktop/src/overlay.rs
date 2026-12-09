@@ -238,27 +238,30 @@ pub fn input_for(click_through: bool) -> OverlayInput {
 pub fn status_text(status: &Status) -> String {
     if status.availability == Some(Availability::Unavailable) {
         return match &status.failure {
-            Some(failure) => format!("Overlay unavailable: {failure}"),
-            None => "Overlay unavailable on this compositor.".into(),
+            Some(failure) => crate::i18n::tf!("overlay_unavailable_error", &[("error", failure)]),
+            None => crate::i18n::t!("overlay_unavailable").into(),
         };
     }
     let Some(caps) = status.capabilities else {
-        return "Overlay backend: show the overlay once to detect platform support.".into();
+        return crate::i18n::t!("overlay_backend_unknown").into();
     };
     let mut missing = Vec::new();
     for (label, support) in [
-        ("placement", caps.placement),
-        ("always-on-top", caps.always_on_top),
-        ("click-through", caps.click_through),
+        (crate::i18n::t!("cap_placement"), caps.placement),
+        (crate::i18n::t!("cap_always_on_top"), caps.always_on_top),
+        (crate::i18n::t!("cap_click_through"), caps.click_through),
     ] {
         if support == OverlaySupport::Unsupported {
-            missing.push(format!("{label} unsupported"));
+            missing.push(crate::i18n::tf!(
+                "overlay_unsupported_item",
+                &[("item", &label)]
+            ));
         }
     }
     if missing.is_empty() {
-        "Overlay backend: placement, always-on-top and click-through supported.".into()
+        crate::i18n::t!("overlay_backend_supported").into()
     } else {
-        format!("Overlay backend: {}.", missing.join(", "))
+        crate::i18n::tf!("overlay_backend_missing", &[("items", &missing.join(", "))])
     }
 }
 
@@ -296,7 +299,7 @@ pub fn view_overlay(_: &State, _: &mut Cx<State>) -> El {
     )];
     if finals.is_empty() && !partial_shown {
         body = body.child(
-            text("No captions yet.")
+            text(crate::i18n::t!("no_captions_yet"))
                 .wrap_anywhere()
                 .shrink()
                 .grow(1.0)

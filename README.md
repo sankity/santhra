@@ -16,6 +16,7 @@ in this repository yet.
 - Fast / Balanced / Accurate recognition presets for processing knobs and model tier.
 - Saved transcript history with offline search and filters in the desktop app.
 - CLI for terminal use, desktop GUI with an optional floating overlay.
+- English and Indonesian desktop UI (Settings → Appearance → Interface language, or follow the system language).
 - Desktop integration: system tray with start/stop and quit, global start/stop shortcut,
   launch at login, and notifications for downloads and capture errors.
 - Everything runs locally: no network calls at runtime.

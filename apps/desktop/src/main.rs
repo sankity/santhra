@@ -1,5 +1,6 @@
 mod app;
 mod history_view;
+mod i18n;
 mod notify;
 mod overlay;
 mod settings;
@@ -24,6 +25,7 @@ fn main() {
         }
     });
     let settings = Shared::get().settings();
+    i18n::I18N.set_locale(i18n::negotiate_locale(settings.ui_language.as_deref()));
 
     let mut main_app = App::new(main_spec())
         .keep_running()

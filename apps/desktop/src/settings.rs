@@ -94,6 +94,9 @@ pub struct Settings {
     pub partial_translation_enabled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target_language: Option<String>,
+    /// Interface language override (`en`/`id`); `None` follows the system language.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ui_language: Option<String>,
     pub chunk_ms: u32,
     pub buffer_ms: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -134,6 +137,7 @@ impl Default for Settings {
             translation_enabled: false,
             partial_translation_enabled: true,
             target_language: None,
+            ui_language: None,
             chunk_ms: 100,
             buffer_ms: 2500,
             threads: 2,
@@ -199,6 +203,13 @@ impl Settings {
             .is_some_and(|id| !matches!(id, "en" | "id"))
         {
             self.target_language = None;
+        }
+        if self
+            .ui_language
+            .as_deref()
+            .is_some_and(|id| !matches!(id, "en" | "id"))
+        {
+            self.ui_language = None;
         }
         if self.translation_enabled
             && (self.translation_model_id.is_none() || self.target_language.is_none())
@@ -678,6 +689,23 @@ model_kind = "paraformer-offline"
         let text = toml::to_string_pretty(&settings).expect("serialize");
         assert!(!text.contains("overlay_offset"), "{text}");
         assert!(!text.contains("overlay_always_on_top"), "{text}");
+    }
+
+    #[test]
+    fn ui_language_roundtrips_and_invalid_values_normalize_away() {
+        let settings: Settings = toml::from_str("ui_language = \"id\"\n").expect("parse");
+        assert_eq!(settings.ui_language.as_deref(), Some("id"));
+        let text = toml::to_string_pretty(&settings).expect("serialize");
+        assert!(text.contains("ui_language = \"id\""), "{text}");
+
+        let loaded = Settings::load_from(&{
+            let dir = std::env::temp_dir().join(format!("santhra-ui-lang-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).expect("mkdir");
+            let path = dir.join("config.toml");
+            std::fs::write(&path, "ui_language = \"fr\"\n").expect("write");
+            path
+        });
+        assert_eq!(loaded.ui_language, None);
     }
 
     #[test]

@@ -148,7 +148,7 @@ Verified against `Cargo.lock` and `apps/desktop/Cargo.toml`; later phases reuse 
 | Overlay capability reporting | `OverlaySupport`, `Availability`, `OverlayCapabilities` | yes | 5 |
 | Tray | `rune::Tray`, `TraySpec`, `TrayEvent` | no | 5 |
 | Global shortcuts | `El::global_shortcut`, `global_shortcut_named` | no | 5 |
-| Notifications / i18n | `rune-notify`, `rune-i18n` (separate crates, same rev) | no | 5 |
+| Notifications / i18n | `rune-notify`, `rune-i18n` (separate crates, same rev) | yes (notify 5.1, i18n 5.3) | 5 |
 | List virtualization | `El::virtualize`, `El::virtual_rows`, `El::virtual_items` | yes (transcript segments) | 1.3 |
 
 Caveats: `drag_resize_window` is ignored in overlays; `OverlayHandle::resize` works
