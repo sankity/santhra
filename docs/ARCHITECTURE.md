@@ -9,10 +9,10 @@ documentation is in `README.md`. This is the only developer document.
 |---|---:|---|---|---|---:|
 | `santhra-models` | 1696 | Modules `catalog` + `download` + `device`: catalog with RAM estimates, language metadata, language-ID/VAD helpers, device probe + model-fit recommendations, data-dir resolution, SHA256 verification, HTTPS downloads (`download_all`, `Progress`) | `santhra-runtime`, `santhra-transcript`, CLI, desktop | `anyhow`, `sha2`, `ureq` | 19 |
 | `santhra-transcript` | 1973 | Modules `caption`, `domain`, `export`, `storage`: timed captions + translation fields, transcript types, `Storage`/FTS5, 5 export formats | `santhra-runtime`, CLI, desktop | `santhra-models`, `serde`, `serde_json`, `rusqlite` (bundled) | 39 |
-| `santhra-runtime` | 4766 | Modules `audio`, `asr`, `language_id`, `preset`, `vad`, `session`, `translation`: Audio Core boundary (`AudioBackend`, `AudioCapabilities`, `AudioFormat`, `AudioSourceInfo`) over PipeWire (Linux), WASAPI loopback (Windows) and AudioPlaybackCapture (Android) backends, sherpa-onnx ASR, start-of-session language detection, recognition presets (knobs + model tier), Silero VAD endpointing, translation queue/sidecar client, session threading, `Session`, `SessionOptions`, `Message` | CLI, desktop | `santhra-models`, `santhra-transcript`, `pipewire` (Linux), `windows` (Windows), `jni` (Android), `sherpa-onnx` | 59 |
+| `santhra-runtime` | 4766 | Modules `audio`, `asr`, `language_id`, `preset`, `vad`, `session`, `translation`: Audio Core boundary (`AudioBackend`, `AudioCapabilities`, `AudioFormat`, `AudioSourceInfo`) over PipeWire (Linux), WASAPI loopback (Windows) and AudioPlaybackCapture (Android) backends, sherpa-onnx ASR, start-of-session language detection, recognition presets (knobs + model tier), Silero VAD endpointing, translation queue/sidecar client, session threading, `Session`, `SessionOptions`, `Message` | CLI, desktop | `santhra-models`, `santhra-transcript`, `pipewire` (Linux), `windows` (Windows), `jni` + `ct2rs`/`sentencepiece-rust` (Android), `sherpa-onnx` | 59 |
 | `santhra-cli` | 951 | `live` (with `--no-save`, `--auto-language`, `--vad`, `--preset`), `transcribe`, `transcribe-batch` (timing + streaming fields), `models *` (RAM + device fit), `history list`, `export` | end users | all three crates, `clap`, `serde_json` | via scripts |
 | `santhra-desktop` | 4877 | Rune UI, settings, recognition presets, device-fit warnings, overlay, pickers, history/search, export/copy, edit/bookmark/selection/notes, tray + close-to-tray, global shortcuts, notifications, launch-at-login | end users | all three crates, `rune` (`native-file-dialog`), `rune-kit`, `rune-notify`, `toml` | 27 |
-| `santhra-android` | 330 | Rune shell (`MainActivity`, `android_main!`) and a core self-test: catalog, device probe, SQLite history, audio backend, JNI host probe, Silero VAD inference | Android APK | all three crates, `rune`, `jni` (Android) | 2 |
+| `santhra-android` | 1978 | Rune app (`MainActivity`, `android_main!`): captions, models, history/export, settings + diagnostics; capture consent bridge to `SystemAudio` | Android APK | all three crates, `rune`, `jni` + `ct2rs`/`sentencepiece-rust` (Android, via runtime) | 4 |
 
 The former nine crates are now internal modules: `caption`, `domain`, `export`, `storage`, `audio`,
 `asr`, `download`, `session`. Public types are re-exported at each crate root, so call sites keep
@@ -518,7 +518,7 @@ Bookmark; Export still renders the entire transcript. Session notes are edited i
 
 | Coupling | Impact | Disposition |
 |---|---|---|
-| `santhra-runtime::audio` has Linux (PipeWire), Windows (WASAPI) and Android (AudioPlaybackCapture adapter) backends | macOS compiles against the `unsupported` backend; the Android adapter and JNI host probe pass in the 6.1 self-test on the emulator, real capture is not device-tested until 6.2 | Phase 4–6 (SAN-21, SAN-11 capture) |
+| `santhra-runtime::audio` has Linux (PipeWire), Windows (WASAPI) and Android (AudioPlaybackCapture adapter) backends | macOS compiles against the `unsupported` backend; the Android adapter, consent/FGS flow and a silent capture stream pass on the emulator (6.2), caption quality from real audio and opt-out sources still need a physical device | Phase 4–6 (SAN-21, SAN-11 capture) |
 | Windows backend captures an output device, not per-app streams | `App` targets resolve to the default sink | accepted; WASAPI classic has no per-app loopback |
 | Windows endpoint ids are machine-specific | a settings file copied from another PC points at a missing device → clear startup error | accepted |
 | `settings.rs` → `rune::Color`, `rune_kit::Hsv`, `santhra_runtime::Target`, `santhra_runtime::SessionOptions` | settings not reusable by CLI/Android | phase 5+, see Decisions |
@@ -705,7 +705,32 @@ live in `santhra-runtime`; `catalog`, `download` live in `santhra-models`.
     onnxruntime) ship inside `lib/<abi>/` and must be 16 KB aligned. On the emulator use
     `-gpu host`: `swiftshader_indirect` creates the wgpu Vulkan instances but never presents a
     frame (black window, input ANR), and live rotation corrupts the surface under gfxstream
-    while a fresh launch lays out landscape correctly. 6.1 ships the shell and a self-test
-    screen; capture, captions, model UI and translation stay in 6.2.
+    while a fresh launch lays out landscape correctly.
+19. **Android features (Phase 6.2).** Capture preparation is async and consent-gated, so the
+    Start button only calls `SystemAudio.prepareCapture(activity)`; Kotlin runs
+    `RECORD_AUDIO` permission, then the consent intent — pinned to the entire display via
+    `MediaProjectionConfig.createConfigForDefaultDisplay()` on API 34+ (the default intent
+    shows a single-app selector, which would scope the projection wrongly for system
+    playback). `CaptureService` (foreground service, type `mediaProjection`) starts
+    foreground first and only then calls `getMediaProjection()`, as Android 14 requires,
+    builds the playback-capture `AudioRecord` (media/game/unknown usages), and reports
+    `RECORDING` back through the `nativeCaptureState` JNI callback; Rust starts `Session`
+    only then, and `capture_loop`'s `acquire()` returns the ready record. Denial paths land
+    in the UI as a message, never a crash; a projection stopped by the system surfaces as
+    `Message::Failed` through the normal capture error path. Translation runs in-process:
+    the desktop sidecar binary cannot exec on Android, so `translation/ct2.rs` links
+    CTranslate2 statically via ct2rs (`ruy` backend, same CT2-int8 models, same
+    chunking/tokenizer as `apps/translate`) and `build_translation()` picks it on Android
+    only. Building it needs two accommodations in `scripts/android.sh`: an NDK toolchain
+    wrapper that presets `ANDROID_ABI` (the stock toolchain defaults to `armeabi-v7a`,
+    which breaks CT2's ISA detection) and a force-included header no-oping
+    `pthread_setaffinity_np` (bionic gained it in API 36; affinity is a perf hint).
+    Compilers are pinned to the API 26 wrappers so native deps cannot pick up symbols
+    newer than minSdk, and the APK ships the NDK `libc++_shared.so` CT2 needs (the
+    `-static-libstdc++` link-arg did not drop the DT_NEEDED). Settings are an Android-local
+    TOML subset under the data root; history and export reuse `santhra-transcript`
+    unchanged, with exports written to `filesDir/santhra/exports/`. Emulator verification
+    covers consent, the foreground service and a silent stream plus an in-process CT2
+    translation; caption quality from real audio and opt-out sources still need a device.
 
 

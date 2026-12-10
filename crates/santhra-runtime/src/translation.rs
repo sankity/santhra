@@ -1,3 +1,5 @@
+#[cfg(target_os = "android")]
+pub mod ct2;
 pub mod sidecar;
 
 use std::fmt;
@@ -5,6 +7,8 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::thread::{self, JoinHandle};
 
+#[cfg(target_os = "android")]
+pub use ct2::Ct2Provider;
 pub use sidecar::SidecarProvider;
 
 #[derive(Clone, Debug, PartialEq, Eq)]

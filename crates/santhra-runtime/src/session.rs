@@ -8,9 +8,13 @@ use crate::asr::{AsrOptions, Events, ModelFiles, ModelKind, Transcriber};
 use crate::audio::{AudioSourceInfo, Target};
 use crate::language_id::{DetectOptions, LanguageId, has_speech, stable_code, window_samples};
 use crate::preset::RecognitionPreset;
+#[cfg(target_os = "android")]
+use crate::translation::Ct2Provider;
+#[cfg(not(target_os = "android"))]
+use crate::translation::SidecarProvider;
 use crate::translation::{
-    LanguagePair, PARTIAL_DEBOUNCE_MS, PARTIAL_MAX_WORDS, SidecarProvider, TranslationJob,
-    TranslationModelMetadata, TranslationQueue, TranslationUpdate, normalize_translation,
+    LanguagePair, PARTIAL_DEBOUNCE_MS, PARTIAL_MAX_WORDS, TranslationJob, TranslationModelMetadata,
+    TranslationQueue, TranslationUpdate, normalize_translation,
 };
 use crate::vad::{Vad, VadOptions};
 use anyhow::Result;
@@ -158,7 +162,11 @@ fn build_translation(opts: &SessionOptions) -> Option<(TranslationQueue, Languag
         license: entry.license.to_owned(),
         local_path: dir.clone(),
     };
-    match SidecarProvider::new(metadata, &dir, &pair.source, &pair.target) {
+    #[cfg(target_os = "android")]
+    let created = Ct2Provider::new(metadata, &dir);
+    #[cfg(not(target_os = "android"))]
+    let created = SidecarProvider::new(metadata, &dir, &pair.source, &pair.target);
+    match created {
         Ok(provider) => Some((TranslationQueue::new(provider), pair)),
         Err(err) => {
             eprintln!("translation disabled: cannot load {id}: {err:#}");

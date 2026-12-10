@@ -1,8 +1,12 @@
-//! Android diagnostics behind the Rune shell. Every check calls the real core.
+//! Android feature glue behind the Rune shell: settings, session start,
+//! model management, history/export helpers, plus the 6.1 diagnostics.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
+use serde::{Deserialize, Serialize};
 
 /// One diagnostics line: a label and either a value or an error.
 pub struct Check {
@@ -57,10 +61,47 @@ pub fn engine_test() -> Result<String> {
     let mut vad = santhra_runtime::vad::Vad::load(&model, &Default::default())?;
     vad.accept(&vec![0.0f32; santhra_runtime::SAMPLE_RATE as usize]);
     let update = vad.flush();
-    Ok(format!(
+    #[allow(unused_mut)]
+    let mut message = format!(
         "Silero VAD loaded · speaking={} · {} segment(s) ended",
         update.speaking, update.ended
-    ))
+    );
+    #[cfg(target_os = "android")]
+    {
+        message = format!("{message} · CT2: {:?}", translation_smoke()?);
+    }
+    Ok(message)
+}
+
+/// Downloads the EN→ID CT2 model and translates one sentence through the
+/// in-process provider, proving CTranslate2 runs on device.
+#[cfg(target_os = "android")]
+fn translation_smoke() -> Result<String> {
+    use santhra_runtime::translation::{
+        Ct2Provider, LanguagePair, TranslationModelMetadata, TranslationProvider,
+        TranslationRequest,
+    };
+
+    let entry = santhra_models::entry("opus-mt-en-id-ct2-int8")
+        .ok_or_else(|| anyhow!("translation model missing from the catalog"))?;
+    let cancel = AtomicBool::new(false);
+    santhra_models::download::download_all(entry, &cancel, |_| {})?;
+    let dir = santhra_models::model_dir(entry.id)?;
+    let pair = LanguagePair::new("en", "id");
+    let metadata = TranslationModelMetadata {
+        id: entry.id.to_owned(),
+        pair: pair.clone(),
+        size_bytes: entry.total_bytes(),
+        license: entry.license.to_owned(),
+        local_path: dir.clone(),
+    };
+    let mut provider = Ct2Provider::new(metadata, &dir)?;
+    let result = provider.translate(&TranslationRequest {
+        segment_id: 0,
+        pair,
+        text: "Good morning, how are you?".into(),
+    })?;
+    Ok(result.text)
 }
 
 fn data_dir() -> Result<String> {
@@ -119,4 +160,277 @@ fn audio() -> Result<String> {
         if caps.default_sink { "yes" } else { "no" },
         if caps.microphone { "yes" } else { "no" },
     ))
+}
+
+/// Settings subset for the Android shell, persisted as TOML under the data root.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct AndroidSettings {
+    /// UI/spoken language: "en" or "id".
+    pub language: String,
+    pub model_id: String,
+    pub vad_enabled: bool,
+    pub save_transcripts: bool,
+    pub translation_enabled: bool,
+}
+
+impl Default for AndroidSettings {
+    fn default() -> Self {
+        Self {
+            language: "en".into(),
+            model_id: "zipformer-en-20m".into(),
+            vad_enabled: true,
+            save_transcripts: true,
+            translation_enabled: false,
+        }
+    }
+}
+
+impl AndroidSettings {
+    pub fn load() -> Self {
+        Self::load_from(&settings_path()).unwrap_or_default()
+    }
+
+    pub fn load_from(path: &Path) -> Option<Self> {
+        let text = std::fs::read_to_string(path).ok()?;
+        toml::from_str(&text).ok()
+    }
+
+    pub fn save(&self) -> Result<()> {
+        self.save_to(&settings_path())
+    }
+
+    pub fn save_to(&self, path: &Path) -> Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let text = toml::to_string_pretty(self)?;
+        std::fs::write(path, text)?;
+        Ok(())
+    }
+
+    pub fn spoken_language(&self) -> &'static str {
+        if self.language == "id" {
+            "indonesia"
+        } else {
+            "english"
+        }
+    }
+
+    pub fn target_language(&self) -> &'static str {
+        if self.language == "id" {
+            "english"
+        } else {
+            "indonesia"
+        }
+    }
+
+    pub fn translation_model_id(&self) -> &'static str {
+        if self.language == "id" {
+            "opus-mt-id-en-ct2-int8"
+        } else {
+            "opus-mt-en-id-ct2-int8"
+        }
+    }
+
+    pub fn set_language(&mut self, language: &str) {
+        self.language = language.to_owned();
+        if let Some(entry) = santhra_models::default_for_id(self.spoken_language()) {
+            self.model_id = entry.id.to_owned();
+        }
+    }
+}
+
+fn settings_path() -> PathBuf {
+    santhra_models::data_root().join("config.toml")
+}
+
+/// Kicks off the async host capture preparation (Android only).
+pub fn prepare_capture() -> Result<()> {
+    #[cfg(target_os = "android")]
+    {
+        santhra_runtime::audio::prepare_capture()
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        bail!("capture is only available on Android")
+    }
+}
+
+pub fn session_options(settings: &AndroidSettings) -> Result<santhra_runtime::SessionOptions> {
+    let entry = santhra_models::entry(&settings.model_id)
+        .ok_or_else(|| anyhow!("unknown model {}", settings.model_id))?;
+    let dir = santhra_models::model_dir(entry.id)?;
+    if !santhra_models::files_present(entry, &dir) {
+        bail!("model {} is not downloaded", entry.id);
+    }
+    let translation_model = settings.translation_model_id();
+    let translation_ready = santhra_models::entry(translation_model).is_some_and(|entry| {
+        santhra_models::model_dir(entry.id)
+            .is_ok_and(|dir| santhra_models::files_present(entry, &dir))
+    });
+    Ok(santhra_runtime::SessionOptions {
+        target: santhra_runtime::Target::Default,
+        model_dir: dir,
+        model_kind: entry.kind.as_str().to_owned(),
+        model_id: entry.id.to_owned(),
+        save_transcripts: settings.save_transcripts,
+        chunk_ms: 100,
+        buffer_ms: 2500,
+        language: Some(settings.spoken_language().to_owned()),
+        detect_language: false,
+        detection_window_ms: 0,
+        preset: None,
+        vad_enabled: settings.vad_enabled,
+        vad_threshold: 0.5,
+        vad_min_silence_ms: 800,
+        threads: 2,
+        provider: "cpu".into(),
+        max_lines: 16,
+        show_partial: true,
+        translation_enabled: settings.translation_enabled && translation_ready,
+        partial_translation_enabled: false,
+        translation_model_id: translation_ready.then(|| translation_model.to_owned()),
+        target_language: Some(settings.target_language().to_owned()),
+    })
+}
+
+pub fn start_session(settings: &AndroidSettings) -> Result<santhra_runtime::Session> {
+    santhra_runtime::Session::start(session_options(settings)?)
+}
+
+/// One row of the Models screen.
+pub struct ModelRow {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub category: &'static str,
+    pub bytes: u64,
+    pub ram_mb: u32,
+    pub installed: bool,
+}
+
+pub fn model_rows(settings: &AndroidSettings) -> Vec<ModelRow> {
+    let language = santhra_models::Language::parse(settings.spoken_language())
+        .unwrap_or(santhra_models::Language::English);
+    let mut ids: Vec<&'static str> = santhra_models::for_language(language)
+        .iter()
+        .filter(|entry| entry.category == santhra_models::ModelCategory::Asr)
+        .map(|entry| entry.id)
+        .collect();
+    for extra in [
+        santhra_models::VAD_MODEL_ID,
+        settings.translation_model_id(),
+    ] {
+        if !ids.contains(&extra) {
+            ids.push(extra);
+        }
+    }
+    ids.iter()
+        .filter_map(|id| santhra_models::entry(id))
+        .map(|entry| {
+            let installed = santhra_models::model_dir(entry.id)
+                .is_ok_and(|dir| santhra_models::files_present(entry, &dir));
+            ModelRow {
+                id: entry.id,
+                label: entry.label,
+                category: entry.category.as_str(),
+                bytes: entry.total_bytes(),
+                ram_mb: entry.ram_mb,
+                installed,
+            }
+        })
+        .collect()
+}
+
+/// Downloads a model (plus the VAD model alongside ASR models), reporting overall
+/// progress as a 0..=1 fraction through `progress`.
+pub fn download_model(id: &str, progress: Arc<Mutex<f32>>) -> Result<()> {
+    let entry = santhra_models::entry(id).ok_or_else(|| anyhow!("unknown model {id}"))?;
+    let cancel = AtomicBool::new(false);
+    let downloaded = Arc::new(Mutex::new(0u64));
+    let total = entry.total_bytes().max(1);
+    let progress_done = progress.clone();
+    let downloaded_bytes = downloaded.clone();
+    let files: Vec<(&'static str, u64)> = entry.files.iter().map(|f| (f.name, f.bytes)).collect();
+    let on_progress = move |event: santhra_models::download::Progress| {
+        use santhra_models::download::Progress;
+        match event {
+            Progress::Bytes { done, .. } => {
+                let value = (*downloaded_bytes.lock().unwrap() + done) as f32 / total as f32;
+                *progress_done.lock().unwrap() = value;
+            }
+            Progress::Done { file } => {
+                if let Some((_, bytes)) = files.iter().find(|(name, _)| *name == file) {
+                    *downloaded_bytes.lock().unwrap() += bytes;
+                }
+                let value = *downloaded_bytes.lock().unwrap() as f32 / total as f32;
+                *progress_done.lock().unwrap() = value;
+            }
+            Progress::Start { .. } => {}
+        }
+    };
+    santhra_models::download::download_all(entry, &cancel, on_progress)
+}
+
+pub fn delete_model(id: &str) -> Result<()> {
+    let dir = santhra_models::model_dir(id)?;
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir)?;
+    }
+    Ok(())
+}
+
+pub fn load_history() -> Result<Vec<santhra_transcript::TranscriptSession>> {
+    let storage = santhra_transcript::Storage::open_default()?;
+    storage.recover_interrupted()?;
+    storage.sessions(50)
+}
+
+pub fn load_session(
+    id: i64,
+) -> Result<(
+    santhra_transcript::TranscriptSession,
+    Vec<santhra_transcript::TranscriptSegment>,
+)> {
+    let storage = santhra_transcript::Storage::open_default()?;
+    let session = storage
+        .session(id)?
+        .ok_or_else(|| anyhow!("session {id} not found"))?;
+    let segments = storage.segments(id)?;
+    Ok((session, segments))
+}
+
+pub fn export_session(id: i64, format: santhra_transcript::ExportFormat) -> Result<PathBuf> {
+    let (session, segments) = load_session(id)?;
+    let dir = santhra_models::data_root().join("exports");
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("santhra-{id}.{}", format.extension()));
+    std::fs::write(
+        &path,
+        santhra_transcript::export::render(format, &session, &segments),
+    )?;
+    Ok(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_roundtrip_and_language_defaults() {
+        let dir = std::env::temp_dir().join("santhra-android-settings-test");
+        let path = dir.join("config.toml");
+        let settings = AndroidSettings::default();
+        settings.save_to(&path).unwrap();
+        let loaded = AndroidSettings::load_from(&path).unwrap();
+        assert_eq!(loaded.language, "en");
+        assert!(loaded.vad_enabled);
+
+        let mut id_settings = loaded;
+        id_settings.set_language("id");
+        assert_eq!(id_settings.spoken_language(), "indonesia");
+        assert_eq!(id_settings.target_language(), "english");
+        assert_eq!(id_settings.translation_model_id(), "opus-mt-id-en-ct2-int8");
+        assert!(!id_settings.model_id.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

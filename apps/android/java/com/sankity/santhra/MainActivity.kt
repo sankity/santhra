@@ -1,10 +1,13 @@
 package com.sankity.santhra
 
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Bundle
+import com.sankity.santhra.audio.SystemAudio
 import dev.rune.RuneActivity
 
 /**
- * Rune host plus Santhra's storage bootstrap.
+ * Rune host plus Santhra's storage/bootstrap and the capture consent plumbing.
  *
  * The core must be pointed at `filesDir` before Rune builds its first view:
  * `RuneView` runs the Rust `init` from its constructor, and that reads the data
@@ -17,5 +20,33 @@ class MainActivity : RuneActivity() {
         super.onCreate(savedInstanceState)
     }
 
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == SystemAudio.REQ_PERMISSIONS) {
+            val granted = grantResults.isNotEmpty() &&
+                grantResults[0] == PackageManager.PERMISSION_GRANTED
+            SystemAudio.onPermissionResult(granted, this)
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == SystemAudio.REQ_CONSENT) {
+            SystemAudio.onConsentResult(resultCode, data, this)
+        }
+    }
+
+    override fun onDestroy() {
+        nativeActivityDestroyed()
+        super.onDestroy()
+    }
+
     private external fun initCore(filesDir: String, cacheDir: String)
+
+    /** Stops an active session; the process is going away anyway. */
+    private external fun nativeActivityDestroyed()
 }

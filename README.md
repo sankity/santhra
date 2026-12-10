@@ -36,7 +36,7 @@ UI land in Phase 6.2. Microphone capture is not implemented yet.
   sandbox the app needs `--socket=pulseaudio` to reach PipeWire/PulseAudio.
 - Windows needs no extra packages: system audio is captured with WASAPI loopback from an output
   device. There is no per-application capture and no microphone capture yet.
-- Android: Android SDK (`ANDROID_HOME`) with build-tools, Android NDK, `kotlinc` 2.4 (Kotlin 2.5
+- Android: Android SDK (`ANDROID_HOME`) with build-tools, Android NDK, `cmake`, `kotlinc` 2.4 (Kotlin 2.5
   trips `d8` 9.2), and the Rust targets `aarch64-linux-android` + `x86_64-linux-android`.
   `scripts/android.sh` finds all of it and the sherpa-onnx JNI libs. The AudioPlaybackCapture host still
   needs `RECORD_AUDIO`, the MediaProjection consent prompt, a `mediaProjection` foreground
@@ -263,9 +263,15 @@ No compositor window rule is needed on layer-shell compositors.
 ### Android
 
 The UI is Rust/Rune; Kotlin only hosts it (`MainActivity : RuneActivity` plus the
-`com.sankity.santhra.audio.SystemAudio` capture contract). Phase 6.1 ships a diagnostics screen
-that calls the model catalog, device probe, SQLite history and audio backend, and a button that
-downloads and runs the 212 KB Silero VAD model.
+`com.sankity.santhra.audio.SystemAudio` capture contract and its mediaProjection
+foreground service). Phase 6.2 ships playback capture with live captions, on-demand
+model downloads, transcript history with export, and on-device EN↔ID translation.
+Tapping **Start** asks for `RECORD_AUDIO`, then shows the system screen-capture
+consent (pinned to the entire display on Android 14+); anything the speakers play
+that allows capture is transcribed locally. Apps can opt out of capture
+(`ALLOW_CAPTURE_BY_NONE`) and protected content may be excluded — those streams
+simply stay silent. The diagnostics from 6.1 live under **Settings** (including an
+engine test that also translates one sentence through the bundled CTranslate2).
 
 ```bash
 export ANDROID_HOME=$HOME/Android/Sdk
@@ -277,21 +283,26 @@ scripts/android.sh --abi arm64-v8a --release --build-only # device build
 
 The app stores models and the history database in its private `filesDir/santhra`, not in a
 desktop path: `MainActivity` bootstraps core before `super.onCreate`, because Rune builds its
-first view (and reads the data root) from `RuneView`'s constructor. Rune's Kotlin host is
-compiled from the pinned cargo checkout, so no Gradle project is required until 6.4. Package
-`com.sankity.santhra`, minSdk 26, target 35.
+first view (and reads the data root) from `RuneView`'s constructor. Settings live in
+`filesDir/santhra/config.toml`; exports land in `filesDir/santhra/exports/`. Rune's Kotlin
+host is compiled from the pinned cargo checkout, so no Gradle project is required until 6.4.
+Package `com.sankity.santhra`, minSdk 26, target 35.
 
 The script builds without Gradle: `cargo`, `kotlinc`, `d8`, `aapt2`, `zipalign`, `apksigner` and
-Python's `zipfile`. Debug builds get `android:debuggable` and a stripped copy of the cdylib
-(the unstripped 700 MB binary stays in `target/`); the APK ships every sherpa-onnx
-`jniLibs/<abi>/*.so` and checks that each is 16 KB aligned.
+Python's `zipfile` (plus `cmake`, which builds CTranslate2 for the translation provider).
+Debug builds get `android:debuggable` and a stripped copy of the cdylib
+(the unstripped binary stays in `target/`); the APK ships every sherpa-onnx
+`jniLibs/<abi>/*.so`, the NDK `libc++_shared.so` that CTranslate2 needs, and checks that
+each is 16 KB aligned. Translation on Android loads the same CT2-int8 models in-process —
+the desktop sidecar binary cannot run on Android.
 
 Emulator notes: use `-gpu host`. Under `swiftshader_indirect` Rune's Vulkan surface never
 presents on this image (black screen, input ANR); live rotation is also corrupted under
 gfxstream, while a fresh launch lays out landscape correctly. Both need checking on hardware.
-
-`Run engine test` downloads the Silero VAD model over HTTPS and runs it through the bundled
-sherpa-onnx runtime on a background thread, so a slow network never blocks the UI.
+The consent dialogs can be driven with `adb shell input tap` (dump bounds with
+`uiautomator` first). The emulator has no reliable speech source, so capture verification
+there covers the permission/consent flow and a silent stream; caption quality with real
+audio still needs a physical device.
 
 ## Models and licenses
 

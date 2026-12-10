@@ -28,16 +28,22 @@ const RECORD_STATE_INITIALIZED: jint = 1;
 struct Host {
     vm: JavaVM,
     loader: Global<JClassLoader<'static>>,
+    activity: Global<JObject<'static>>,
 }
 
 static HOST: OnceLock<Host> = OnceLock::new();
 
 /// Called once by the app shell, from a native method so the Activity class
-/// loader is available.
-pub fn init_host(env: &mut Env, loader: JClassLoader) -> Result<()> {
+/// loader and the Activity instance are available.
+pub fn init_host(env: &mut Env, loader: JClassLoader, activity: &JObject) -> Result<()> {
     let vm = env.get_java_vm()?;
     let loader = env.new_global_ref(loader)?;
-    let _ = HOST.set(Host { vm, loader });
+    let activity = env.new_global_ref(activity)?;
+    let _ = HOST.set(Host {
+        vm,
+        loader,
+        activity,
+    });
     Ok(())
 }
 
@@ -62,6 +68,24 @@ pub fn probe_host() -> Result<String> {
         let rate = static_int(env, host, "sampleRate")?;
         let channels = static_int(env, host, "channelCount")?;
         Ok(format!("{rate} Hz, {channels} ch"))
+    })
+}
+
+/// Starts the async capture preparation on the host (permission + consent +
+/// foreground service). Completion arrives via `nativeCaptureState`.
+pub fn prepare_capture() -> Result<()> {
+    let host = HOST
+        .get()
+        .ok_or_else(|| anyhow!("android audio host is not initialized"))?;
+    host.with_env(|env, host| {
+        let class = host.class(env)?;
+        env.call_static_method(
+            class,
+            jni_str!("prepareCapture"),
+            jni_sig!("(Landroid/app/Activity;)V"),
+            &[JValue::Object(host.activity.as_obj())],
+        )?;
+        Ok(())
     })
 }
 

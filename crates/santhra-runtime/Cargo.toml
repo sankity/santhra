@@ -29,3 +29,5 @@ windows = { version = "0.62", features = [
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.22"
+ct2rs = { version = "0.11.3", default-features = false, features = ["ruy"] }
+sentencepiece-rust = "0.1.1"

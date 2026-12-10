@@ -47,13 +47,29 @@ command -v kotlinc >/dev/null || { echo "kotlinc is not installed (JDK + Kotlin 
 command -v python3 >/dev/null || { echo "python3 is required to pack the APK" >&2; exit 1; }
 
 NDK_BIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
-CC_PATH="$(ls -1 "$NDK_BIN/$TARGET"*-clang 2>/dev/null | sort -V | tail -n 1)"
+# Pin the API 26 wrappers (minSdk): newer wrappers would let native deps link
+# symbols that do not exist on API 26 devices (e.g. pthread_setaffinity_np).
+CC_PATH="$NDK_BIN/${TARGET}26-clang"
+[ -x "$CC_PATH" ] || CC_PATH="$(ls -1 "$NDK_BIN/$TARGET"*-clang 2>/dev/null | sort -V | head -n 1)"
 [ -x "${CC_PATH:-/nonexistent}" ] || { echo "NDK clang not found for $TARGET in $NDK_BIN" >&2; exit 1; }
 TARGET_ENV="${TARGET//-/_}"
 TARGET_UPPER="$(printf '%s' "$TARGET_ENV" | tr '[:lower:]' '[:upper:]')"
 export "CC_${TARGET_ENV}=$CC_PATH"
 export "AR_${TARGET_ENV}=$NDK_BIN/llvm-ar"
 export "CARGO_TARGET_${TARGET_UPPER}_LINKER=$CC_PATH"
+
+# CTranslate2 (ct2rs-sys, Android only) builds via CMake: it needs the NDK toolchain
+# with ANDROID_ABI preset (the stock toolchain defaults to armeabi-v7a, which
+# breaks its ISA detection) and a shim for pthread_setaffinity_np (API 36+).
+CXX_PATH="$NDK_BIN/${TARGET}26-clang++"
+[ -x "$CXX_PATH" ] || CXX_PATH="$(ls -1 "$NDK_BIN/$TARGET"*-clang++ 2>/dev/null | sort -V | head -n 1)"
+export "CXX_${TARGET_ENV}=$CXX_PATH"
+TOOLCHAIN_WRAPPER="$ROOT/target/android/android-$ABI.toolchain.cmake"
+mkdir -p "$(dirname "$TOOLCHAIN_WRAPPER")"
+printf 'set(ANDROID_ABI %s CACHE STRING "")\nset(ANDROID_PLATFORM android-26 CACHE STRING "")\ninclude(%s/build/cmake/android.toolchain.cmake)\n' \
+  "$ABI" "$NDK" > "$TOOLCHAIN_WRAPPER"
+export CMAKE_TOOLCHAIN_FILE="$TOOLCHAIN_WRAPPER"
+export CXXFLAGS="-include $ROOT/crates/santhra-runtime/android/ct2_shim.h"
 
 PROFILE="debug"
 CARGO_ARGS=()
@@ -112,6 +128,9 @@ cp "$SO" "$OUT/apk/lib/$ABI/libsanthra_android.so"
 for lib in "$SHERPA_LIB_DIR"/*.so; do
   cp "$lib" "$OUT/apk/lib/$ABI/"
 done
+# CTranslate2 objects need the C++ STL at load time; ship the NDK copy.
+cp "$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/$TARGET/libc++_shared.so" \
+  "$OUT/apk/lib/$ABI/"
 
 for lib in "$OUT/apk/lib/$ABI"/*.so; do
   align="$("$NDK_BIN/llvm-readelf" -lW "$lib" | awk '/^ *LOAD/{a=$NF} END{print a}')"

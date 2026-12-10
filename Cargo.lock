@@ -4156,6 +4156,8 @@ dependencies = [
  "santhra-models",
  "santhra-runtime",
  "santhra-transcript",
+ "serde",
+ "toml",
 ]
 
 [[package]]
@@ -4201,10 +4203,12 @@ name = "santhra-runtime"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "ct2rs",
  "jni 0.22.4",
  "pipewire",
  "santhra-models",
  "santhra-transcript",
+ "sentencepiece-rust",
  "serde_json",
  "sherpa-onnx",
  "windows",
