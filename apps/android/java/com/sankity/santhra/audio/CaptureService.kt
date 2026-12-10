@@ -81,6 +81,7 @@ class CaptureService : Service() {
                 stopSelf()
                 return START_NOT_STICKY
             }
+            record.startRecording()
             SystemAudio.onRecordReady(record, projection)
         } catch (err: Exception) {
             SystemAudio.onServiceFailed("capture setup failed: ${err.message}")

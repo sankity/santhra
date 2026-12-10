@@ -301,8 +301,8 @@ presents on this image (black screen, input ANR); live rotation is also corrupte
 gfxstream, while a fresh launch lays out landscape correctly. Both need checking on hardware.
 The consent dialogs can be driven with `adb shell input tap` (dump bounds with
 `uiautomator` first). The emulator has no reliable speech source, so capture verification
-there covers the permission/consent flow and a silent stream; caption quality with real
-audio still needs a physical device.
+there covers the permission/consent flow and a silent stream; real-audio caption quality
+was verified on a Tecno Camon 40 Pro 5G (Android 16).
 
 ## Models and licenses
 

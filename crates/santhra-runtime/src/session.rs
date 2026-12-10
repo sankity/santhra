@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
@@ -18,7 +19,7 @@ use crate::translation::{
 };
 use crate::vad::{Vad, VadOptions};
 use anyhow::Result;
-use santhra_transcript::{CaptionConfig, CaptionSnapshot, Captions, TranslationStatus};
+use santhra_transcript::{CaptionConfig, CaptionSnapshot, Captions, Storage, TranslationStatus};
 
 /// Recovery attempts for a capture whose source disappeared mid-session.
 const RECONNECT_ATTEMPTS: u32 = 2;
@@ -180,16 +181,24 @@ fn drain_translation(
     captions: &mut Captions,
     pending_finals: &mut usize,
     partial_in_flight: &mut bool,
+    storage: Option<&Storage>,
+    segment_ids: &HashMap<u64, i64>,
 ) {
     while let Ok(update) = queue.updates().try_recv() {
         match update {
             TranslationUpdate::Final { segment_id, result } => {
                 *pending_finals = pending_finals.saturating_sub(1);
+                let text = normalize_translation(&result.text);
                 captions.set_translation(
                     segment_id as u64,
-                    normalize_translation(&result.text),
+                    text.clone(),
                     TranslationStatus::Completed,
                 );
+                if let (Some(store), Some(db_id)) = (storage, segment_ids.get(&(segment_id as u64)))
+                    && let Err(err) = store.set_segment_translation(*db_id, &text)
+                {
+                    eprintln!("transcript translation write failed: {err:#}");
+                }
             }
             TranslationUpdate::Partial { source, result, .. } => {
                 *partial_in_flight = false;
@@ -331,6 +340,7 @@ impl Session {
                 let mut last_final_drop: Option<Instant> = None;
                 let mut last_partial_sent: Option<(Instant, String)> = None;
 
+                let mut segment_ids: HashMap<u64, i64> = HashMap::new();
                 let mut feed = |events: crate::asr::Events| {
                     let mut changed_partial = None;
                     if let Some(partial) = &events.partial
@@ -369,11 +379,15 @@ impl Session {
                                     }
                                 }
                             }
-                            if let Some(store) = storage.as_ref()
-                                && let Some(id) = session_id
-                                && let Err(err) = store.append_final(id, &segment)
-                            {
-                                eprintln!("transcript write failed: {err:#}");
+                            if let (Some(store), Some(id)) = (storage.as_ref(), session_id) {
+                                match store.append_final(id, &segment) {
+                                    Ok(db_id) => {
+                                        segment_ids.insert(caption_id, db_id);
+                                    }
+                                    Err(err) => {
+                                        eprintln!("transcript write failed: {err:#}");
+                                    }
+                                }
                             }
                         }
                     }
@@ -411,6 +425,8 @@ impl Session {
                             &mut captions,
                             &mut pending_finals,
                             &mut partial_in_flight,
+                            storage.as_ref(),
+                            &segment_ids,
                         );
                     }
                     let _ = tx.send(Message::Captions(captions.snapshot()));
@@ -506,6 +522,8 @@ impl Session {
                         &mut captions,
                         &mut pending_finals,
                         &mut partial_in_flight,
+                        storage.as_ref(),
+                        &segment_ids,
                     );
                     let _ = tx.send(Message::Captions(captions.snapshot()));
                 }
@@ -888,6 +906,8 @@ mod tests {
                 &mut captions,
                 &mut pending_finals,
                 &mut partial_in_flight,
+                None,
+                &HashMap::new(),
             );
             if pending_finals == 0
                 && !partial_in_flight

@@ -146,6 +146,11 @@ enum Command {
         text: String,
         reply: Sender<Result<()>>,
     },
+    SetSegmentTranslation {
+        segment_id: i64,
+        text: String,
+        reply: Sender<Result<()>>,
+    },
     SetSessionNotes {
         session_id: i64,
         notes: String,
@@ -272,6 +277,14 @@ impl Storage {
 
     pub fn update_segment_text(&self, segment_id: i64, text: &str) -> Result<()> {
         self.call(|reply| Command::UpdateSegmentText {
+            segment_id,
+            text: text.to_owned(),
+            reply,
+        })
+    }
+
+    pub fn set_segment_translation(&self, segment_id: i64, text: &str) -> Result<()> {
+        self.call(|reply| Command::SetSegmentTranslation {
             segment_id,
             text: text.to_owned(),
             reply,
@@ -539,6 +552,27 @@ fn run_writer(mut conn: Connection, rx: Receiver<Command>) {
                     )
                     .map(|_| ())
                     .context("update transcript segment");
+                let _ = reply.send(result);
+            }
+            Command::SetSegmentTranslation {
+                segment_id,
+                text,
+                reply,
+            } => {
+                let result = conn
+                    .execute(
+                        "UPDATE transcript_segments
+                         SET translated_text = ?1, translation_status = ?2, updated_at_ms = ?3
+                         WHERE id = ?4",
+                        params![
+                            text,
+                            encode_translation(TranslationStatus::Completed),
+                            now_ms(),
+                            segment_id
+                        ],
+                    )
+                    .map(|_| ())
+                    .context("set segment translation");
                 let _ = reply.send(result);
             }
             Command::SetSessionNotes {
@@ -1069,6 +1103,21 @@ mod tests {
         );
         assert!(find("before", &storage).is_empty());
         assert_eq!(find("after", &storage).len(), 1);
+    }
+
+    #[test]
+    fn set_translation_persists_text_and_status() {
+        let (_dir, path) = temp_db();
+        let storage = Storage::open(&path).unwrap();
+        let session = storage.create_session("s", "m", "default", None).unwrap();
+        let id = storage
+            .append_final(session.id, &segment("hello world", 100, Some(900)))
+            .unwrap();
+        storage.set_segment_translation(id, "halo dunia").unwrap();
+        let row = storage.segments(session.id).unwrap().remove(0);
+        assert_eq!(row.translated_text.as_deref(), Some("halo dunia"));
+        assert_eq!(row.translation_status, TranslationStatus::Completed);
+        assert_eq!(find("halo", &storage).len(), 1);
     }
 
     #[test]

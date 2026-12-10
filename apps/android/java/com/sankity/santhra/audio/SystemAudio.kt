@@ -133,6 +133,9 @@ object SystemAudio {
     /** Blocks the Rust capture thread until the record is ready (or setup failed). */
     @JvmStatic
     fun acquire(): AudioRecord? {
+        // Fast-fail when no preparation is running (e.g. session reconnects after
+        // release): only wait while a prepare cycle is actually in flight.
+        if (record == null && state != STATE_PREPARING) return null
         try {
             latch.await(30, TimeUnit.SECONDS)
         } catch (_: InterruptedException) {

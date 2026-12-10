@@ -216,12 +216,8 @@ impl AndroidSettings {
         }
     }
 
-    pub fn target_language(&self) -> &'static str {
-        if self.language == "id" {
-            "english"
-        } else {
-            "indonesia"
-        }
+    pub fn target_code(&self) -> &'static str {
+        if self.language == "id" { "en" } else { "id" }
     }
 
     pub fn translation_model_id(&self) -> &'static str {
@@ -276,7 +272,9 @@ pub fn session_options(settings: &AndroidSettings) -> Result<santhra_runtime::Se
         save_transcripts: settings.save_transcripts,
         chunk_ms: 100,
         buffer_ms: 2500,
-        language: Some(settings.spoken_language().to_owned()),
+        // SessionOptions language fields use short codes ("en"/"id") like the
+        // desktop settings: translation pairs and Whisper both expect codes.
+        language: Some(settings.language.clone()),
         detect_language: false,
         detection_window_ms: 0,
         preset: None,
@@ -290,7 +288,7 @@ pub fn session_options(settings: &AndroidSettings) -> Result<santhra_runtime::Se
         translation_enabled: settings.translation_enabled && translation_ready,
         partial_translation_enabled: false,
         translation_model_id: translation_ready.then(|| translation_model.to_owned()),
-        target_language: Some(settings.target_language().to_owned()),
+        target_language: Some(settings.target_code().to_owned()),
     })
 }
 
@@ -428,7 +426,7 @@ mod tests {
         let mut id_settings = loaded;
         id_settings.set_language("id");
         assert_eq!(id_settings.spoken_language(), "indonesia");
-        assert_eq!(id_settings.target_language(), "english");
+        assert_eq!(id_settings.target_code(), "en");
         assert_eq!(id_settings.translation_model_id(), "opus-mt-id-en-ct2-int8");
         assert!(!id_settings.model_id.is_empty());
         let _ = std::fs::remove_dir_all(&dir);

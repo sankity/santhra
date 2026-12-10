@@ -362,23 +362,6 @@ fn screen_captions(s: &State, theme: &tok::Theme) -> El {
         button,
     ];
 
-    if !s.partial.is_empty() {
-        content.push(
-            text(s.partial.clone())
-                .font(type_::BODY)
-                .color(theme.text)
-                .wrap_anywhere(),
-        );
-    }
-    if let Some(translation) = &s.partial_translation {
-        content.push(
-            text(translation.clone())
-                .font(type_::BODY)
-                .color(theme.text_secondary)
-                .wrap_anywhere(),
-        );
-    }
-
     let start = s.finals.len().saturating_sub(8);
     for line in &s.finals[start..] {
         content.push(
@@ -395,6 +378,24 @@ fn screen_captions(s: &State, theme: &tok::Theme) -> El {
                     .wrap_anywhere(),
             );
         }
+    }
+
+    // The live partial stays pinned below the finals, like a running caption line.
+    if !s.partial.is_empty() {
+        content.push(
+            text(s.partial.clone())
+                .font(type_::BODY)
+                .color(theme.text)
+                .wrap_anywhere(),
+        );
+    }
+    if let Some(translation) = &s.partial_translation {
+        content.push(
+            text(translation.clone())
+                .font(type_::BODY)
+                .color(theme.text_secondary)
+                .wrap_anywhere(),
+        );
     }
 
     col().w_full().gap(10.0).children(content)

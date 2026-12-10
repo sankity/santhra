@@ -518,7 +518,7 @@ Bookmark; Export still renders the entire transcript. Session notes are edited i
 
 | Coupling | Impact | Disposition |
 |---|---|---|
-| `santhra-runtime::audio` has Linux (PipeWire), Windows (WASAPI) and Android (AudioPlaybackCapture adapter) backends | macOS compiles against the `unsupported` backend; the Android adapter, consent/FGS flow and a silent capture stream pass on the emulator (6.2), caption quality from real audio and opt-out sources still need a physical device | Phase 4–6 (SAN-21, SAN-11 capture) |
+| `santhra-runtime::audio` has Linux (PipeWire), Windows (WASAPI) and Android (AudioPlaybackCapture adapter) backends | macOS compiles against the `unsupported` backend; Android capture, captions and translation are verified on a physical device (Tecno Camon 40 Pro 5G), opt-out sources remain platform-silent by design | Phase 4–6 (SAN-21, SAN-11 capture) |
 | Windows backend captures an output device, not per-app streams | `App` targets resolve to the default sink | accepted; WASAPI classic has no per-app loopback |
 | Windows endpoint ids are machine-specific | a settings file copied from another PC points at a missing device → clear startup error | accepted |
 | `settings.rs` → `rune::Color`, `rune_kit::Hsv`, `santhra_runtime::Target`, `santhra_runtime::SessionOptions` | settings not reusable by CLI/Android | phase 5+, see Decisions |
@@ -731,6 +731,12 @@ live in `santhra-runtime`; `catalog`, `download` live in `santhra-models`.
     TOML subset under the data root; history and export reuse `santhra-transcript`
     unchanged, with exports written to `filesDir/santhra/exports/`. Emulator verification
     covers consent, the foreground service and a silent stream plus an in-process CT2
-    translation; caption quality from real audio and opt-out sources still need a device.
+    translation. Device verification (Tecno Camon 40 Pro 5G, Android 16) caught two things
+    the emulator masked: the `AudioRecord` must be explicitly started with
+    `startRecording()` (the emulator's audio stack tolerated reads without it; real
+    hardware returns ERROR_INVALID_OPERATION), and playback capture stops delivering
+    frames while nothing plays, so VAD endpointing waits for the next sound. Live
+    translations are now also persisted (`Storage::set_segment_translation`); previously
+    they were display-only on every platform.
 
 
