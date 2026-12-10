@@ -265,7 +265,8 @@ No compositor window rule is needed on layer-shell compositors.
 The UI is Rust/Rune; Kotlin only hosts it (`MainActivity : RuneActivity` plus the
 `com.sankity.santhra.audio.SystemAudio` capture contract and its mediaProjection
 foreground service). Phase 6.2 ships playback capture with live captions, on-demand
-model downloads, transcript history with export, and on-device EN↔ID translation.
+model downloads, transcript history with export, and on-device EN↔ID translation
+(experimental and off by default, like on desktop).
 Tapping **Start** asks for `RECORD_AUDIO`, then shows the system screen-capture
 consent (pinned to the entire display on Android 14+); anything the speakers play
 that allows capture is transcribed locally. Apps can opt out of capture

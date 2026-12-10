@@ -88,8 +88,8 @@ pub fn t(lang: Lang, key: &str) -> &'static str {
             Lang::Id => "Simpan transkrip ke riwayat",
         },
         (_, "translation") => match lang {
-            Lang::En => "Translate captions",
-            Lang::Id => "Terjemahkan teks",
+            Lang::En => "Translate captions (experimental)",
+            Lang::Id => "Terjemahkan teks (eksperimental)",
         },
         (_, "diagnostics") => match lang {
             Lang::En => "Diagnostics",
