@@ -9,9 +9,10 @@ documentation is in `README.md`. This is the only developer document.
 |---|---:|---|---|---|---:|
 | `santhra-models` | 1696 | Modules `catalog` + `download` + `device`: catalog with RAM estimates, language metadata, language-ID/VAD helpers, device probe + model-fit recommendations, data-dir resolution, SHA256 verification, HTTPS downloads (`download_all`, `Progress`) | `santhra-runtime`, `santhra-transcript`, CLI, desktop | `anyhow`, `sha2`, `ureq` | 19 |
 | `santhra-transcript` | 1973 | Modules `caption`, `domain`, `export`, `storage`: timed captions + translation fields, transcript types, `Storage`/FTS5, 5 export formats | `santhra-runtime`, CLI, desktop | `santhra-models`, `serde`, `serde_json`, `rusqlite` (bundled) | 39 |
-| `santhra-runtime` | 4766 | Modules `audio`, `asr`, `language_id`, `preset`, `vad`, `session`, `translation`: Audio Core boundary (`AudioBackend`, `AudioCapabilities`, `AudioFormat`, `AudioSourceInfo`) over PipeWire (Linux), WASAPI loopback (Windows) and AudioPlaybackCapture (Android) backends, sherpa-onnx ASR, start-of-session language detection, recognition presets (knobs + model tier), Silero VAD endpointing, translation queue/sidecar client, session threading, `Session`, `SessionOptions`, `Message` | CLI, desktop | `santhra-models`, `santhra-transcript`, `pipewire` (Linux), `windows` (Windows), `jni`/`ndk-context` (Android), `sherpa-onnx` | 59 |
+| `santhra-runtime` | 4766 | Modules `audio`, `asr`, `language_id`, `preset`, `vad`, `session`, `translation`: Audio Core boundary (`AudioBackend`, `AudioCapabilities`, `AudioFormat`, `AudioSourceInfo`) over PipeWire (Linux), WASAPI loopback (Windows) and AudioPlaybackCapture (Android) backends, sherpa-onnx ASR, start-of-session language detection, recognition presets (knobs + model tier), Silero VAD endpointing, translation queue/sidecar client, session threading, `Session`, `SessionOptions`, `Message` | CLI, desktop | `santhra-models`, `santhra-transcript`, `pipewire` (Linux), `windows` (Windows), `jni` (Android), `sherpa-onnx` | 59 |
 | `santhra-cli` | 951 | `live` (with `--no-save`, `--auto-language`, `--vad`, `--preset`), `transcribe`, `transcribe-batch` (timing + streaming fields), `models *` (RAM + device fit), `history list`, `export` | end users | all three crates, `clap`, `serde_json` | via scripts |
 | `santhra-desktop` | 4877 | Rune UI, settings, recognition presets, device-fit warnings, overlay, pickers, history/search, export/copy, edit/bookmark/selection/notes, tray + close-to-tray, global shortcuts, notifications, launch-at-login | end users | all three crates, `rune` (`native-file-dialog`), `rune-kit`, `rune-notify`, `toml` | 27 |
+| `santhra-android` | 330 | Rune shell (`MainActivity`, `android_main!`) and a core self-test: catalog, device probe, SQLite history, audio backend, JNI host probe, Silero VAD inference | Android APK | all three crates, `rune`, `jni` (Android) | 2 |
 
 The former nine crates are now internal modules: `caption`, `domain`, `export`, `storage`, `audio`,
 `asr`, `download`, `session`. Public types are re-exported at each crate root, so call sites keep
@@ -109,9 +110,9 @@ Platform-specific dependencies:
 |---|---|---|
 | `pipewire` / `pipewire-sys` | Linux only | bindgen at build time |
 | `windows` | Windows only | WASAPI loopback via `windows-rs` 0.62 |
-| `jni`, `ndk-context` | Android only | JNI bridge to the Android host shell |
+| `jni` | Android only | JNI bridge to the Android host shell |
 | `pactl` | Linux runtime | app enumeration; missing binary → notice, sinks still listed |
-| `rune`, `rune-kit` | desktop only | git rev `dd91cc3`; desktop links `-lxkbcommon` |
+| `rune`, `rune-kit` | desktop only | git rev `afd6ec0`; desktop links `-lxkbcommon` |
 | `sherpa-onnx-sys` | all ASR consumers | downloads native libs into `target/sherpa-onnx-prebuilt` |
 | `ureq` | `santhra-models::download` | HTTPS model downloads |
 
@@ -139,7 +140,7 @@ boundaries remain as modules.
 
 Verified against `Cargo.lock` and `apps/desktop/Cargo.toml`; later phases reuse these APIs.
 
-### Rune `rune` / `rune-kit` rev `dd91cc3`
+### Rune `rune` / `rune-kit` rev `afd6ec0`
 
 | Capability | API | Used | Phase |
 |---|---|---|---|
@@ -150,6 +151,7 @@ Verified against `Cargo.lock` and `apps/desktop/Cargo.toml`; later phases reuse 
 | Global shortcuts | `El::global_shortcut`, `global_shortcut_named` | no | 5 |
 | Notifications / i18n | `rune-notify`, `rune-i18n` (separate crates, same rev) | yes (notify 5.1, i18n 5.3) | 5 |
 | List virtualization | `El::virtualize`, `El::virtual_rows`, `El::virtual_items` | yes (transcript segments) | 1.3 |
+| Android host | `rune::android_main!`, `dev.rune.RuneActivity`/`RuneView`, `LayerHost` over `ANativeWindow` | yes (`apps/android`) | 6 |
 
 Caveats: `drag_resize_window` is ignored in overlays; `OverlayHandle::resize` works
 programmatically. Wayland layer-shell overlays cannot be dragged natively (`.window_drag()` is
@@ -158,7 +160,8 @@ caption block at an absolute `[x, y]` inside it: dragging and the corner grip ch
 position and size, and the surface never moves, so pointer deltas stay exact. Position and size
 are persisted (`overlay_pos`, `overlay_height`). Without layer-shell (GNOME) the overlay degrades
 to a plain toplevel whose `placement`, `always_on_top` and `click_through` capabilities report
-`Unsupported`. No verified Rune UI path for Android exists in this rev.
+`Unsupported`. Rune also ships the Android host (`dev.rune.RuneActivity`/`RuneView`); `apps/android`
+uses it since 6.1.
 
 ### sherpa-onnx 2.0.3
 
@@ -515,7 +518,7 @@ Bookmark; Export still renders the entire transcript. Session notes are edited i
 
 | Coupling | Impact | Disposition |
 |---|---|---|
-| `santhra-runtime::audio` has Linux (PipeWire), Windows (WASAPI) and Android (AudioPlaybackCapture adapter) backends | macOS compiles against the `unsupported` backend; Android has no app host in this repo yet, so the adapter is compile-checked but not device-tested | Phase 4–6 (SAN-21, SAN-11 host) |
+| `santhra-runtime::audio` has Linux (PipeWire), Windows (WASAPI) and Android (AudioPlaybackCapture adapter) backends | macOS compiles against the `unsupported` backend; the Android adapter and JNI host probe pass in the 6.1 self-test on the emulator, real capture is not device-tested until 6.2 | Phase 4–6 (SAN-21, SAN-11 capture) |
 | Windows backend captures an output device, not per-app streams | `App` targets resolve to the default sink | accepted; WASAPI classic has no per-app loopback |
 | Windows endpoint ids are machine-specific | a settings file copied from another PC points at a missing device → clear startup error | accepted |
 | `settings.rs` → `rune::Color`, `rune_kit::Hsv`, `santhra_runtime::Target`, `santhra_runtime::SessionOptions` | settings not reusable by CLI/Android | phase 5+, see Decisions |
@@ -654,16 +657,18 @@ live in `santhra-runtime`; `catalog`, `download` live in `santhra-models`.
     `RECORD_AUDIO`, the `MediaProjection` consent prompt, the `mediaProjection` foreground
     service and the `AudioRecord`; Rust owns the blocking read loop, i16 downmix/resample via
     `audio/convert.rs`, the bounded queue and `dropped`. The host contract is
-    `dev.santhra.audio.SystemAudio` with `acquire()`, `sampleRate()`, `channelCount()` and
-    `release()`. `sources()` exposes one `Target::Default` ("System playback") because
-    playback capture has no device or per-app selection. Platform limits are inherent:
-    only `USAGE_MEDIA`/`GAME`/`UNKNOWN`, source apps may opt out (`ALLOW_CAPTURE_BY_NONE`),
-    DRM/protected content may be excluded, capture needs the same user profile, and the
-    projection can be stopped by the user or system at any time (`onStop` → `release()`;
-    `AudioRecord.read` then fails and the stream closes for session recovery). The
-    `android-check` CI job is not added; local `cargo check --target aarch64-linux-android`
-    with the NDK covers compilation until a host app exists. Battery measurement and
-    device-level tests wait for Phase 6.
+    `com.sankity.santhra.audio.SystemAudio` with `acquire()`, `sampleRate()`, `channelCount()`
+    and `release()`. `sources()` exposes one `Target::Default` ("System playback") because
+    playback capture has no device or per-app selection. `ndk_context` was never initialized by
+    Rune and `FindClass` from a Rust thread uses the system loader, so the shell calls
+    `audio::init_host` from `MainActivity.initCore`; the runtime caches the Activity
+    `ClassLoader` and resolves the host class through `LoaderContext::Loader` on the capture
+    thread. `probe_host()` exercises the same path in the 6.1 self-test. Platform limits are
+    inherent: only `USAGE_MEDIA`/`GAME`/`UNKNOWN`, source apps may opt out
+    (`ALLOW_CAPTURE_BY_NONE`), DRM/protected content may be excluded, capture needs the same
+    user profile, and the projection can be stopped by the user or system at any time
+    (`onStop` → `release()`; `AudioRecord.read` then fails and the stream closes for session
+    recovery). Battery measurement and device-level capture tests wait for Phase 6.2.
 17. **Desktop system integration (Phase 5.1).** The main window is an `App` wrapped by
     `WindowSpec::from_app`, because tray, `keep_running`, close interception and global
     shortcuts are `App`-level hooks. Close hides the window and defers the close only while a
@@ -681,5 +686,26 @@ live in `santhra-runtime`; `catalog`, `download` live in `santhra-models`.
     before the compositor is called). Notifications go through `rune-notify` on a background
     thread (first Linux post can take ~2.5 s), are deduplicated by event id, and are skipped
     while the window is focused.
+18. **Android host and core API (Phase 6.1).** The app is Rust and Rune: one `App` in
+    `apps/android`; Kotlin is only the host Rune requires (`MainActivity : RuneActivity`) plus
+    the `SystemAudio` capture contract. No Compose or Kotlin UI. Core is called in-process as
+    the same three crates, so there is no UniFFI layer and no Kotlin binding to maintain; JNI is
+    limited to `MainActivity.initCore(filesDir, cacheDir)` and the audio host. Storage moves to
+    `filesDir/santhra` through `santhra_models::set_data_root` (first call wins), which also
+    redirects `santhra_transcript::db_path`; no desktop path is touched. `initCore` runs before
+    `super.onCreate`: `RuneView`'s constructor starts the Rust `init`, which already reads the
+    data root for the first view. The engine test runs on `rune::Latest`, so downloads and
+    sherpa work never block the UI thread.
+    The APK is built without Gradle (`scripts/android.sh`: cargo, `kotlinc`, `d8`, `aapt2`,
+    `zipalign`, `apksigner`), compiling Rune's Kotlin host from the pinned cargo checkout.
+    `aapt2 merge` never runs, so debug builds pass `--debug-mode` explicitly; debug cdylibs are
+    copy-stripped (700 MB → 150 MB) and the unstripped binary stays in `target/` for
+    symbolication. Kotlin 2.5 output crashes `d8` 9.2, so the script's documented toolchain is
+    `kotlinc` 2.4. All `jniLibs/<abi>/*.so` from `sherpa-onnx-sys` (c-api, cxx-api, jni,
+    onnxruntime) ship inside `lib/<abi>/` and must be 16 KB aligned. On the emulator use
+    `-gpu host`: `swiftshader_indirect` creates the wgpu Vulkan instances but never presents a
+    frame (black window, input ANR), and live rotation corrupts the surface under gfxstream
+    while a fresh launch lays out landscape correctly. 6.1 ships the shell and a self-test
+    screen; capture, captions, model UI and translation stay in 6.2.
 
 

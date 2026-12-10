@@ -1,9 +1,10 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, OnceLock, mpsc};
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
-use jni::objects::{Global, JObject};
+use jni::objects::{Global, JClass, JClassLoader, JObject};
+use jni::refs::LoaderContext;
 use jni::strings::JNIString;
 use jni::sys::jint;
 use jni::{Env, JValue, JavaVM, jni_sig, jni_str};
@@ -15,11 +16,54 @@ use super::{AudioSource, AudioStream, Target};
 /// Host class provided by the Android app shell (Phase 6). It owns the
 /// MediaProjection consent flow, the `mediaProjection` foreground service and the
 /// `AudioRecord`; the methods are documented in docs/ARCHITECTURE.md.
-const HOST_CLASS: &str = "dev/santhra/audio/SystemAudio";
+const HOST_CLASS: &jni::strings::JNIStr = jni_str!("com.sankity.santhra.audio.SystemAudio");
 const READY_TIMEOUT: Duration = Duration::from_secs(5);
 /// 100 ms at 16 kHz: the same block the capture pipeline feeds to ASR.
 const READ_SAMPLES: usize = 1_600;
 const RECORD_STATE_INITIALIZED: jint = 1;
+
+/// JVM plus the Activity class loader. Rune's host library never initializes
+/// `ndk_context`, and `FindClass` from a Rust thread uses the system loader and
+/// cannot see app classes, so the shell registers its loader explicitly.
+struct Host {
+    vm: JavaVM,
+    loader: Global<JClassLoader<'static>>,
+}
+
+static HOST: OnceLock<Host> = OnceLock::new();
+
+/// Called once by the app shell, from a native method so the Activity class
+/// loader is available.
+pub fn init_host(env: &mut Env, loader: JClassLoader) -> Result<()> {
+    let vm = env.get_java_vm()?;
+    let loader = env.new_global_ref(loader)?;
+    let _ = HOST.set(Host { vm, loader });
+    Ok(())
+}
+
+impl Host {
+    fn class<'local>(&self, env: &mut Env<'local>) -> Result<JClass<'local>> {
+        LoaderContext::Loader(&self.loader)
+            .load_class(env, HOST_CLASS, false)
+            .map_err(|err| anyhow!("load {HOST_CLASS}: {err}"))
+    }
+
+    fn with_env<T>(&self, f: impl FnOnce(&mut Env, &Host) -> Result<T>) -> Result<T> {
+        self.vm.attach_current_thread(|env| f(env, self))
+    }
+}
+
+/// Self-test hook: proves a Rust thread can resolve and call the host class.
+pub fn probe_host() -> Result<String> {
+    let host = HOST
+        .get()
+        .ok_or_else(|| anyhow!("android audio host is not initialized"))?;
+    host.with_env(|env, host| {
+        let rate = static_int(env, host, "sampleRate")?;
+        let channels = static_int(env, host, "channelCount")?;
+        Ok(format!("{rate} Hz, {channels} ch"))
+    })
+}
 
 pub struct Android;
 
@@ -71,12 +115,13 @@ fn capture_loop(
     stop: Arc<AtomicBool>,
     ready: mpsc::Sender<Result<(), String>>,
 ) -> Result<()> {
-    let context = ndk_context::android_context();
-    let vm = unsafe { JavaVM::from_raw(context.vm().cast()) };
-    vm.attach_current_thread(|env| -> Result<()> {
-        let record = acquire(env)?;
-        let rate = static_int(env, "sampleRate")? as u32;
-        let channels = static_int(env, "channelCount")? as u16;
+    let host = HOST
+        .get()
+        .ok_or_else(|| anyhow!("android audio host is not initialized"))?;
+    host.with_env(|env, host| {
+        let record = acquire(env, host)?;
+        let rate = static_int(env, host, "sampleRate")? as u32;
+        let channels = static_int(env, host, "channelCount")? as u16;
         let state = env
             .call_method(record.as_obj(), jni_str!("getState"), jni_sig!("()I"), &[])?
             .i()
@@ -134,14 +179,14 @@ fn capture_loop(
             Ok(())
         })();
 
-        let class = env.find_class(JNIString::from(HOST_CLASS))?;
+        let class = host.class(env)?;
         let _ = env.call_static_method(class, jni_str!("release"), jni_sig!("()V"), &[]);
         outcome
     })
 }
 
-fn acquire(env: &mut Env) -> Result<Global<JObject<'static>>> {
-    let class = env.find_class(JNIString::from(HOST_CLASS))?;
+fn acquire(env: &mut Env, host: &Host) -> Result<Global<JObject<'static>>> {
+    let class = host.class(env)?;
     let record = env
         .call_static_method(
             class,
@@ -160,8 +205,8 @@ fn acquire(env: &mut Env) -> Result<Global<JObject<'static>>> {
     Ok(env.new_global_ref(record)?)
 }
 
-fn static_int(env: &mut Env, name: &str) -> Result<jint> {
-    let class = env.find_class(JNIString::from(HOST_CLASS))?;
+fn static_int(env: &mut Env, host: &Host, name: &str) -> Result<jint> {
+    let class = host.class(env)?;
     env.call_static_method(class, JNIString::from(name), jni_sig!("()I"), &[])?
         .i()
         .map_err(|err| anyhow!("SystemAudio.{name}: {err}"))

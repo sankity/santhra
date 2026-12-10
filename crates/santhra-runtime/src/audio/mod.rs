@@ -8,6 +8,8 @@ mod core;
 
 #[cfg(target_os = "android")]
 mod android;
+#[cfg(target_os = "android")]
+pub use self::android::{init_host, probe_host};
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "android")))]

@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "apps/android",
     "apps/cli",
     "apps/desktop",
     "apps/translate",
@@ -18,12 +19,12 @@ version = "0.1.0"
 # Cargo does not inherit a dependency's [patch] table. Keep wgpu/naga/wgpu-hal at
 # 30.0.1 in Cargo.lock; 30.0.2 makes these vendored patches unused.
 [patch.crates-io]
-winit = { git = "https://github.com/anomalyco/rune", rev = "dd91cc3965d541d1f12be692bf5049d39bb1aee4" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "dd91cc3965d541d1f12be692bf5049d39bb1aee4" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "dd91cc3965d541d1f12be692bf5049d39bb1aee4" }
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "dd91cc3965d541d1f12be692bf5049d39bb1aee4" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "dd91cc3965d541d1f12be692bf5049d39bb1aee4" }
-accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "dd91cc3965d541d1f12be692bf5049d39bb1aee4" }
-accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "dd91cc3965d541d1f12be692bf5049d39bb1aee4" }
-accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "dd91cc3965d541d1f12be692bf5049d39bb1aee4" }
-accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "dd91cc3965d541d1f12be692bf5049d39bb1aee4" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "afd6ec07e892747bbc90e80b55fab338f8ec15ee" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "afd6ec07e892747bbc90e80b55fab338f8ec15ee" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "afd6ec07e892747bbc90e80b55fab338f8ec15ee" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "afd6ec07e892747bbc90e80b55fab338f8ec15ee" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "afd6ec07e892747bbc90e80b55fab338f8ec15ee" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "afd6ec07e892747bbc90e80b55fab338f8ec15ee" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "afd6ec07e892747bbc90e80b55fab338f8ec15ee" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "afd6ec07e892747bbc90e80b55fab338f8ec15ee" }
+accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "afd6ec07e892747bbc90e80b55fab338f8ec15ee" }

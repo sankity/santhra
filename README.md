@@ -4,9 +4,9 @@ Offline live captions for system audio on Linux and Windows, built with PipeWire
 sherpa-onnx. Santhra captures what your speakers play — no virtual microphone, no cloud service
 — and turns it into streaming captions in a terminal or a desktop window.
 
-Linux and Windows system audio are supported; macOS and Android are planned, and microphone
-capture is not implemented yet. Android has an audio backend adapter but no Android app shell
-in this repository yet.
+Linux and Windows system audio are supported; macOS is planned. Android has a Rust/Rune app
+shell in `apps/android` that currently runs a core self-test; playback capture and the caption
+UI land in Phase 6.2. Microphone capture is not implemented yet.
 
 ## Features
 
@@ -36,10 +36,12 @@ in this repository yet.
   sandbox the app needs `--socket=pulseaudio` to reach PipeWire/PulseAudio.
 - Windows needs no extra packages: system audio is captured with WASAPI loopback from an output
   device. There is no per-application capture and no microphone capture yet.
-- Android is not a runnable target in this repository yet: `santhra-runtime` has the
-  AudioPlaybackCapture adapter, but an Android host app must provide `RECORD_AUDIO`, the
-  MediaProjection consent prompt, a `mediaProjection` foreground service and the `AudioRecord`
-  (see `docs/ARCHITECTURE.md`). Only media/game playback that allows capture can be recorded.
+- Android: Android SDK (`ANDROID_HOME`) with build-tools, Android NDK, `kotlinc` 2.4 (Kotlin 2.5
+  trips `d8` 9.2), and the Rust targets `aarch64-linux-android` + `x86_64-linux-android`.
+  `scripts/android.sh` finds all of it and the sherpa-onnx JNI libs. The AudioPlaybackCapture host still
+  needs `RECORD_AUDIO`, the MediaProjection consent prompt, a `mediaProjection` foreground
+  service and the `AudioRecord` (Phase 6.2, see `docs/ARCHITECTURE.md`). Only media/game
+  playback that allows capture can be recorded.
 - Internet on the first build only: `sherpa-onnx-sys` downloads prebuilt native libraries and
   the speech model is fetched separately.
 
@@ -257,6 +259,39 @@ drag is off.
 Without layer-shell (GNOME) Rune falls back to an undecorated toplevel: the overlay still shows
 and updates, but placement, always-on-top and click-through report as unsupported in Settings.
 No compositor window rule is needed on layer-shell compositors.
+
+### Android
+
+The UI is Rust/Rune; Kotlin only hosts it (`MainActivity : RuneActivity` plus the
+`com.sankity.santhra.audio.SystemAudio` capture contract). Phase 6.1 ships a diagnostics screen
+that calls the model catalog, device probe, SQLite history and audio backend, and a button that
+downloads and runs the 212 KB Silero VAD model.
+
+```bash
+export ANDROID_HOME=$HOME/Android/Sdk
+rustup target add aarch64-linux-android x86_64-linux-android
+scripts/android.sh --abi x86_64                          # APK in target/android/x86_64/
+scripts/android.sh --abi x86_64 --install                 # build, adb install -r, launch
+scripts/android.sh --abi arm64-v8a --release --build-only # device build
+```
+
+The app stores models and the history database in its private `filesDir/santhra`, not in a
+desktop path: `MainActivity` bootstraps core before `super.onCreate`, because Rune builds its
+first view (and reads the data root) from `RuneView`'s constructor. Rune's Kotlin host is
+compiled from the pinned cargo checkout, so no Gradle project is required until 6.4. Package
+`com.sankity.santhra`, minSdk 26, target 35.
+
+The script builds without Gradle: `cargo`, `kotlinc`, `d8`, `aapt2`, `zipalign`, `apksigner` and
+Python's `zipfile`. Debug builds get `android:debuggable` and a stripped copy of the cdylib
+(the unstripped 700 MB binary stays in `target/`); the APK ships every sherpa-onnx
+`jniLibs/<abi>/*.so` and checks that each is 16 KB aligned.
+
+Emulator notes: use `-gpu host`. Under `swiftshader_indirect` Rune's Vulkan surface never
+presents on this image (black screen, input ANR); live rotation is also corrupted under
+gfxstream, while a fresh launch lays out landscape correctly. Both need checking on hardware.
+
+`Run engine test` downloads the Silero VAD model over HTTPS and runs it through the bundled
+sherpa-onnx runtime on a background thread, so a slow network never blocks the UI.
 
 ## Models and licenses
 

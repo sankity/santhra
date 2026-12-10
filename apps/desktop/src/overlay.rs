@@ -21,7 +21,7 @@ pub struct Status {
     pub failure: Option<String>,
 }
 
-pub fn configured(settings: &Settings) -> rune::ConfiguredOverlay<State> {
+pub fn configured(settings: &Settings) -> rune::OverlaySpec<State> {
     OverlaySpec::new(
         "santhra-captions",
         (settings.overlay_width, settings.overlay_height),

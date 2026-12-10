@@ -761,7 +761,7 @@ fn transcript_body(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
                     .on_choose(|s: &mut State, label, tx| begin_export(s, label, tx))
                     .build(kit, overlays),
                 )
-                .child(Button::new("Copy all").on_press_tx(copy_all).build(kit))
+                .child(Button::new("Copy all").on_press(copy_all).build(kit))
                 .child(
                     Checkbox::new(all_selected)
                         .label("Select all")
@@ -770,7 +770,7 @@ fn transcript_body(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
                 )
                 .child(
                     Button::new("Copy selected")
-                        .on_press_tx(copy_selected)
+                        .on_press(copy_selected)
                         .build(kit),
                 )
                 .child(
@@ -995,7 +995,7 @@ fn transcript_body(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
                         let copy_text = seg.source_text.clone();
                         IconButton::new(&glyphs::COPY)
                             .label("Copy segment text")
-                            .on_press_tx(move |_: &mut State, tx: &mut Tx| {
+                            .on_press(move |_: &mut State, tx: &mut Tx| {
                                 tx.copy(copy_text.clone());
                             })
                             .build(&kit)

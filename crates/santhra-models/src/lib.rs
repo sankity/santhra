@@ -875,7 +875,18 @@ fn installed(entry: &'static ModelEntry) -> Option<PathBuf> {
     files_present(entry, &dir).then_some(dir)
 }
 
+static DATA_ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Point storage at a platform-specific directory (the Android app's `filesDir`).
+/// The first call wins; later calls are ignored so activity recreation is harmless.
+pub fn set_data_root(path: impl Into<PathBuf>) {
+    let _ = DATA_ROOT.set(path.into());
+}
+
 pub fn data_root() -> PathBuf {
+    if let Some(root) = DATA_ROOT.get() {
+        return root.clone();
+    }
     let base = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())

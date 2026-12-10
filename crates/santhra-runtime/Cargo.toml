@@ -29,4 +29,3 @@ windows = { version = "0.62", features = [
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.22"
-ndk-context = "0.1"
