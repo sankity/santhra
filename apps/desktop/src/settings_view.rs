@@ -19,6 +19,7 @@ fn body(kit: &Kit, content: El) -> El {
         .key("settings-body")
         .grow(1.0)
         .w_full()
+        .max_w(920.0)
         .min_h(0.0)
         .px(24.0)
         .pb(24.0)
@@ -1281,7 +1282,7 @@ pub(crate) fn about_body(kit: &Kit) -> El {
         .title(crate::i18n::t!("nav_about"), None)
         .child(
             text(crate::i18n::t!("app_name"))
-                .font(kit.ty.body_medium)
+                .font(kit.ty.ui_medium)
                 .color(kit.c.text_base),
         )
         .child(

@@ -479,6 +479,7 @@ pub fn history_body(s: &State, kit: &Kit, overlays: &mut Vec<El>, narrow: bool) 
             .key("history-body")
             .grow(1.0)
             .w_full()
+            .max_w(920.0)
             .min_h(0.0)
             .px(24.0)
             .pb(24.0)
@@ -516,9 +517,9 @@ pub fn history_body(s: &State, kit: &Kit, overlays: &mut Vec<El>, narrow: bool) 
                 .grow(1.0)
                 .center()
                 .child(
-                    text("Select a transcript")
-                        .font(kit.ty.body)
-                        .color(kit.c.text_muted),
+                    text(crate::i18n::t!("select_transcript"))
+                        .font(kit.ty.ui_medium)
+                        .color(kit.c.text_base),
                 )
         };
         SplitPane::new(SplitAxis::Horizontal, s.history.split_ratio, first, second)
@@ -603,7 +604,7 @@ fn list_view(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
     })
     .build(kit, overlays);
 
-    let mut content = col().w_full().gap(14.0).child(search).child(
+    let mut content = col().w_full().gap(16.0).child(search).child(
         row()
             .gap(12.0)
             .center_y()
@@ -628,7 +629,7 @@ fn list_view(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
                 .center_y()
                 .child(Loader::new().size(14.0).color(kit.c.text_muted).build(kit))
                 .child(
-                    text("Loading history…")
+                    text(crate::i18n::t!("history_loading"))
                         .font(kit.ty.small)
                         .color(kit.c.text_muted),
                 ),
@@ -637,12 +638,12 @@ fn list_view(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
     if s.history.sessions.is_empty() && s.history.error.is_none() && !s.history.dirty {
         return content
             .child(
-                text("No transcripts yet.")
-                    .font(kit.ty.body)
-                    .color(kit.c.text_muted),
+                text(crate::i18n::t!("history_empty_title"))
+                    .font(kit.ty.ui_medium)
+                    .color(kit.c.text_base),
             )
             .child(
-                text("Start a session to record one.")
+                text(crate::i18n::t!("history_empty_hint"))
                     .font(kit.ty.small)
                     .color(kit.c.text_faint),
             );
@@ -716,7 +717,7 @@ fn transcript_body(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
         el()
     };
 
-    let mut header = col().w_full().gap(6.0).child(
+    let mut header = col().w_full().gap(8.0).child(
         row().gap(8.0).center_y().flex_wrap().child(
             Button::new("Back")
                 .on_press(|s: &mut State| s.history.open = None)
@@ -744,7 +745,7 @@ fn transcript_body(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
                 .gap(8.0)
                 .center_y()
                 .flex_wrap()
-                .child(text(title).font(kit.ty.body_medium).color(kit.c.text_base))
+                .child(text(title).font(kit.ty.ui_medium).color(kit.c.text_base))
                 .child(
                     Select::new(
                         "export-format",

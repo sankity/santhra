@@ -609,7 +609,7 @@ pub fn view_main(s: &State, cx: &mut Cx<State>) -> El {
         Section::About => crate::settings_view::about_body(&kit),
     };
 
-    let toolbar = header(s, &kit, running, failed);
+    let toolbar = header(s, &kit, running, failed, narrow);
     let sidebar_el = sidebar(s, &kit, &settings, model_ok);
 
     let shell = SplitView::new(content)
@@ -636,7 +636,7 @@ pub fn view_main(s: &State, cx: &mut Cx<State>) -> El {
     })
 }
 
-fn header(s: &State, kit: &Kit, running: bool, failed: bool) -> Toolbar {
+fn header(s: &State, kit: &Kit, running: bool, failed: bool, narrow: bool) -> Toolbar {
     let status_indicator = if running {
         Loader::new()
             .size(14.0)
@@ -658,7 +658,7 @@ fn header(s: &State, kit: &Kit, running: bool, failed: bool) -> Toolbar {
             .min_w(0.0)
             .truncate(),
     );
-    Toolbar::new()
+    let toolbar = Toolbar::new()
         .leading(
             row()
                 .gap(8.0)
@@ -681,8 +681,12 @@ fn header(s: &State, kit: &Kit, running: bool, failed: bool) -> Toolbar {
                         .build(kit),
                 ),
         )
-        .title(section_title(s.section))
-        .trailing(status)
+        .trailing(status);
+    if narrow {
+        toolbar
+    } else {
+        toolbar.title(section_title(s.section))
+    }
 }
 
 fn section_title(section: Section) -> &'static str {
@@ -700,27 +704,19 @@ fn sidebar(s: &State, kit: &Kit, settings: &Settings, model_ok: bool) -> El {
         .label(crate::i18n::t!("overlay"))
         .on_toggle(toggle_overlay)
         .build(kit);
-    let footer = row()
-        .gap(8.0)
-        .center_y()
-        .child(
-            Badge::new(if model_ok {
-                crate::i18n::t!("ready_upper")
-            } else {
-                crate::i18n::t!("not_installed_upper")
-            })
-            .variant(if model_ok {
-                BadgeVariant::Accent
-            } else {
-                BadgeVariant::Neutral
-            })
-            .build(kit),
-        )
-        .child(
-            text(format!("v{}", env!("CARGO_PKG_VERSION")))
-                .font(kit.ty.small)
-                .color(kit.c.text_muted),
-        );
+    let footer = row().gap(8.0).center_y().child(
+        Badge::new(if model_ok {
+            crate::i18n::t!("ready_upper")
+        } else {
+            crate::i18n::t!("not_installed_upper")
+        })
+        .variant(if model_ok {
+            BadgeVariant::Accent
+        } else {
+            BadgeVariant::Neutral
+        })
+        .build(kit),
+    );
     Sidebar::new()
         .label(crate::i18n::t!("app_name"))
         .header(header)
@@ -786,7 +782,7 @@ fn nav_row(label: &str, icon: &'static Icon, section: Section, s: &State, kit: &
 
 fn captions_body(s: &State, shared: &Shared, settings: &Settings, kit: &Kit, narrow: bool) -> El {
     let snapshot = shared.snapshot.lock().unwrap().clone();
-    let mut captions = col().min_w(0.0).max_w(920.0).gap(10.0);
+    let mut captions = col().min_w(0.0).max_w(920.0).gap(12.0).px(24.0).pb(24.0);
     if snapshot.finals.is_empty() && snapshot.partial.is_empty() {
         let model_ok = shared.model_ok.load(Ordering::Relaxed);
         let running = s.session.is_some();
@@ -807,10 +803,9 @@ fn captions_body(s: &State, shared: &Shared, settings: &Settings, kit: &Kit, nar
             )
         };
         let mut empty = col()
-            .gap(10.0)
+            .gap(12.0)
             .items_start()
-            .px(24.0)
-            .child(text(title).font(kit.ty.body).color(kit.c.text_muted))
+            .child(text(title).font(kit.ty.ui_medium).color(kit.c.text_base))
             .child(text(hint).font(kit.ty.small).color(kit.c.text_muted));
         if !model_ok {
             empty = empty.child(
@@ -872,7 +867,6 @@ fn captions_body(s: &State, shared: &Shared, settings: &Settings, kit: &Kit, nar
     let mode_header = if settings.translation_enabled {
         row()
             .w_full()
-            .px(24.0)
             .pt(16.0)
             .pb(4.0)
             .gap(8.0)
@@ -1011,8 +1005,7 @@ fn caption_line(
                 .gap(8.0)
                 .items_start()
                 .child(original),
-        )
-        .px(24.0);
+        );
     }
     let line = match content.translated {
         Some(translated) if content.mode == CaptionMode::Both => {
@@ -1095,7 +1088,7 @@ fn caption_line(
                 .child(original),
         },
     };
-    with_stamp(line).px(24.0)
+    with_stamp(line)
 }
 
 pub fn start_download(id: &str) {

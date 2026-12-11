@@ -290,7 +290,7 @@ pub fn view_overlay(_: &State, _: &mut Cx<State>) -> El {
     let translated_mode =
         settings.translation_enabled && settings.caption_mode != CaptionMode::Original;
 
-    let mut body = col().w_full().min_w(0.0).padding(12.0).gap(6.0);
+    let mut body = col().w_full().min_w(0.0).padding(12.0).gap(8.0);
     let partial_shown = settings.show_partial && !snapshot.partial.is_empty();
     let finals = &snapshot.finals[final_range(
         settings.overlay_layout,
