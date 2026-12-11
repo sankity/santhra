@@ -46,8 +46,15 @@ object CaptionOverlay {
     const val EVENT_CLOSED = 1
     const val EVENT_TOUCH_THROUGH_ENABLED = 2
     const val EVENT_TOUCH_THROUGH_DISABLED = 3
+    const val EVENT_SHOWN = 4
 
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    @Volatile
+    private var visibleFlag: Boolean = false
+
+    @Volatile
+    private var touchThroughFlag: Boolean = false
 
     private var appCtx: Context? = null
     private var windowContext: Context? = null
@@ -79,6 +86,12 @@ object CaptionOverlay {
 
     @JvmStatic
     fun hasPermission(context: Context): Boolean = Settings.canDrawOverlays(context)
+
+    @JvmStatic
+    fun isVisible(): Boolean = visibleFlag
+
+    @JvmStatic
+    fun isTouchThrough(): Boolean = touchThroughFlag
 
     @JvmStatic
     fun requestPermission(activity: Activity) {
@@ -127,11 +140,14 @@ object CaptionOverlay {
             syncPermission(app)
             return
         }
+        visibleFlag = true
+        touchThroughFlag = touchThrough
         currentWaitingText = waitingText
         mainHandler.post {
             if (rootView != null) {
                 applyStyleLocked(app, fontSizeSp, maxLines, opacity, touchThrough, dark)
                 applyTextLocked(currentPrimary, currentSecondary, currentIsPartial)
+                ControlNotification.refresh(app)
                 return@post
             }
             try {
@@ -176,8 +192,11 @@ object CaptionOverlay {
                 applyStyleLocked(app, fontSizeSp, maxLines, opacity, touchThrough, dark)
                 applyTextLocked(currentPrimary, currentSecondary, currentIsPartial)
                 wm.addView(view, params)
+                visibleFlag = true
+                ControlNotification.refresh(app)
             } catch (_: Exception) {
                 cleanupViewsLocked()
+                ControlNotification.refresh(app)
             }
         }
     }
@@ -194,9 +213,18 @@ object CaptionOverlay {
     ) {
         val app = context.applicationContext
         appCtx = app
+        touchThroughFlag = touchThrough
+        currentTouchThrough = touchThrough
         currentWaitingText = waitingText
         mainHandler.post {
-            if (rootView == null) return@post
+            if (rootView == null) {
+                currentFontSizeSp = fontSizeSp.coerceIn(14f, 32f)
+                currentMaxLines = maxLines.coerceIn(1, 5)
+                currentOpacity = opacity.coerceIn(0.40f, 0.95f)
+                currentDark = dark
+                ControlNotification.refresh(app)
+                return@post
+            }
             val clampedLines = maxLines.coerceIn(1, 5)
             if (clampedLines != currentMaxLines && savedHeightPx != null) {
                 savedHeightPx = null
@@ -205,15 +233,80 @@ object CaptionOverlay {
             }
             applyStyleLocked(app, fontSizeSp, maxLines, opacity, touchThrough, dark)
             applyTextLocked(currentPrimary, currentSecondary, currentIsPartial)
+            ControlNotification.refresh(app)
         }
+    }
+
+    @JvmStatic
+    fun syncStyle(
+        context: Context,
+        fontSizeSp: Float,
+        maxLines: Int,
+        opacity: Float,
+        touchThrough: Boolean,
+        dark: Boolean,
+        waitingText: String,
+    ) {
+        val app = context.applicationContext
+        appCtx = app
+        currentFontSizeSp = fontSizeSp.coerceIn(14f, 32f)
+        currentOpacity = opacity.coerceIn(0.40f, 0.95f)
+        currentDark = dark
+        currentTouchThrough = touchThrough
+        touchThroughFlag = touchThrough
+        currentWaitingText = waitingText
+        val clampedLines = maxLines.coerceIn(1, 5)
+        mainHandler.post {
+            if (rootView != null) {
+                if (clampedLines != currentMaxLines && savedHeightPx != null) {
+                    savedHeightPx = null
+                    cardHeightPx = 0
+                    layoutParams?.height = WindowManager.LayoutParams.WRAP_CONTENT
+                }
+                applyStyleLocked(app, fontSizeSp, maxLines, opacity, touchThrough, dark)
+                applyTextLocked(currentPrimary, currentSecondary, currentIsPartial)
+            } else {
+                currentMaxLines = clampedLines
+            }
+            ControlNotification.refresh(app)
+        }
+    }
+
+    @JvmStatic
+    fun toggleVisible(context: Context) {
+        val app = context.applicationContext
+        appCtx = app
+        if (visibleFlag) {
+            hide()
+            notifyEvent(EVENT_CLOSED)
+        } else if (hasPermission(app)) {
+            show(
+                app,
+                currentFontSizeSp,
+                currentMaxLines,
+                currentOpacity,
+                touchThroughFlag,
+                currentDark,
+                currentWaitingText,
+            )
+            notifyEvent(EVENT_SHOWN)
+        }
+    }
+
+    @JvmStatic
+    fun toggleTouchThrough(context: Context) {
+        setTouchThrough(context, !touchThroughFlag)
     }
 
     @JvmStatic
     fun setTouchThrough(context: Context, enabled: Boolean) {
         val app = context.applicationContext
         appCtx = app
+        touchThroughFlag = enabled
+        currentTouchThrough = enabled
         mainHandler.post {
             currentTouchThrough = enabled
+            touchThroughFlag = enabled
             if (rootView != null) {
                 applyStyleLocked(
                     app,
@@ -225,6 +318,7 @@ object CaptionOverlay {
                 )
                 applyTextLocked(currentPrimary, currentSecondary, currentIsPartial)
             }
+            ControlNotification.refresh(app)
         }
         notifyEvent(if (enabled) EVENT_TOUCH_THROUGH_ENABLED else EVENT_TOUCH_THROUGH_DISABLED)
     }
@@ -242,8 +336,10 @@ object CaptionOverlay {
 
     @JvmStatic
     fun hide() {
+        visibleFlag = false
         mainHandler.post {
             cleanupViewsLocked()
+            appCtx?.let { ControlNotification.refresh(it) }
         }
     }
 
@@ -377,6 +473,7 @@ object CaptionOverlay {
                     currentDark,
                 )
                 applyTextLocked(currentPrimary, currentSecondary, currentIsPartial)
+                ControlNotification.refresh(app)
                 notifyEvent(EVENT_TOUCH_THROUGH_ENABLED)
             }
         }
@@ -395,6 +492,7 @@ object CaptionOverlay {
             }
             setOnClickListener {
                 cleanupViewsLocked()
+                appCtx?.let { ControlNotification.refresh(it) }
                 notifyEvent(EVENT_CLOSED)
             }
         }
@@ -611,6 +709,7 @@ object CaptionOverlay {
         currentOpacity = clampedOpacity
         currentDark = dark
         currentTouchThrough = touchThrough
+        touchThroughFlag = touchThrough
         currentMaxLines = clampedLines
 
         // Card fill & stroke adapt to light/dark preference; in touch-through mode Android S+
@@ -751,6 +850,7 @@ object CaptionOverlay {
                 }
             }
         }
+        visibleFlag = false
         rootView = null
         contentCol = null
         headerRow = null

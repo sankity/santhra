@@ -94,7 +94,10 @@ impl LiveSession {
             .spawn(move || {
                 let mut stop_sent = false;
                 loop {
-                    if !stop_sent && stop_bg.load(Ordering::Relaxed) {
+                    if !stop_sent
+                        && (stop_bg.load(Ordering::Relaxed)
+                            || REMOTE_STOP.swap(false, Ordering::Relaxed))
+                    {
                         session.request_stop();
                         stop_sent = true;
                     }
@@ -373,8 +376,8 @@ impl State {
             self.settings.overlay_max_lines.clamp(1, 5),
             Ordering::Relaxed,
         );
+        overlay::sync_style(&self.overlay_style());
         if self.overlay_visible {
-            let _ = overlay::update_style(&self.overlay_style());
             let (p, s, is_partial) = overlay::format_overlay_buffer(
                 &self.finals,
                 &self.partial,
@@ -498,9 +501,11 @@ pub(crate) fn format_session_date(created_at_ms: i64) -> String {
 static UI_WAKER: OnceLock<Mutex<Option<rune::Waker>>> = OnceLock::new();
 static CAPTURE_STATE: OnceLock<Mutex<Option<(i32, String)>>> = OnceLock::new();
 static OVERLAY_PERMISSION_EVENT: OnceLock<Mutex<Option<bool>>> = OnceLock::new();
-static OVERLAY_ACTION_EVENT: OnceLock<Mutex<Option<i32>>> = OnceLock::new();
+static OVERLAY_ACTION_EVENTS: OnceLock<Mutex<Vec<i32>>> = OnceLock::new();
 static OVERLAY_LIVE: AtomicBool = AtomicBool::new(false);
 static OVERLAY_MAX_LINES: AtomicUsize = AtomicUsize::new(2);
+static REMOTE_STOP: AtomicBool = AtomicBool::new(false);
+static REMOTE_START_PREPARING: AtomicBool = AtomicBool::new(false);
 static DESTROYED: AtomicBool = AtomicBool::new(false);
 
 fn wake_ui() {
@@ -519,8 +524,11 @@ fn take_overlay_permission_event() -> Option<bool> {
     OVERLAY_PERMISSION_EVENT.get()?.lock().unwrap().take()
 }
 
-fn take_overlay_action_event() -> Option<i32> {
-    OVERLAY_ACTION_EVENT.get()?.lock().unwrap().take()
+fn drain_overlay_action_events() -> Vec<i32> {
+    let Some(slot) = OVERLAY_ACTION_EVENTS.get() else {
+        return Vec::new();
+    };
+    std::mem::take(&mut *slot.lock().unwrap())
 }
 
 fn setup(s: &mut State, waker: rune::Waker) {
@@ -534,6 +542,8 @@ fn setup(s: &mut State, waker: rune::Waker) {
     s.detail_latest.set_waker(waker.clone());
     s.delete_session_latest.set_waker(waker.clone());
     s.export_latest.set_waker(waker);
+    overlay::sync_style(&s.overlay_style());
+    overlay::sync_notification(false);
 }
 
 /// Drains session messages, capture callbacks, navigation timers, toasts, and background results.
@@ -559,6 +569,20 @@ fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
         changed = true;
     }
 
+    if REMOTE_START_PREPARING.swap(false, Ordering::Relaxed)
+        && matches!(
+            s.capture,
+            CaptureState::Idle | CaptureState::Denied(_) | CaptureState::Failed(_)
+        )
+    {
+        s.capture = CaptureState::Preparing;
+        changed = true;
+    }
+
+    if s.session.is_none() {
+        REMOTE_STOP.store(false, Ordering::Relaxed);
+    }
+
     if let Some(granted) = take_overlay_permission_event() {
         let was_granted = s.overlay_permission;
         s.overlay_permission = granted;
@@ -570,29 +594,43 @@ fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
         } else if !granted && s.overlay_visible {
             s.hide_overlay(false);
         }
+        overlay::sync_style(&s.overlay_style());
         changed = true;
     }
 
-    if let Some(event) = take_overlay_action_event() {
+    for event in drain_overlay_action_events() {
         match event {
             1 => {
-                // Closed directly from the floating overlay card's × button.
+                // Closed directly from the floating overlay card or notification.
                 s.overlay_visible = false;
                 OVERLAY_LIVE.store(false, Ordering::Relaxed);
                 changed = true;
             }
             2 => {
-                // Locked (touch-through enabled) from the floating overlay card.
+                // Locked (touch-through enabled) from the floating overlay card or notification.
                 s.settings.overlay_touch_through = true;
                 let _ = s.settings.save();
                 s.sync_overlay_style();
                 changed = true;
             }
             3 => {
-                // Unlocked (touch-through disabled) from the foreground notification action.
+                // Unlocked (touch-through disabled) from the notification action.
                 s.settings.overlay_touch_through = false;
                 let _ = s.settings.save();
                 s.sync_overlay_style();
+                changed = true;
+            }
+            4 => {
+                // Shown from the notification action while in the background.
+                s.overlay_visible = true;
+                OVERLAY_LIVE.store(true, Ordering::Relaxed);
+                let (p, sec, is_partial) = overlay::format_overlay_buffer(
+                    &s.finals,
+                    &s.partial,
+                    s.partial_translation.as_deref(),
+                    s.settings.overlay_max_lines.max(12),
+                );
+                overlay::update_text(&p, &sec, is_partial);
                 changed = true;
             }
             _ => {}
@@ -628,6 +666,7 @@ fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
                 if s.settings.overlay_enabled && s.overlay_permission && !s.overlay_visible {
                     s.show_overlay_if_permitted(false);
                 }
+                overlay::sync_notification(true);
                 CaptureState::Recording
             }
             Err(err) => CaptureState::Failed(format!("{err:#}")),
@@ -759,6 +798,7 @@ fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
                 if s.overlay_visible {
                     overlay::update_text("", "", false);
                 }
+                overlay::sync_notification(false);
                 if s.history_state == HistoryState::Loaded {
                     s.history_state = HistoryState::NotLoaded;
                 }
@@ -770,6 +810,7 @@ fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
                 if s.overlay_visible {
                     overlay::update_text("", "", false);
                 }
+                overlay::sync_notification(false);
             }
             santhra_runtime::Message::Fallback { label } => {
                 s.push_toast(&label, None, false);
@@ -1078,7 +1119,7 @@ pub extern "system" fn Java_com_sankity_santhra_overlay_CaptionOverlay_nativeOve
         .resolve::<ThrowRuntimeExAndDefault>();
 }
 
-/// Called by `CaptionOverlay` when the user taps Close or Lock on the floating overlay card.
+/// Called by `CaptionOverlay` when the user taps Close, Lock, or toggles overlay from notification.
 ///
 /// # Safety
 /// JNI entry point; ART passes valid references.
@@ -1096,8 +1137,37 @@ pub extern "system" fn Java_com_sankity_santhra_overlay_CaptionOverlay_nativeOve
 
     unowned_env
         .with_env(|_| -> jni::errors::Result<()> {
-            let slot = OVERLAY_ACTION_EVENT.get_or_init(|| Mutex::new(None));
-            *slot.lock().unwrap() = Some(event);
+            let slot = OVERLAY_ACTION_EVENTS.get_or_init(|| Mutex::new(Vec::new()));
+            slot.lock().unwrap().push(event);
+            wake_ui();
+            Ok(())
+        })
+        .resolve::<ThrowRuntimeExAndDefault>();
+}
+
+/// Called by `ControlNotification` / `MainActivity` for Start/Stop listening notification controls.
+///
+/// # Safety
+/// JNI entry point; ART passes valid references.
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+#[allow(improper_ctypes_definitions)]
+pub extern "system" fn Java_com_sankity_santhra_overlay_ControlNotification_nativeControlAction<
+    'local,
+>(
+    mut unowned_env: jni::EnvUnowned<'local>,
+    _class: jni::objects::JObject<'local>,
+    action: jni::sys::jint,
+) {
+    use jni::errors::ThrowRuntimeExAndDefault;
+
+    unowned_env
+        .with_env(|_| -> jni::errors::Result<()> {
+            match action {
+                1 => REMOTE_STOP.store(true, Ordering::Relaxed),
+                2 => REMOTE_START_PREPARING.store(true, Ordering::Relaxed),
+                _ => {}
+            }
             wake_ui();
             Ok(())
         })
@@ -1271,7 +1341,9 @@ mod tests {
         assert!(manifest.contains("android.permission.RECORD_AUDIO"));
         assert!(manifest.contains("android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"));
         assert!(manifest.contains("android.permission.SYSTEM_ALERT_WINDOW"));
+        assert!(manifest.contains(r#"android:launchMode="singleTop""#));
         assert!(manifest.contains("com.sankity.santhra.audio.CaptureService"));
+        assert!(manifest.contains("com.sankity.santhra.overlay.ControlActionReceiver"));
         assert!(manifest.contains(r#"android:foregroundServiceType="mediaProjection""#));
     }
 

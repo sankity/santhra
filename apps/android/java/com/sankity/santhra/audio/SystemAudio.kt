@@ -10,6 +10,7 @@ import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.os.Build
+import com.sankity.santhra.overlay.ControlNotification
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -116,6 +117,7 @@ object SystemAudio {
         this.record = record
         this.projection = projection
         setState(STATE_RECORDING, null)
+        appContext?.let { ControlNotification.syncState(it, true) }
         latch.countDown()
     }
 

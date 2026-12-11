@@ -85,6 +85,8 @@ mod host {
 
     const OVERLAY_CLASS: &jni::strings::JNIStr =
         jni_str!("com.sankity.santhra.overlay.CaptionOverlay");
+    const CONTROL_NOTIF_CLASS: &jni::strings::JNIStr =
+        jni_str!("com.sankity.santhra.overlay.ControlNotification");
 
     struct Host {
         vm: JavaVM,
@@ -111,6 +113,12 @@ mod host {
             LoaderContext::Loader(&self.loader)
                 .load_class(env, OVERLAY_CLASS, false)
                 .map_err(|err| anyhow!("load {OVERLAY_CLASS}: {err}"))
+        }
+
+        fn notif_class<'local>(&self, env: &mut Env<'local>) -> Result<JClass<'local>> {
+            LoaderContext::Loader(&self.loader)
+                .load_class(env, CONTROL_NOTIF_CLASS, false)
+                .map_err(|err| anyhow!("load {CONTROL_NOTIF_CLASS}: {err}"))
         }
 
         fn with_env<T>(&self, f: impl FnOnce(&mut Env, &Host) -> Result<T>) -> Result<T> {
@@ -179,31 +187,6 @@ mod host {
         })
     }
 
-    pub fn update_style(style: &OverlayStyle) -> Result<()> {
-        let host = HOST
-            .get()
-            .ok_or_else(|| anyhow!("android overlay host is not initialized"))?;
-        host.with_env(|env, host| {
-            let class = host.class(env)?;
-            let waiting = env.new_string(&style.waiting_text)?;
-            env.call_static_method(
-                class,
-                jni_str!("updateStyle"),
-                jni_sig!("(Landroid/content/Context;FIFZZLjava/lang/String;)V"),
-                &[
-                    JValue::Object(host.activity.as_obj()),
-                    JValue::Float(style.font_size_sp),
-                    JValue::Int(style.max_lines.clamp(1, 5) as i32),
-                    JValue::Float(style.opacity),
-                    JValue::Bool(style.touch_through),
-                    JValue::Bool(style.dark),
-                    JValue::Object(&waiting),
-                ],
-            )?;
-            Ok(())
-        })
-    }
-
     pub fn update_text(primary: &str, secondary: &str, is_partial: bool) {
         let Some(host) = HOST.get() else {
             return;
@@ -220,6 +203,50 @@ mod host {
                     JValue::Object(&p),
                     JValue::Object(&s),
                     JValue::Bool(is_partial),
+                ],
+            )?;
+            Ok(())
+        });
+    }
+
+    pub fn sync_style(style: &OverlayStyle) {
+        let Some(host) = HOST.get() else {
+            return;
+        };
+        let _ = host.with_env(|env, host| {
+            let class = host.class(env)?;
+            let waiting = env.new_string(&style.waiting_text)?;
+            env.call_static_method(
+                class,
+                jni_str!("syncStyle"),
+                jni_sig!("(Landroid/content/Context;FIFZZLjava/lang/String;)V"),
+                &[
+                    JValue::Object(host.activity.as_obj()),
+                    JValue::Float(style.font_size_sp),
+                    JValue::Int(style.max_lines.clamp(1, 5) as i32),
+                    JValue::Float(style.opacity),
+                    JValue::Bool(style.touch_through),
+                    JValue::Bool(style.dark),
+                    JValue::Object(&waiting),
+                ],
+            )?;
+            Ok(())
+        });
+    }
+
+    pub fn sync_notification(recording: bool) {
+        let Some(host) = HOST.get() else {
+            return;
+        };
+        let _ = host.with_env(|env, host| {
+            let class = host.notif_class(env)?;
+            env.call_static_method(
+                class,
+                jni_str!("syncState"),
+                jni_sig!("(Landroid/content/Context;Z)V"),
+                &[
+                    JValue::Object(host.activity.as_obj()),
+                    JValue::Bool(recording),
                 ],
             )?;
             Ok(())
@@ -269,15 +296,25 @@ pub fn show(style: &OverlayStyle) -> Result<()> {
     }
 }
 
-pub fn update_style(style: &OverlayStyle) -> Result<()> {
+pub fn sync_style(style: &OverlayStyle) {
     #[cfg(target_os = "android")]
     {
-        host::update_style(style)
+        host::sync_style(style);
     }
     #[cfg(not(target_os = "android"))]
     {
         let _ = style;
-        Ok(())
+    }
+}
+
+pub fn sync_notification(recording: bool) {
+    #[cfg(target_os = "android")]
+    {
+        host::sync_notification(recording);
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = recording;
     }
 }
 

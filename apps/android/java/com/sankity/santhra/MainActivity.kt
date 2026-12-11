@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.os.Bundle
 import com.sankity.santhra.audio.SystemAudio
 import com.sankity.santhra.overlay.CaptionOverlay
+import com.sankity.santhra.overlay.ControlNotification
 import dev.rune.RuneActivity
 
 /**
@@ -19,6 +20,28 @@ class MainActivity : RuneActivity() {
         System.loadLibrary("santhra_android")
         initCore(filesDir.absolutePath, cacheDir.absolutePath)
         super.onCreate(savedInstanceState)
+        ControlNotification.onAppStarted(this)
+        handleControlIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleControlIntent(intent)
+    }
+
+    private fun handleControlIntent(intent: Intent?) {
+        when (intent?.action) {
+            ControlNotification.ACTION_START_LISTENING -> {
+                intent.action = null
+                ControlNotification.notifyStartPreparing()
+                SystemAudio.prepareCapture(this)
+            }
+            ControlNotification.ACTION_OPEN_OVERLAY_PERMISSION -> {
+                intent.action = null
+                CaptionOverlay.requestPermission(this)
+            }
+        }
     }
 
     override fun onRequestPermissionsResult(
@@ -31,6 +54,7 @@ class MainActivity : RuneActivity() {
             val granted = grantResults.isNotEmpty() &&
                 grantResults[0] == PackageManager.PERMISSION_GRANTED
             SystemAudio.onPermissionResult(granted, this)
+            ControlNotification.refresh(this)
         }
     }
 
@@ -49,6 +73,7 @@ class MainActivity : RuneActivity() {
 
     override fun onDestroy() {
         CaptionOverlay.hide()
+        ControlNotification.cancel(this)
         nativeActivityDestroyed()
         super.onDestroy()
     }
