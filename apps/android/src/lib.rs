@@ -1,31 +1,41 @@
-//! Santhra on Android: a thin Rune shell over the same core the desktop app uses.
-//!
-//! 6.2 adds playback capture (consent + mediaProjection foreground service on
-//! the Kotlin side, `Session` on this side), live captions, model management,
-//! history/export and on-device translation. The 6.1 diagnostics live under
-//! Settings.
+//! Santhra on Android: Modern Material 3 + Minimalist Professional Rune shell
+//! over the shared Santhra core (`santhra-models`, `santhra-runtime`, `santhra-transcript`).
 
+mod captions_view;
 mod core;
+mod history_view;
+mod models_view;
+mod settings_view;
 mod strings;
+mod theme;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use rune::tok::{self, type_};
-use rune::{App, AppSpec, Cx, El, Latest, col, el, row, text};
+use rune::{App, AppSpec, Cx, El, Latest, TextEdit, col, row};
+use rune_kit::{
+    Button, ButtonVariant, ControlSize, Dialog, Kit, NavigationPage, NavigationStack,
+    NavigationStackState, SheetConfig, SheetState, SwipeState, Toast, ToastRegion, root,
+};
 use strings::{Lang, t};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Screen {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Screen {
     Captions,
-    Models,
     History,
+    Models,
     Settings,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Route {
+    Main,
+    SessionDetail(i64),
+}
+
 #[derive(Clone, PartialEq)]
-enum CaptureState {
+pub(crate) enum CaptureState {
     Idle,
     Preparing,
     Starting,
@@ -35,83 +45,256 @@ enum CaptureState {
     Failed(String),
 }
 
-struct DownloadUi {
-    id: String,
-    progress: Arc<Mutex<f32>>,
+pub(crate) struct DownloadUi {
+    pub id: String,
+    pub progress: Arc<Mutex<f32>>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum HistoryState {
+pub(crate) enum HistoryState {
     NotLoaded,
     Loading,
     Loaded,
 }
 
-struct State {
-    screen: Screen,
-    settings: core::AndroidSettings,
-    capture: CaptureState,
-    session: Option<santhra_runtime::Session>,
-    starting: Latest<anyhow::Result<santhra_runtime::Session>>,
-    partial: String,
-    partial_translation: Option<String>,
-    finals: Vec<santhra_transcript::CaptionLine>,
-    status: Option<String>,
-    models: Vec<core::ModelRow>,
-    downloading: Option<DownloadUi>,
-    download_latest: Latest<anyhow::Result<()>>,
-    delete_latest: Latest<anyhow::Result<()>>,
-    history: Vec<santhra_transcript::TranscriptSession>,
-    history_state: HistoryState,
-    history_latest: Latest<anyhow::Result<Vec<santhra_transcript::TranscriptSession>>>,
-    open_session: Option<(
+#[derive(Clone, Debug)]
+pub(crate) enum ConfirmAction {
+    DeleteModel { id: String, label: String },
+    DeleteSession { id: i64, title: String },
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct AppToast {
+    pub id: u64,
+    pub title: String,
+    pub description: Option<String>,
+    pub is_error: bool,
+    pub expires_at: f64,
+}
+
+pub(crate) struct State {
+    pub screen: Screen,
+    pub nav: NavigationStackState<Route>,
+    pub settings: core::AndroidSettings,
+    pub capture: CaptureState,
+    pub session: Option<santhra_runtime::Session>,
+    pub session_started_at: Option<f64>,
+    pub clock: f64,
+    pub starting: Latest<anyhow::Result<santhra_runtime::Session>>,
+    pub partial: String,
+    pub partial_translation: Option<String>,
+    pub finals: Vec<santhra_transcript::CaptionLine>,
+    pub models: Vec<core::ModelRow>,
+    pub device_mem: core::DeviceMemory,
+    pub downloading: Option<DownloadUi>,
+    pub download_latest: Latest<anyhow::Result<()>>,
+    pub delete_latest: Latest<anyhow::Result<()>>,
+    pub history: Vec<santhra_transcript::TranscriptSession>,
+    pub history_state: HistoryState,
+    pub history_latest: Latest<anyhow::Result<Vec<santhra_transcript::TranscriptSession>>>,
+    pub history_swipe: SwipeState<i64>,
+    pub search_open: bool,
+    pub search_query: TextEdit,
+    pub open_session: Option<(
         santhra_transcript::TranscriptSession,
         Vec<santhra_transcript::TranscriptSegment>,
-        santhra_transcript::ExportFormat,
     )>,
-    detail_latest: Latest<
+    pub detail_latest: Latest<
         anyhow::Result<(
             santhra_transcript::TranscriptSession,
             Vec<santhra_transcript::TranscriptSegment>,
         )>,
     >,
-    export_latest: Latest<anyhow::Result<std::path::PathBuf>>,
-    checks: Vec<core::Check>,
-    engine: Latest<anyhow::Result<String>>,
-    engine_out: Option<String>,
-    busy: bool,
+    pub delete_session_latest: Latest<anyhow::Result<i64>>,
+    pub export_target: Option<(i64, String)>,
+    pub export_latest: Latest<anyhow::Result<std::path::PathBuf>>,
+    pub quick_sheet: SheetState,
+    pub export_sheet: SheetState,
+    pub confirm_dialog: Option<ConfirmAction>,
+    pub toasts: Vec<AppToast>,
+    pub next_toast_id: u64,
+    pub diagnostics_open: bool,
+    pub checks: Vec<core::Check>,
+    pub engine: Latest<anyhow::Result<String>>,
+    pub engine_out: Option<(bool, String)>,
+    pub busy: bool,
 }
 
 impl Default for State {
     fn default() -> Self {
         let settings = core::AndroidSettings::load();
         let models = core::model_rows(&settings);
+        let device_mem = core::device_memory();
         Self {
             screen: Screen::Captions,
+            nav: NavigationStackState::new(Route::Main),
             settings,
             capture: CaptureState::Idle,
             session: None,
+            session_started_at: None,
+            clock: 0.0,
             starting: Latest::default(),
             partial: String::new(),
             partial_translation: None,
             finals: Vec::new(),
-            status: None,
             models,
+            device_mem,
             downloading: None,
             download_latest: Latest::default(),
             delete_latest: Latest::default(),
             history: Vec::new(),
             history_state: HistoryState::NotLoaded,
             history_latest: Latest::default(),
+            history_swipe: SwipeState::default(),
+            search_open: false,
+            search_query: TextEdit::new(""),
             open_session: None,
             detail_latest: Latest::default(),
+            delete_session_latest: Latest::default(),
+            export_target: None,
             export_latest: Latest::default(),
+            quick_sheet: SheetState::with_config(SheetConfig::default().medium_fraction(0.46)),
+            export_sheet: SheetState::with_config(SheetConfig::default().medium_fraction(0.62)),
+            confirm_dialog: None,
+            toasts: Vec::new(),
+            next_toast_id: 1,
+            diagnostics_open: false,
             checks: core::report(),
             engine: Latest::default(),
             engine_out: None,
             busy: false,
         }
     }
+}
+
+impl State {
+    pub(crate) fn select_screen(&mut self, screen: Screen) {
+        self.screen = screen;
+        if self.nav.can_pop() {
+            let _ = self.nav.pop_to_root();
+        }
+        if screen == Screen::History && self.history_state == HistoryState::NotLoaded {
+            self.reload_history();
+        }
+        if screen == Screen::Models {
+            self.models = core::model_rows(&self.settings);
+            self.device_mem = core::device_memory();
+        }
+    }
+
+    pub(crate) fn set_language(&mut self, code: &str) {
+        self.settings.set_language(code);
+        let l = lang(self);
+        if let Err(err) = self.settings.save() {
+            self.push_toast(t(l, "error"), Some(format!("{err:#}")), true);
+        }
+        self.models = core::model_rows(&self.settings);
+    }
+
+    pub(crate) fn reload_history(&mut self) {
+        self.history_state = HistoryState::Loading;
+        let query = self.search_query.text.clone();
+        self.history_latest
+            .request(query, |q: String| core::search_history(&q));
+    }
+
+    pub(crate) fn open_session_detail(&mut self, id: i64) {
+        self.open_session = None;
+        let _ = self.nav.push_at(Route::SessionDetail(id), self.clock);
+        self.detail_latest.request(id, core::load_session);
+    }
+
+    pub(crate) fn push_toast(&mut self, title: &str, description: Option<String>, is_error: bool) {
+        let id = self.next_toast_id;
+        self.next_toast_id = self.next_toast_id.saturating_add(1);
+        let ttl = if is_error { 5.5 } else { 3.5 };
+        self.toasts.push(AppToast {
+            id,
+            title: title.to_owned(),
+            description,
+            is_error,
+            expires_at: self.clock + ttl,
+        });
+        if self.toasts.len() > 3 {
+            self.toasts.remove(0);
+        }
+    }
+
+    pub(crate) fn dismiss_toast(&mut self, id: u64) {
+        self.toasts.retain(|t| t.id != id);
+    }
+
+    pub(crate) fn elapsed_secs(&self) -> u64 {
+        self.session_started_at
+            .map(|start| (self.clock - start).max(0.0) as u64)
+            .unwrap_or(0)
+    }
+
+    pub(crate) fn live_transcript_text(&self) -> String {
+        let mut parts: Vec<String> = self
+            .finals
+            .iter()
+            .map(|line| match &line.translated_text {
+                Some(tr) if !tr.is_empty() => format!("{}\n{tr}", line.text),
+                _ => line.text.clone(),
+            })
+            .collect();
+        if !self.partial.is_empty() {
+            let p = match &self.partial_translation {
+                Some(tr) if !tr.is_empty() => format!("{}\n{tr}", self.partial),
+                _ => self.partial.clone(),
+            };
+            parts.push(p);
+        }
+        parts.join("\n\n")
+    }
+}
+
+pub(crate) fn lang(s: &State) -> Lang {
+    Lang::from_code(&s.settings.language)
+}
+
+pub(crate) fn format_mmss(total_secs: u64) -> String {
+    let mins = total_secs / 60;
+    let secs = total_secs % 60;
+    format!("{mins:02}:{secs:02}")
+}
+
+pub(crate) fn format_session_date(created_at_ms: i64) -> String {
+    if created_at_ms <= 0 {
+        return "—".to_owned();
+    }
+    let secs = (created_at_ms / 1000) as u64;
+    let days = secs / 86_400;
+    let rem = secs % 86_400;
+    let hours = rem / 3_600;
+    let mins = (rem % 3_600) / 60;
+    // Civil date from Unix epoch days (Howard Hinnant's algorithm, no chrono dep needed).
+    let z = days as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    let month = match m {
+        1 => "Jan",
+        2 => "Feb",
+        3 => "Mar",
+        4 => "Apr",
+        5 => "May",
+        6 => "Jun",
+        7 => "Jul",
+        8 => "Aug",
+        9 => "Sep",
+        10 => "Oct",
+        11 => "Nov",
+        _ => "Dec",
+    };
+    format!("{d:02} {month} {y}, {hours:02}:{mins:02}")
 }
 
 static UI_WAKER: OnceLock<Mutex<Option<rune::Waker>>> = OnceLock::new();
@@ -140,13 +323,24 @@ fn setup(s: &mut State, waker: rune::Waker) {
     s.delete_latest.set_waker(waker.clone());
     s.history_latest.set_waker(waker.clone());
     s.detail_latest.set_waker(waker.clone());
+    s.delete_session_latest.set_waker(waker.clone());
     s.export_latest.set_waker(waker);
 }
 
-/// Drains session messages, capture callbacks and background results. While a
-/// session or download is active it reschedules itself via `wake_after`.
-fn poll(s: &mut State, _: f64, tx: &mut rune::Tx) -> bool {
+/// Drains session messages, capture callbacks, navigation timers, toasts, and background results.
+fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
     let mut changed = false;
+    s.clock = now;
+
+    if s.nav.poll(now) {
+        changed = true;
+    }
+
+    let prev_toasts = s.toasts.len();
+    s.toasts.retain(|t| t.expires_at > now);
+    if s.toasts.len() != prev_toasts {
+        changed = true;
+    }
 
     if DESTROYED.swap(false, Ordering::Relaxed)
         && let Some(session) = &s.session
@@ -180,6 +374,7 @@ fn poll(s: &mut State, _: f64, tx: &mut rune::Tx) -> bool {
         s.capture = match result {
             Ok(session) => {
                 s.session = Some(session);
+                s.session_started_at = Some(now);
                 CaptureState::Recording
             }
             Err(err) => CaptureState::Failed(format!("{err:#}")),
@@ -190,59 +385,96 @@ fn poll(s: &mut State, _: f64, tx: &mut rune::Tx) -> bool {
     if let Some(result) = s.engine.take() {
         s.busy = false;
         s.engine_out = Some(match result {
-            Ok(value) => value,
-            Err(err) => format!("error: {err:#}"),
+            Ok(value) => (true, value),
+            Err(err) => (false, format!("{err:#}")),
         });
         changed = true;
     }
 
     if let Some(result) = s.download_latest.take() {
         s.downloading = None;
-        if let Err(err) = result {
-            s.status = Some(format!("error: {err:#}"));
+        let l = lang(s);
+        match result {
+            Ok(()) => s.push_toast(t(l, "model_downloaded"), None, false),
+            Err(err) => s.push_toast(t(l, "error"), Some(format!("{err:#}")), true),
         }
         s.models = core::model_rows(&s.settings);
+        s.device_mem = core::device_memory();
         changed = true;
     }
 
     if let Some(result) = s.delete_latest.take() {
-        if let Err(err) = result {
-            s.status = Some(format!("error: {err:#}"));
+        let l = lang(s);
+        match result {
+            Ok(()) => s.push_toast(t(l, "model_deleted"), None, false),
+            Err(err) => s.push_toast(t(l, "error"), Some(format!("{err:#}")), true),
         }
         s.models = core::model_rows(&s.settings);
+        s.device_mem = core::device_memory();
         changed = true;
     }
 
     if s.screen == Screen::History && s.history_state == HistoryState::NotLoaded {
-        s.history_state = HistoryState::Loading;
-        s.history_latest.request((), |()| core::load_history());
+        s.reload_history();
         changed = true;
     }
 
     if let Some(result) = s.history_latest.take() {
         s.history_state = HistoryState::Loaded;
+        let l = lang(s);
         match result {
             Ok(sessions) => s.history = sessions,
-            Err(err) => s.status = Some(format!("error: {err:#}")),
+            Err(err) => s.push_toast(t(l, "error"), Some(format!("{err:#}")), true),
         }
         changed = true;
     }
 
     if let Some(result) = s.detail_latest.take() {
+        let l = lang(s);
         match result {
             Ok((session, segments)) => {
-                s.open_session = Some((session, segments, santhra_transcript::ExportFormat::Txt));
+                s.open_session = Some((session, segments));
             }
-            Err(err) => s.status = Some(format!("error: {err:#}")),
+            Err(err) => {
+                let _ = s.nav.pop_at(now);
+                s.push_toast(t(l, "error"), Some(format!("{err:#}")), true);
+            }
+        }
+        changed = true;
+    }
+
+    if let Some(result) = s.delete_session_latest.take() {
+        let l = lang(s);
+        match result {
+            Ok(deleted_id) => {
+                s.history.retain(|sess| sess.id != deleted_id);
+                if s.open_session
+                    .as_ref()
+                    .is_some_and(|(sess, _)| sess.id == deleted_id)
+                {
+                    s.open_session = None;
+                    let _ = s.nav.pop_to_root_at(now);
+                }
+                s.push_toast(t(l, "session_deleted"), None, false);
+            }
+            Err(err) => s.push_toast(t(l, "error"), Some(format!("{err:#}")), true),
         }
         changed = true;
     }
 
     if let Some(result) = s.export_latest.take() {
-        s.status = Some(match result {
-            Ok(path) => path.display().to_string(),
-            Err(err) => format!("error: {err:#}"),
-        });
+        let l = lang(s);
+        match result {
+            Ok(path) => {
+                let name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| path.display().to_string());
+                s.push_toast(t(l, "exported_to"), Some(name), false);
+            }
+            Err(err) => s.push_toast(t(l, "error"), Some(format!("{err:#}")), true),
+        }
         changed = true;
     }
 
@@ -267,31 +499,40 @@ fn poll(s: &mut State, _: f64, tx: &mut rune::Tx) -> bool {
             }
             santhra_runtime::Message::Language { code, .. } => {
                 if let Some(code) = code {
-                    s.status = Some(code);
+                    s.push_toast(&code, None, false);
                 }
             }
             santhra_runtime::Message::Stopped { .. } => {
                 s.session = None;
+                s.session_started_at = None;
                 s.capture = CaptureState::Idle;
                 s.partial.clear();
                 s.partial_translation = None;
                 s.finals.clear();
+                if s.history_state == HistoryState::Loaded {
+                    s.history_state = HistoryState::NotLoaded;
+                }
             }
             santhra_runtime::Message::Failed(err) => {
                 s.session = None;
+                s.session_started_at = None;
                 s.capture = CaptureState::Failed(err);
             }
             santhra_runtime::Message::Fallback { label } => {
-                s.status = Some(label);
+                s.push_toast(&label, None, false);
             }
         }
     }
 
-    let busy = s.session.is_some()
+    let recording = s.session.is_some();
+    let busy = recording
         || s.downloading.is_some()
-        || matches!(s.capture, CaptureState::Preparing | CaptureState::Starting);
+        || matches!(s.capture, CaptureState::Preparing | CaptureState::Starting)
+        || s.nav.is_transitioning();
     if busy {
-        tx.wake_after(Duration::from_millis(120));
+        tx.wake_after(Duration::from_millis(if recording { 200 } else { 120 }));
+    } else if !s.toasts.is_empty() {
+        tx.wake_after(Duration::from_millis(350));
     }
     if changed {
         tx.instant();
@@ -299,619 +540,159 @@ fn poll(s: &mut State, _: f64, tx: &mut rune::Tx) -> bool {
     changed
 }
 
-fn lang(s: &State) -> Lang {
-    Lang::from_code(&s.settings.language)
-}
-
-fn screen_captions(s: &State, theme: &tok::Theme) -> El {
-    let lang = lang(s);
-    let (status_text, button_label) = match &s.capture {
-        CaptureState::Idle => (t(lang, "idle").to_owned(), t(lang, "start").to_owned()),
-        CaptureState::Preparing => (
-            t(lang, "preparing").to_owned(),
-            t(lang, "preparing").to_owned(),
+fn confirm_dialog(s: &State, kit: &Kit, overlays: &mut Vec<El>) {
+    let Some(action) = s.confirm_dialog.clone() else {
+        return;
+    };
+    let l = lang(s);
+    let (title, desc) = match &action {
+        ConfirmAction::DeleteModel { label, .. } => (
+            t(l, "confirm_delete_model_title").to_owned(),
+            format!("{label} — {}", t(l, "confirm_delete_model_desc")),
         ),
-        CaptureState::Starting => (t(lang, "running").to_owned(), t(lang, "running").to_owned()),
-        CaptureState::Recording => (
-            s.session
-                .as_ref()
-                .map(|session| format!("{} · {}", t(lang, "recording"), session.source_label()))
-                .unwrap_or_else(|| t(lang, "recording").to_owned()),
-            t(lang, "stop").to_owned(),
+        ConfirmAction::DeleteSession { title, .. } => (
+            t(l, "confirm_delete_session_title").to_owned(),
+            format!("{title} — {}", t(l, "confirm_delete_session_desc")),
         ),
-        CaptureState::Stopping => (t(lang, "running").to_owned(), t(lang, "running").to_owned()),
-        CaptureState::Denied(reason) | CaptureState::Failed(reason) => {
-            (reason.clone(), t(lang, "start").to_owned())
-        }
     };
 
-    let button = el()
-        .key("start-stop")
-        .role("button")
-        .label(button_label.clone())
-        .focusable(true)
-        .padding(12.0)
-        .radius(10.0)
-        .fill(theme.card)
-        .on_press(|s: &mut State| match s.capture {
-            CaptureState::Idle | CaptureState::Denied(_) | CaptureState::Failed(_) => {
-                s.capture = CaptureState::Preparing;
-                s.status = None;
-                if let Err(err) = core::prepare_capture() {
-                    s.capture = CaptureState::Failed(format!("{err:#}"));
-                }
-            }
-            CaptureState::Recording | CaptureState::Starting => {
-                if let Some(session) = &s.session {
-                    session.request_stop();
-                }
-                s.capture = CaptureState::Stopping;
-            }
-            _ => {}
-        })
-        .child(text(button_label).font(type_::LABEL).color(theme.text));
-
-    let mut content = vec![
-        text(t(lang, "captions"))
-            .font(type_::TITLE)
-            .color(theme.text),
-        text(status_text)
-            .font(type_::BODY)
-            .color(theme.text_secondary)
-            .wrap_anywhere(),
-        button,
-    ];
-
-    let start = s.finals.len().saturating_sub(8);
-    for line in &s.finals[start..] {
-        content.push(
-            text(line.text.clone())
-                .font(type_::BODY)
-                .color(theme.text)
-                .wrap_anywhere(),
-        );
-        if let Some(translated) = &line.translated_text {
-            content.push(
-                text(translated.clone())
-                    .font(type_::BODY)
-                    .color(theme.text_secondary)
-                    .wrap_anywhere(),
-            );
-        }
-    }
-
-    // The live partial stays pinned below the finals, like a running caption line.
-    if !s.partial.is_empty() {
-        content.push(
-            text(s.partial.clone())
-                .font(type_::BODY)
-                .color(theme.text)
-                .wrap_anywhere(),
-        );
-    }
-    if let Some(translation) = &s.partial_translation {
-        content.push(
-            text(translation.clone())
-                .font(type_::BODY)
-                .color(theme.text_secondary)
-                .wrap_anywhere(),
-        );
-    }
-
-    col().w_full().gap(10.0).children(content)
-}
-
-fn screen_models(s: &State, theme: &tok::Theme) -> El {
-    let lang = lang(s);
-    let mut content = vec![text(t(lang, "models")).font(type_::TITLE).color(theme.text)];
-
-    for model in &s.models {
-        let is_current = model.id == s.settings.model_id;
-        let state = if model.installed {
-            t(lang, "installed")
-        } else {
-            t(lang, "not_installed")
-        };
-        let mut info = format!(
-            "{} · {} MB · RAM {} MB · {state}",
-            model.label,
-            model.bytes / 1_000_000,
-            model.ram_mb
-        );
-        if is_current {
-            info = format!("{info} · {}", t(lang, "current"));
-        }
-        if !model.fits && !is_current {
-            info = format!("{info} · {}", t(lang, "too_large"));
-        }
-        let mut row_items = vec![
-            text(info)
-                .font(type_::BODY)
-                .color(theme.text_secondary)
-                .grow(1.0)
-                .wrap_anywhere(),
-        ];
-
-        let downloading_this = s
-            .downloading
-            .as_ref()
-            .is_some_and(|download| download.id == model.id);
-        if let Some(download) = s.downloading.as_ref().filter(|_| downloading_this) {
-            let pct = (*download.progress.lock().unwrap() * 100.0) as u32;
-            row_items.push(text(format!("{pct}%")).font(type_::LABEL).color(theme.text));
-        } else if model.installed {
-            if model.category == "asr" && !is_current {
-                let id = model.id.to_owned();
-                row_items.push(
-                    el().key(format!("use-{}", model.id))
-                        .role("button")
-                        .label(t(lang, "use"))
-                        .focusable(true)
-                        .padding(8.0)
-                        .radius(8.0)
-                        .fill(theme.card)
-                        .on_press(move |s: &mut State| {
-                            s.settings.model_id = id.clone();
-                            if let Err(err) = s.settings.save() {
-                                s.status = Some(format!("error: {err:#}"));
-                            }
-                        })
-                        .child(text(t(lang, "use")).font(type_::LABEL).color(theme.text)),
-                );
-            }
-            let id = model.id.to_owned();
-            row_items.push(
-                el().key(format!("del-{}", model.id))
-                    .role("button")
-                    .label(t(lang, "delete"))
-                    .focusable(true)
-                    .padding(8.0)
-                    .radius(8.0)
-                    .fill(theme.card)
-                    .on_press(move |s: &mut State| {
-                        let id = id.clone();
-                        s.delete_latest.request(id, |id| core::delete_model(&id));
-                    })
-                    .child(text(t(lang, "delete")).font(type_::LABEL).color(theme.text)),
-            );
-        } else {
-            let id = model.id.to_owned();
-            let category = model.category.to_owned();
-            row_items.push(
-                el().key(format!("dl-{}", model.id))
-                    .role("button")
-                    .label(t(lang, "download"))
-                    .focusable(true)
-                    .padding(8.0)
-                    .radius(8.0)
-                    .fill(theme.card)
-                    .on_press(move |s: &mut State| {
-                        let progress = Arc::new(Mutex::new(0.0f32));
-                        s.downloading = Some(DownloadUi {
-                            id: id.clone(),
-                            progress: progress.clone(),
-                        });
-                        let input = (id.clone(), category.clone(), progress);
-                        s.download_latest
-                            .request(input, |(id, category, progress)| {
-                                core::download_model(&id, progress)?;
-                                if category == "asr" {
-                                    core::download_model(
-                                        santhra_models::VAD_MODEL_ID,
-                                        Arc::new(Mutex::new(0.0)),
-                                    )?;
-                                }
-                                Ok(())
-                            });
-                    })
-                    .child(
-                        text(t(lang, "download"))
-                            .font(type_::LABEL)
-                            .color(theme.text),
-                    ),
-            );
-        }
-
-        content.push(row().w_full().gap(8.0).children(row_items));
-    }
-
-    col().w_full().gap(10.0).children(content)
-}
-
-fn screen_history(s: &State, theme: &tok::Theme) -> El {
-    let lang = lang(s);
-    let mut content = vec![
-        text(t(lang, "history"))
-            .font(type_::TITLE)
-            .color(theme.text),
-    ];
-
-    if let Some((session, segments, format)) = &s.open_session {
-        let id = session.id;
-        let format = *format;
-        let next_format = match format {
-            santhra_transcript::ExportFormat::Txt => santhra_transcript::ExportFormat::Markdown,
-            santhra_transcript::ExportFormat::Markdown => santhra_transcript::ExportFormat::Json,
-            santhra_transcript::ExportFormat::Json => santhra_transcript::ExportFormat::Srt,
-            santhra_transcript::ExportFormat::Srt => santhra_transcript::ExportFormat::Vtt,
-            santhra_transcript::ExportFormat::Vtt => santhra_transcript::ExportFormat::Txt,
-        };
-        content.push(
-            el().key("hist-back")
-                .role("button")
-                .label(t(lang, "back"))
-                .focusable(true)
-                .padding(10.0)
-                .radius(10.0)
-                .fill(theme.card)
-                .on_press(|s: &mut State| s.open_session = None)
-                .child(text(t(lang, "back")).font(type_::LABEL).color(theme.text)),
-        );
-        content.push(
-            text(session.title.clone())
-                .font(type_::LABEL)
-                .color(theme.text)
-                .wrap_anywhere(),
-        );
-        content.push(
-            row()
-                .w_full()
-                .gap(8.0)
-                .child(
-                    el().key("hist-format")
-                        .role("button")
-                        .label(format.extension())
-                        .focusable(true)
-                        .padding(10.0)
-                        .radius(10.0)
-                        .fill(theme.card)
-                        .on_press(move |s: &mut State| {
-                            if let Some(open) = &mut s.open_session {
-                                open.2 = next_format;
-                            }
-                        })
-                        .child(
-                            text(format.extension().to_uppercase())
-                                .font(type_::LABEL)
-                                .color(theme.text),
-                        ),
-                )
-                .child(
-                    el().key("hist-export")
-                        .role("button")
-                        .label(t(lang, "export"))
-                        .focusable(true)
-                        .padding(10.0)
-                        .radius(10.0)
-                        .fill(theme.card)
-                        .on_press(move |s: &mut State| {
-                            s.export_latest.request((id, format), |(id, format)| {
-                                core::export_session(id, format)
-                            });
-                        })
-                        .child(text(t(lang, "export")).font(type_::LABEL).color(theme.text)),
-                ),
-        );
-        for segment in segments.iter().take(30) {
-            content.push(
-                text(segment.source_text.clone())
-                    .font(type_::BODY)
-                    .color(theme.text)
-                    .wrap_anywhere(),
-            );
-        }
-        return col().w_full().gap(10.0).children(content);
-    }
-
-    if s.history.is_empty() && s.history_state == HistoryState::Loaded {
-        content.push(
-            text(t(lang, "no_sessions"))
-                .font(type_::BODY)
-                .color(theme.text_secondary),
-        );
-    }
-    for session in &s.history {
-        let id = session.id;
-        let label = format!("{} · {}", session.title, session.model_id);
-        content.push(
-            el().key(format!("sess-{id}"))
-                .role("button")
-                .label(label.clone())
-                .focusable(true)
-                .padding(10.0)
-                .radius(10.0)
-                .fill(theme.card)
-                .on_press(move |s: &mut State| {
-                    s.detail_latest.request(id, core::load_session);
-                })
-                .child(
-                    text(label)
-                        .font(type_::BODY)
-                        .color(theme.text)
-                        .wrap_anywhere(),
-                ),
-        );
-    }
-
-    col().w_full().gap(10.0).children(content)
-}
-
-fn toggle_row(
-    s: &State,
-    theme: &tok::Theme,
-    label: &str,
-    key: &str,
-    on: bool,
-    on_press: impl Fn(&mut State) + 'static,
-) -> El {
-    let lang = lang(s);
-    row()
+    let footer = row()
         .w_full()
         .gap(8.0)
         .child(
-            text(label.to_owned())
-                .font(type_::BODY)
-                .color(theme.text)
-                .grow(1.0)
-                .wrap_anywhere(),
+            Button::new(t(l, "cancel"))
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Large)
+                .on_press(|s: &mut State| s.confirm_dialog = None)
+                .build(kit)
+                .key("confirm-cancel")
+                .grow(1.0),
         )
         .child(
-            el().key(key.to_owned())
-                .role("button")
-                .label(label.to_owned())
-                .focusable(true)
-                .padding(8.0)
-                .radius(8.0)
-                .fill(theme.card)
-                .on_press(on_press)
-                .child(
-                    text(if on { t(lang, "on") } else { t(lang, "off") })
-                        .font(type_::LABEL)
-                        .color(theme.text),
-                ),
-        )
-}
-
-fn screen_settings(s: &State, theme: &tok::Theme) -> El {
-    let lang = lang(s);
-    let mut content = vec![
-        text(t(lang, "settings"))
-            .font(type_::TITLE)
-            .color(theme.text),
-    ];
-
-    content.push(
-        row()
-            .w_full()
-            .gap(8.0)
-            .child(
-                text(t(lang, "language"))
-                    .font(type_::BODY)
-                    .color(theme.text)
-                    .grow(1.0),
-            )
-            .child(
-                el().key("set-language")
-                    .role("button")
-                    .label(t(lang, "language"))
-                    .focusable(true)
-                    .padding(8.0)
-                    .radius(8.0)
-                    .fill(theme.card)
-                    .on_press(|s: &mut State| {
-                        let next = if s.settings.language == "id" {
-                            "en"
-                        } else {
-                            "id"
-                        };
-                        s.settings.set_language(next);
-                        if let Err(err) = s.settings.save() {
-                            s.status = Some(format!("error: {err:#}"));
+            Button::new(t(l, "delete"))
+                .variant(ButtonVariant::Danger)
+                .control_size(ControlSize::Large)
+                .on_press(move |s: &mut State| {
+                    s.confirm_dialog = None;
+                    match &action {
+                        ConfirmAction::DeleteModel { id, .. } => {
+                            let id = id.clone();
+                            s.delete_latest.request(id, |id| core::delete_model(&id));
                         }
-                        s.models = core::model_rows(&s.settings);
-                    })
-                    .child(
-                        text(s.settings.language.clone())
-                            .font(type_::LABEL)
-                            .color(theme.text),
-                    ),
-            ),
-    );
-    content.push(
-        text(format!("{}: {}", t(lang, "models"), s.settings.model_id))
-            .font(type_::BODY)
-            .color(theme.text_secondary)
-            .wrap_anywhere(),
-    );
-    content.push(toggle_row(
-        s,
-        theme,
-        t(lang, "vad"),
-        "set-vad",
-        s.settings.vad_enabled,
-        |s| {
-            s.settings.vad_enabled = !s.settings.vad_enabled;
-            if let Err(err) = s.settings.save() {
-                s.status = Some(format!("error: {err:#}"));
-            }
-        },
-    ));
-    content.push(toggle_row(
-        s,
-        theme,
-        t(lang, "save_transcripts"),
-        "set-save",
-        s.settings.save_transcripts,
-        |s| {
-            s.settings.save_transcripts = !s.settings.save_transcripts;
-            if let Err(err) = s.settings.save() {
-                s.status = Some(format!("error: {err:#}"));
-            }
-        },
-    ));
-    content.push(toggle_row(
-        s,
-        theme,
-        t(lang, "translation"),
-        "set-translation",
-        s.settings.translation_enabled,
-        |s| {
-            s.settings.translation_enabled = !s.settings.translation_enabled;
-            if let Err(err) = s.settings.save() {
-                s.status = Some(format!("error: {err:#}"));
-            }
-        },
-    ));
-
-    content.push(
-        text(t(lang, "diagnostics"))
-            .font(type_::LABEL)
-            .color(theme.text),
-    );
-    for check in &s.checks {
-        let value = match &check.value {
-            Ok(value) => value.clone(),
-            Err(err) => format!("error: {err:#}"),
-        };
-        content.push(
-            row()
-                .w_full()
-                .gap(8.0)
-                .child(text(check.label).font(type_::LABEL).color(theme.text))
-                .child(
-                    text(value)
-                        .font(type_::BODY)
-                        .color(theme.text_secondary)
-                        .grow(1.0)
-                        .wrap_anywhere(),
-                ),
+                        ConfirmAction::DeleteSession { id, .. } => {
+                            let id = *id;
+                            s.delete_session_latest.request(id, move |id| {
+                                core::delete_session(id)?;
+                                Ok(id)
+                            });
+                        }
+                    }
+                })
+                .build(kit)
+                .key("confirm-delete")
+                .grow(1.0),
         );
-    }
 
-    let engine_label = if s.busy {
-        t(lang, "running").to_owned()
-    } else {
-        t(lang, "run_engine_test").to_owned()
-    };
-    content.push(
-        el().key("run-engine-test")
-            .role("button")
-            .label(engine_label.clone())
-            .focusable(true)
-            .padding(12.0)
-            .radius(10.0)
-            .fill(theme.card)
-            .on_press(|s: &mut State| {
-                s.busy = true;
-                s.engine.request((), |()| core::engine_test());
-            })
-            .child(text(engine_label).font(type_::LABEL).color(theme.text)),
-    );
-    if let Some(engine) = &s.engine_out {
-        content.push(
-            text(engine.clone())
-                .font(type_::BODY)
-                .color(theme.text_secondary)
-                .wrap_anywhere(),
-        );
-    }
-
-    col().w_full().gap(10.0).children(content)
+    Dialog::new("confirm-dialog", title)
+        .open(true)
+        .description(desc)
+        .width(328.0)
+        .fit()
+        .on_close(|s: &mut State| s.confirm_dialog = None)
+        .footer(footer)
+        .build(kit, overlays);
 }
 
-fn tab_button(s: &State, theme: &tok::Theme, screen: Screen, key: &str, label: &str) -> El {
-    let lang = lang(s);
-    let active = s.screen == screen;
-    let mut button = el()
-        .key(key.to_owned())
-        .role("button")
-        .label(t(lang, label))
-        .focusable(true)
-        .padding(10.0)
-        .on_press(move |s: &mut State| s.screen = screen)
-        .child(text(t(lang, label)).font(type_::LABEL).color(if active {
-            theme.text
-        } else {
-            theme.text_secondary
-        }));
-    if active {
-        button = button.fill(theme.card).radius(10.0);
+fn build_toasts(s: &State, safe_bottom: f32, kit: &Kit, overlays: &mut Vec<El>) {
+    if s.toasts.is_empty() {
+        return;
     }
-    button
+    let mut region = ToastRegion::new()
+        .pin(
+            Some(16.0),
+            None,
+            Some(16.0),
+            Some(theme::BOTTOM_NAV_HEIGHT + safe_bottom + 16.0),
+        )
+        .gap(8.0);
+    for item in &s.toasts {
+        let id = item.id;
+        let mut toast = Toast::new(format!("toast-{id}"), item.title.clone())
+            .width(358.0)
+            .wrap_title(true)
+            .role(if item.is_error { "alert" } else { "status" })
+            .on_close(move |s: &mut State| s.dismiss_toast(id));
+        if let Some(desc) = &item.description {
+            toast = toast.description(desc.clone());
+        }
+        region = region.toast(toast.build(kit));
+    }
+    overlays.push(region.build(kit));
 }
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
-    let dark = cx.system_dark();
-    let theme = tok::theme(dark);
-    let [top, right, bottom, left] = cx.safe_area();
-    let bottom = bottom.max(cx.keyboard_inset());
+    let dark = theme::resolve_dark(s.settings.ui_theme, cx.system_dark());
+    let kit = theme::kit(dark);
+    let [safe_top, safe_right, safe_bottom_raw, safe_left] = cx.safe_area();
+    let safe_bottom = safe_bottom_raw.max(cx.keyboard_inset());
+    let safe_area = [safe_top, safe_right, safe_bottom, safe_left];
+    let l = lang(s);
+    let recording = matches!(s.capture, CaptureState::Recording);
 
-    let mut content = match s.screen {
-        Screen::Captions => screen_captions(s, &theme),
-        Screen::Models => screen_models(s, &theme),
-        Screen::History => screen_history(s, &theme),
-        Screen::Settings => screen_settings(s, &theme),
+    let main_tab_body = match s.screen {
+        Screen::Captions => captions_view::captions_screen(s, safe_area, dark, &kit),
+        Screen::History => history_view::history_screen(s, cx, safe_area, dark, &kit),
+        Screen::Models => models_view::models_screen(s, safe_area, dark, &kit),
+        Screen::Settings => settings_view::settings_screen(s, safe_area, dark, &kit),
     };
-    if let Some(status) = &s.status {
-        content = content.child(
-            text(status.clone())
-                .font(type_::BODY)
-                .color(theme.text_secondary)
-                .wrap_anywhere(),
-        );
-    }
 
-    col()
+    let bottom_nav = theme::bottom_nav_bar(s.screen, recording, safe_area, l, dark, &kit);
+
+    let main_shell = col()
+        .key("main-shell")
         .w_full()
         .h_full()
-        .pt(16.0 + top)
-        .pr(16.0 + right)
-        .pb(16.0 + bottom)
-        .pl(16.0 + left)
-        .gap(10.0)
-        .fill(theme.bg)
-        .child(content.grow(1.0))
-        .child(
-            row()
-                .w_full()
-                .gap(6.0)
-                .child(tab_button(
-                    s,
-                    &theme,
-                    Screen::Captions,
-                    "tab-captions",
-                    "captions",
-                ))
-                .child(tab_button(
-                    s,
-                    &theme,
-                    Screen::Models,
-                    "tab-models",
-                    "models",
-                ))
-                .child(tab_button(
-                    s,
-                    &theme,
-                    Screen::History,
-                    "tab-history",
-                    "history",
-                ))
-                .child(tab_button(
-                    s,
-                    &theme,
-                    Screen::Settings,
-                    "tab-settings",
-                    "settings",
-                )),
-        )
+        .fill(kit.c.page)
+        .child(main_tab_body)
+        .child(bottom_nav);
+
+    let stack = NavigationStack::new("android-nav", &s.nav)
+        .with_cx(cx)
+        .pad_bottom_safe_area(false)
+        .default_back_label(t(l, "back"))
+        .bind(|s: &mut State| &mut s.nav)
+        .on_pop(|s: &mut State, popped: &Route, _| {
+            if matches!(popped, Route::SessionDetail(_)) {
+                s.open_session = None;
+            }
+        })
+        .page(|route| match route {
+            Route::Main => NavigationPage::new("main", "", main_shell.clone())
+                .hide_bar(true)
+                .background(kit.c.page),
+            Route::SessionDetail(id) => history_view::session_detail_page(s, *id, dark, &kit),
+        })
+        .build(&kit);
+
+    let mut overlays = Vec::new();
+    captions_view::quick_display_sheet(s, cx, dark, &kit, &mut overlays);
+    history_view::export_sheet(s, cx, dark, &kit, &mut overlays);
+    confirm_dialog(s, &kit, &mut overlays);
+    build_toasts(s, safe_bottom, &kit, &mut overlays);
+
+    root(stack, overlays)
 }
 
 pub fn start() {
+    let initial_theme = core::AndroidSettings::load().ui_theme;
     App::new(AppSpec {
         setup: Some(setup),
         poll: Some(poll),
-        ..AppSpec::new("Santhra", (360.0, 800.0), State::default, view)
+        fonts: theme::FONTS,
+        families: theme::FAMILIES,
+        ..AppSpec::new("Santhra", (390.0, 844.0), State::default, view)
     })
+    .color_scheme(initial_theme.to_color_scheme())
     .run();
 }
 
@@ -1019,36 +800,154 @@ pub extern "system" fn Java_com_sankity_santhra_audio_SystemAudio_nativeCaptureS
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rune::{Env, Runtime};
+    use rune::{Env, Runtime, TouchPhase};
 
-    fn render(state: State) -> Runtime<State> {
-        let mut rt = Runtime::new(state, view, (360.0, 800.0), Env::new(true, 3.0));
-        rt.set_safe_area([24.0, 0.0, 24.0, 0.0]);
+    fn render(state: State, dark: bool) -> Runtime<State> {
+        let mut rt = Runtime::new(state, view, (390.0, 844.0), Env::new(dark, 3.0));
+        rt.set_touch_controls(true);
+        rt.set_safe_area([48.0, 0.0, 34.0, 0.0]);
         rt.frame(0.0);
         rt
     }
 
     #[test]
-    fn captions_screen_renders_start_button() {
-        let rt = render(State::default());
-        assert!(rt.find("start-stop").is_some());
+    fn captions_screen_renders_fab_nav_and_touch_targets() {
+        let rt = render(State::default(), true);
+        let elements = rt.elements();
+        let fab = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("start-stop"))
+            .expect("start-stop FAB present");
+        assert!(
+            fab.rect[3] >= 48.0,
+            "Android touch target must be >= 48dp, got {}",
+            fab.rect[3]
+        );
+        assert!(rt.find("top-app-bar").is_some());
+        assert!(rt.find("bottom-nav-bar").is_some());
+        assert!(rt.find("captions-scroll").is_some());
+        assert!(rt.find("tab-captions").is_some());
+        assert!(rt.find("tab-history").is_some());
         assert!(rt.find("tab-models").is_some());
+        assert!(rt.find("tab-settings").is_some());
+
+        let tab = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("tab-models"))
+            .expect("tab-models present");
+        assert!(
+            tab.rect[3] >= 48.0,
+            "Bottom nav tab touch target must be >= 48dp, got {}",
+            tab.rect[3]
+        );
     }
 
     #[test]
-    fn models_and_settings_screens_render() {
-        let rt = render(State {
-            screen: Screen::Models,
-            ..State::default()
-        });
-        assert!(rt.find("tab-history").is_some());
+    fn quick_display_sheet_opens_and_renders() {
+        let mut s = State::default();
+        let _ = s.quick_sheet.open();
+        let rt = render(s, false);
+        assert!(rt.find("quick-timestamps").is_some());
+        assert!(rt.find("quick-translation").is_some());
+    }
 
-        let rt = render(State {
-            screen: Screen::Settings,
-            ..State::default()
-        });
-        assert!(rt.find("run-engine-test").is_some());
+    #[test]
+    fn models_and_settings_screens_render_in_light_and_dark() {
+        let rt = render(
+            State {
+                screen: Screen::Models,
+                ..State::default()
+            },
+            true,
+        );
+        assert!(rt.find("models-scroll").is_some());
+        assert!(rt.find("models-lang-toggle").is_some());
+
+        let rt = render(
+            State {
+                screen: Screen::Settings,
+                diagnostics_open: true,
+                ..State::default()
+            },
+            false,
+        );
+        assert!(rt.find("settings-scroll").is_some());
+        assert!(rt.find("set-theme").is_some());
         assert!(rt.find("set-language").is_some());
+        assert!(rt.find("run-engine-test").is_some());
+    }
+
+    #[test]
+    fn history_detail_push_and_export_sheet() {
+        let session = santhra_transcript::TranscriptSession {
+            id: 42,
+            title: "Product sync".into(),
+            created_at_ms: 1_730_000_000_000,
+            updated_at_ms: 1_730_000_120_000,
+            ended_at_ms: Some(1_730_000_120_000),
+            source_language: Some("en".into()),
+            target_language: Some("id".into()),
+            model_id: "zipformer-en-20m".into(),
+            source_id: "system".into(),
+            notes: String::new(),
+        };
+        let segment = santhra_transcript::TranscriptSegment {
+            id: 1,
+            session_id: 42,
+            source_text: "Welcome to Santhra on Android.".into(),
+            translated_text: Some("Selamat datang di Santhra di Android.".into()),
+            source_language: Some("en".into()),
+            target_language: Some("id".into()),
+            start_ms: 3_000,
+            end_ms: Some(6_000),
+            speaker_id: None,
+            status: santhra_transcript::SegmentStatus::Final,
+            confidence: None,
+            translation_status: santhra_transcript::TranslationStatus::Completed,
+            updated_at_ms: 1_730_000_006_000,
+            revision: 1,
+        };
+        let mut s = State {
+            screen: Screen::History,
+            history_state: HistoryState::Loaded,
+            open_session: Some((session, vec![segment])),
+            export_target: Some((42, "Product sync".into())),
+            ..State::default()
+        };
+        let _ = s.nav.push_at(Route::SessionDetail(42), 0.0);
+        s.nav.settle();
+        let _ = s.export_sheet.open();
+
+        let rt = render(s, true);
+        assert!(rt.find("detail-scroll").is_some());
+        assert!(rt.find("hist-export").is_some());
+        assert!(rt.find("export-fmt-txt").is_some());
+        assert!(rt.find("export-fmt-srt").is_some());
+    }
+
+    #[test]
+    fn touch_scroll_on_models_does_not_panic() {
+        let mut rt = render(
+            State {
+                screen: Screen::Models,
+                ..State::default()
+            },
+            true,
+        );
+        rt.touch(1, TouchPhase::Started, 195.0, 500.0, 0.0);
+        for i in 1..=5 {
+            rt.touch(
+                1,
+                TouchPhase::Moved,
+                195.0,
+                500.0 - 28.0 * i as f32,
+                i as f64 * 0.01,
+            );
+        }
+        rt.touch(1, TouchPhase::Ended, 195.0, 360.0, 0.06);
+        for _ in 0..4 {
+            rt.frame(1.0 / 60.0);
+        }
     }
 
     #[test]
@@ -1062,5 +961,223 @@ mod tests {
         assert!(manifest.contains("android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"));
         assert!(manifest.contains("com.sankity.santhra.audio.CaptureService"));
         assert!(manifest.contains(r#"android:foregroundServiceType="mediaProjection""#));
+    }
+
+    #[test]
+    #[ignore]
+    fn generate_visual_qa_snapshots() {
+        let out_dir = std::env::var("SANTHRA_ANDROID_SNAP_DIR")
+            .unwrap_or_else(|_| "/tmp/santhra-android-snaps".to_owned());
+        std::fs::create_dir_all(&out_dir).expect("create snap dir");
+
+        let snap = |name: &str, theme: &str, make_state: fn() -> State| {
+            let path = format!("{out_dir}/{name}.png");
+            App::new(AppSpec {
+                fonts: theme::FONTS,
+                families: theme::FAMILIES,
+                ..AppSpec::new("Santhra", (390.0, 844.0), make_state, view)
+            })
+            .args([
+                "--snap".to_owned(),
+                path,
+                "--size".to_owned(),
+                "390x844".to_owned(),
+                "--scale".to_owned(),
+                "2".to_owned(),
+                "--theme".to_owned(),
+                theme.to_owned(),
+            ])
+            .try_run()
+            .unwrap_or_else(|e| panic!("snap {name} failed: {e}"));
+        };
+
+        snap("android-captions-idle-dark", "dark", State::default);
+
+        snap("android-captions-live-dark", "dark", || {
+            let mut s = State {
+                capture: CaptureState::Recording,
+                clock: 145.0,
+                session_started_at: Some(20.0),
+                finals: vec![
+                    santhra_transcript::CaptionLine {
+                        id: 1,
+                        text: "Welcome everyone to today's design review for Santhra on Android."
+                            .into(),
+                        translated_text: Some(
+                            "Selamat datang semuanya di tinjauan desain Santhra untuk Android."
+                                .into(),
+                        ),
+                        start_ms: 4_000,
+                        end_ms: Some(9_000),
+                        status: santhra_transcript::SegmentStatus::Final,
+                        confidence: None,
+                        translation_status: santhra_transcript::TranslationStatus::Completed,
+                    },
+                    santhra_transcript::CaptionLine {
+                        id: 2,
+                        text: "On-device speech recognition keeps latency low and audio private."
+                            .into(),
+                        translated_text: Some(
+                            "Pengenalan suara lokal menjaga latensi rendah dan privasi audio."
+                                .into(),
+                        ),
+                        start_ms: 11_000,
+                        end_ms: Some(16_000),
+                        status: santhra_transcript::SegmentStatus::Final,
+                        confidence: None,
+                        translation_status: santhra_transcript::TranslationStatus::Completed,
+                    },
+                ],
+                partial: "Let's check the new Material 3 bottom navigation and sheets…".into(),
+                partial_translation: Some(
+                    "Mari periksa navigasi bawah Material 3 dan bottom sheet baru…".into(),
+                ),
+                ..State::default()
+            };
+            s.settings.translation_enabled = true;
+            s
+        });
+
+        snap("android-captions-sheet-light", "light", || {
+            let mut s = State::default();
+            s.settings.ui_theme = core::UiTheme::Light;
+            let _ = s.quick_sheet.open();
+            s
+        });
+
+        snap("android-history-list-dark", "dark", || {
+            let mut s = State {
+                screen: Screen::History,
+                history_state: HistoryState::Loaded,
+                search_open: true,
+                history: vec![
+                    santhra_transcript::TranscriptSession {
+                        id: 1,
+                        title: "Weekly Product Standup".into(),
+                        created_at_ms: 1_733_900_000_000,
+                        updated_at_ms: 1_733_901_200_000,
+                        ended_at_ms: Some(1_733_901_200_000),
+                        source_language: Some("en".into()),
+                        target_language: Some("id".into()),
+                        model_id: "zipformer-en-20m".into(),
+                        source_id: "system".into(),
+                        notes: String::new(),
+                    },
+                    santhra_transcript::TranscriptSession {
+                        id: 2,
+                        title: "Podcast — Local AI on Phones".into(),
+                        created_at_ms: 1_733_810_000_000,
+                        updated_at_ms: 1_733_812_700_000,
+                        ended_at_ms: Some(1_733_812_700_000),
+                        source_language: Some("en".into()),
+                        target_language: None,
+                        model_id: "whisper-small-en".into(),
+                        source_id: "system".into(),
+                        notes: String::new(),
+                    },
+                ],
+                ..State::default()
+            };
+            s.push_toast("Transcript exported", Some("santhra-1.srt".into()), false);
+            s
+        });
+
+        snap("android-history-detail-dark", "dark", || {
+            let session = santhra_transcript::TranscriptSession {
+                id: 1,
+                title: "Weekly Product Standup".into(),
+                created_at_ms: 1_733_900_000_000,
+                updated_at_ms: 1_733_901_200_000,
+                ended_at_ms: Some(1_733_901_200_000),
+                source_language: Some("en".into()),
+                target_language: Some("id".into()),
+                model_id: "zipformer-en-20m".into(),
+                source_id: "system".into(),
+                notes: String::new(),
+            };
+            let segments = vec![
+                santhra_transcript::TranscriptSegment {
+                    id: 1,
+                    session_id: 1,
+                    source_text: "Good morning team, let's walk through the Android release."
+                        .into(),
+                    translated_text: Some(
+                        "Selamat pagi tim, mari kita bahas rilis Android.".into(),
+                    ),
+                    source_language: Some("en".into()),
+                    target_language: Some("id".into()),
+                    start_ms: 2_000,
+                    end_ms: Some(6_000),
+                    speaker_id: None,
+                    status: santhra_transcript::SegmentStatus::Final,
+                    confidence: None,
+                    translation_status: santhra_transcript::TranslationStatus::Completed,
+                    updated_at_ms: 1_733_900_006_000,
+                    revision: 1,
+                },
+                santhra_transcript::TranscriptSegment {
+                    id: 2,
+                    session_id: 1,
+                    source_text: "All 4 tabs now scroll smoothly with Material 3 ergonomics."
+                        .into(),
+                    translated_text: None,
+                    source_language: Some("en".into()),
+                    target_language: None,
+                    start_ms: 8_000,
+                    end_ms: Some(13_000),
+                    speaker_id: None,
+                    status: santhra_transcript::SegmentStatus::Final,
+                    confidence: None,
+                    translation_status: santhra_transcript::TranslationStatus::NotRequested,
+                    updated_at_ms: 1_733_900_013_000,
+                    revision: 1,
+                },
+            ];
+            let mut s = State {
+                screen: Screen::History,
+                history_state: HistoryState::Loaded,
+                open_session: Some((session, segments)),
+                export_target: Some((1, "Weekly Product Standup".into())),
+                ..State::default()
+            };
+            let _ = s.nav.push_at(Route::SessionDetail(1), 0.0);
+            s.nav.settle();
+            let _ = s.export_sheet.open();
+            s
+        });
+
+        snap("android-models-dark", "dark", || {
+            let mut s = State {
+                screen: Screen::Models,
+                ..State::default()
+            };
+            if let Some(target) = s
+                .models
+                .iter()
+                .find(|m| !m.installed)
+                .or_else(|| s.models.last())
+            {
+                s.downloading = Some(DownloadUi {
+                    id: target.id.to_owned(),
+                    progress: Arc::new(Mutex::new(0.64)),
+                });
+            }
+            s
+        });
+
+        snap("android-settings-dark", "dark", || State {
+            screen: Screen::Settings,
+            diagnostics_open: true,
+            ..State::default()
+        });
+
+        snap("android-settings-light", "light", || {
+            let mut s = State {
+                screen: Screen::Settings,
+                ..State::default()
+            };
+            s.settings.ui_theme = core::UiTheme::Light;
+            s
+        });
     }
 }

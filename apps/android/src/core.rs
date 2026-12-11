@@ -163,6 +163,50 @@ fn audio() -> Result<String> {
     ))
 }
 
+/// Theme preference for the Android app.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UiTheme {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl UiTheme {
+    pub fn to_color_scheme(self) -> rune::ColorScheme {
+        match self {
+            UiTheme::System => rune::ColorScheme::System,
+            UiTheme::Light => rune::ColorScheme::Light,
+            UiTheme::Dark => rune::ColorScheme::Dark,
+        }
+    }
+
+    pub fn index(self) -> usize {
+        match self {
+            UiTheme::System => 0,
+            UiTheme::Light => 1,
+            UiTheme::Dark => 2,
+        }
+    }
+
+    pub fn from_index(index: usize) -> Self {
+        match index {
+            1 => UiTheme::Light,
+            2 => UiTheme::Dark,
+            _ => UiTheme::System,
+        }
+    }
+}
+
+fn default_caption_font_size() -> f32 {
+    20.0
+}
+
+fn default_true() -> bool {
+    true
+}
+
 /// Settings subset for the Android shell, persisted as TOML under the data root.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct AndroidSettings {
@@ -172,6 +216,12 @@ pub struct AndroidSettings {
     pub vad_enabled: bool,
     pub save_transcripts: bool,
     pub translation_enabled: bool,
+    #[serde(default)]
+    pub ui_theme: UiTheme,
+    #[serde(default = "default_caption_font_size")]
+    pub caption_font_size: f32,
+    #[serde(default = "default_true")]
+    pub show_timestamps: bool,
 }
 
 impl Default for AndroidSettings {
@@ -182,6 +232,9 @@ impl Default for AndroidSettings {
             vad_enabled: true,
             save_transcripts: true,
             translation_enabled: false,
+            ui_theme: UiTheme::System,
+            caption_font_size: default_caption_font_size(),
+            show_timestamps: true,
         }
     }
 }
@@ -381,10 +434,57 @@ pub fn delete_model(id: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn load_history() -> Result<Vec<santhra_transcript::TranscriptSession>> {
+/// Memory summary shown on the Models screen.
+#[derive(Clone, Copy, Debug)]
+pub struct DeviceMemory {
+    pub total_mb: u64,
+    pub available_mb: u64,
+    pub budget_mb: u64,
+    pub logical_cores: usize,
+}
+
+pub fn device_memory() -> DeviceMemory {
+    let probe = santhra_models::probe();
+    DeviceMemory {
+        total_mb: probe.total_ram_mb,
+        available_mb: probe.available_ram_mb,
+        budget_mb: probe.model_budget_mb(),
+        logical_cores: probe.logical_cores,
+    }
+}
+
+pub fn active_model_installed(settings: &AndroidSettings) -> bool {
+    santhra_models::entry(&settings.model_id).is_some_and(|entry| {
+        santhra_models::model_dir(entry.id)
+            .is_ok_and(|dir| santhra_models::files_present(entry, &dir))
+    })
+}
+
+pub fn translation_model_installed(settings: &AndroidSettings) -> bool {
+    santhra_models::entry(settings.translation_model_id()).is_some_and(|entry| {
+        santhra_models::model_dir(entry.id)
+            .is_ok_and(|dir| santhra_models::files_present(entry, &dir))
+    })
+}
+
+pub fn search_history(query: &str) -> Result<Vec<santhra_transcript::TranscriptSession>> {
     let storage = santhra_transcript::Storage::open_default()?;
     storage.recover_interrupted()?;
-    storage.sessions(50)
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        storage.sessions(50)
+    } else {
+        storage.find_sessions(&santhra_transcript::SessionQuery {
+            search: Some(trimmed.to_owned()),
+            limit: 50,
+            ..Default::default()
+        })
+    }
+}
+
+pub fn delete_session(id: i64) -> Result<()> {
+    let storage = santhra_transcript::Storage::open_default()?;
+    storage.delete_session(id)
 }
 
 pub fn load_session(
@@ -433,6 +533,32 @@ mod tests {
         assert_eq!(id_settings.target_code(), "en");
         assert_eq!(id_settings.translation_model_id(), "opus-mt-id-en-ct2-int8");
         assert!(!id_settings.model_id.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settings_legacy_toml_uses_defaults() {
+        let dir = std::env::temp_dir().join("santhra-android-legacy-settings-test");
+        let path = dir.join("config.toml");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            &path,
+            r#"
+language = "id"
+model_id = "zipformer-en-20m"
+vad_enabled = false
+save_transcripts = true
+translation_enabled = true
+"#,
+        )
+        .unwrap();
+        let loaded = AndroidSettings::load_from(&path).unwrap();
+        assert_eq!(loaded.language, "id");
+        assert!(!loaded.vad_enabled);
+        assert!(loaded.translation_enabled);
+        assert_eq!(loaded.ui_theme, UiTheme::System);
+        assert_eq!(loaded.caption_font_size, 20.0);
+        assert!(loaded.show_timestamps);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

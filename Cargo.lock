@@ -4154,6 +4154,8 @@ dependencies = [
  "anyhow",
  "jni 0.22.4",
  "rune",
+ "rune-kit",
+ "rune-theme-opencode",
  "santhra-models",
  "santhra-runtime",
  "santhra-transcript",
