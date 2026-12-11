@@ -112,7 +112,7 @@ Platform-specific dependencies:
 | `windows` | Windows only | WASAPI loopback via `windows-rs` 0.62 |
 | `jni` | Android only | JNI bridge to the Android host shell |
 | `pactl` | Linux runtime | app enumeration; missing binary → notice, sinks still listed |
-| `rune`, `rune-kit` | desktop only | git rev `afd6ec0`; desktop links `-lxkbcommon` |
+| `rune`, `rune-kit` | desktop + Android host | git rev `89c91cd`; desktop links `-lxkbcommon` |
 | `sherpa-onnx-sys` | all ASR consumers | downloads native libs into `target/sherpa-onnx-prebuilt` |
 | `ureq` | `santhra-models::download` | HTTPS model downloads |
 
@@ -140,7 +140,7 @@ boundaries remain as modules.
 
 Verified against `Cargo.lock` and `apps/desktop/Cargo.toml`; later phases reuse these APIs.
 
-### Rune `rune` / `rune-kit` rev `afd6ec0`
+### Rune `rune` / `rune-kit` rev `89c91cd`
 
 | Capability | API | Used | Phase |
 |---|---|---|---|
@@ -814,3 +814,17 @@ live in `santhra-runtime`; `catalog`, `download` live in `santhra-models`.
     `classes.dex`, each `.so`, and both APK stages). Verified: two releases from the
     same commit/machine produce identical SHA-256 for the aligned-unsigned and the
     signed APK. Cross-machine byte-identity is not claimed.
+22. **Rune update afd6ec0 → 89c91cd (2026-12-11, before UI/UX work).** 704 upstream commits
+    (2026-12-10 → 2026-12-11), mostly perf/refactor churn including the motion fix for
+    `live_w_frac`/`live_h_frac` on exiting elements. No public API break for our usage:
+    `cargo check/clippy -D warnings/test --all` pass unchanged on desktop and Android.
+    The vendored patch set shrinks from nine to five, mirroring upstream: accesskit
+    patches were dropped (the vendored crates were renamed `rune-accesskit-*`), while
+    wgpu-hal/naga/winit/sctk-adwaita/parley_engine stay patched at wgpu 30.0.1.
+    `symphonia` leaves the lockfile with upstream's media changes; our audio path
+    (sherpa-onnx, cpal/PipeWire, Android AudioRecord) is unaffected. Toolchain pins from
+    ADR 21 are unchanged (upstream still on Rust 1.99.1). The Android release APK was
+    rebuilt on the new rev and two-build reproducibility re-verified (new baseline:
+    aligned-unsigned `d16253ab…`, signed `0c8a99be…`); on-device install smoke was
+    pending at execution because no device was connected. Order matters: UI/UX
+    improvement (SAN-55) is built on this API, not the previous one.

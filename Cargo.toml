@@ -16,15 +16,12 @@ license = "GPL-3.0-or-later"
 version = "0.1.0"
 
 # Rune is pre-release: pin one rev for the crate and every patch it needs.
-# Cargo does not inherit a dependency's [patch] table. Keep wgpu/naga/wgpu-hal at
-# 30.0.1 in Cargo.lock; 30.0.2 makes these vendored patches unused.
+# Cargo does not inherit a dependency's [patch] table. Mirror upstream's patch set
+# at 89c91cd: accesskit patches were dropped upstream (vendored as rune-accesskit-*).
+# Keep wgpu/naga/wgpu-hal at 30.0.1 in Cargo.lock; 30.0.2 makes these vendored patches unused.
 [patch.crates-io]
-winit = { git = "https://github.com/anomalyco/rune", rev = "afd6ec07e892747bbc90e80b55fab338f8ec15ee" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "afd6ec07e892747bbc90e80b55fab338f8ec15ee" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "afd6ec07e892747bbc90e80b55fab338f8ec15ee" }
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "afd6ec07e892747bbc90e80b55fab338f8ec15ee" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "afd6ec07e892747bbc90e80b55fab338f8ec15ee" }
-accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "afd6ec07e892747bbc90e80b55fab338f8ec15ee" }
-accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "afd6ec07e892747bbc90e80b55fab338f8ec15ee" }
-accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "afd6ec07e892747bbc90e80b55fab338f8ec15ee" }
-accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "afd6ec07e892747bbc90e80b55fab338f8ec15ee" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "89c91cda6bd59ccaf5dc0c180d8d08222ed9cef9" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "89c91cda6bd59ccaf5dc0c180d8d08222ed9cef9" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "89c91cda6bd59ccaf5dc0c180d8d08222ed9cef9" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "89c91cda6bd59ccaf5dc0c180d8d08222ed9cef9" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "89c91cda6bd59ccaf5dc0c180d8d08222ed9cef9" }
