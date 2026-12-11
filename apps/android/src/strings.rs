@@ -75,6 +75,10 @@ pub fn t(lang: Lang, key: &str) -> &'static str {
             Lang::En => "current",
             Lang::Id => "aktif",
         },
+        (_, "too_large") => match lang {
+            Lang::En => "may not fit this device",
+            Lang::Id => "mungkin tidak muat",
+        },
         (_, "language") => match lang {
             Lang::En => "Language",
             Lang::Id => "Bahasa",

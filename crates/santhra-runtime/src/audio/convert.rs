@@ -70,7 +70,7 @@ impl Converter {
         self.push_mono(&mono)
     }
 
-    fn push_mono(&mut self, mono: &[f32]) -> Vec<f32> {
+    pub fn push_mono(&mut self, mono: &[f32]) -> Vec<f32> {
         if mono.is_empty() {
             return Vec::new();
         }

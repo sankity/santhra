@@ -740,3 +740,40 @@ live in `santhra-runtime`; `catalog`, `download` live in `santhra-models`.
     they were display-only on every platform.
 
 
+20. **Android performance budget (Phase 6.3).** Measured on a Tecno Camon 40 Pro 5G
+    (Android 16, arm64-v8a, 8 GB) with `scripts/android-perf.sh`, which samples
+    `/proc/<pid>/stat` CPU ticks per thread and `status` VmRSS once per second, thermal
+    HAL and battery counter alongside, and reads PSS at the end. `dumpsys cpuinfo` is not
+    used (its window covers roughly five minutes, so the numbers are stale), and neither is
+    `uiautomator` polling inside the measurement loop.
+    The capture path had a unit bug: `READ_SAMPLES = 1600` assumed 16 kHz mono, but
+    playback capture records at 48 kHz stereo, so every `AudioRecord.read` returned
+    16.7 ms and the shell pushed 60 blocks/s through a fresh byte vector and f32 vector per
+    block. Reading 100 ms of interleaved device frames (`rate/10 × channels`), converting
+    i16 to f32 mono in a reused buffer and calling `Converter::push_mono` directly cut the
+    capture thread from 22.8% to 9.7% CPU and ASR from 23.5% to 10.4%. `threads` moved from
+    2 to 1: a desktop `transcribe-batch` sweep over 23.3 s of audio gives RTF
+    0.108–0.116 / 0.102–0.123 / 0.131–0.142 for 1 / 2 / 4 threads, so two threads buy
+    nothing and four cost more.
+    Budget for ASR only (translation is experimental and off by default, so it is not
+    covered here): PSS ≤ 350 MB; CPU sustained ≤ 150% of one core; battery ≤ 10%/h while
+    transcribing speech and ≤ 5%/h in silence; battery temperature ≤ 40 °C after 30
+    minutes.
+
+    | scenario | CPU | PSS | battery |
+    |---|---|---|---|
+    | idle | 0–3% | 199 MB | — |
+    | silence, screen on, 90 s | 43% (was 70%) | 206 MB | — |
+    | speech, screen on, 90 s | 24% (was 54%) | 259 MB | — |
+    | speech, 15 min soak | 24% median, 35% max | 291 MB | 209 mAh/h = 4.0%/h |
+    | silence, screen off, 5 min | 24% | 224 MB | — |
+
+    All measured values are inside the budget. The soak was cut from 30 to 15 minutes
+    because the device was needed elsewhere; the battery temperature stayed flat
+    (31.9 °C → 31.5 °C, max 32.2 °C, CPU 43.3 °C, skin 34.1 °C), so the 40 °C limit has
+    margin. A 20 s Perfetto trace of speech attributes 11.4% of wall time to the ASR thread
+    and 11.2% to capture; capture wakes about 112 times per second for about 1 ms, which is
+    the audio HAL period and is not coalescible by the app because it already reads 100 ms
+    blocks. Lifecycle: the foreground service owns capture, so it survives the screen
+    being off (5 minutes, process and service alive, PSS 224 MB), while swiping the task
+    from recents stops it and the next launch starts from Idle with no stale session.

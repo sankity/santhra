@@ -297,6 +297,13 @@ Debug builds get `android:debuggable` and a stripped copy of the cdylib
 each is 16 KB aligned. Translation on Android loads the same CT2-int8 models in-process —
 the desktop sidecar binary cannot run on Android.
 
+Capture lives in the foreground service, not the activity: it keeps recording with the
+screen off (verified for 5 minutes on the Tecno test device) and stops when the task is
+swiped from recents. `scripts/android-perf.sh --scenario idle|silence|speech --seconds N`
+measures it on a physical device from `/proc` (CPU ticks per thread, VmRSS, thermal HAL,
+battery counter) and writes `summary.txt` plus the raw samples under
+`/tmp/opencode/perf/<label>/`.
+
 Emulator notes: use `-gpu host`. Under `swiftshader_indirect` Rune's Vulkan surface never
 presents on this image (black screen, input ANR); live rotation is also corrupted under
 gfxstream, while a fresh launch lays out landscape correctly. Both need checking on hardware.

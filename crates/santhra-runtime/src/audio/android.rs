@@ -18,8 +18,6 @@ use super::{AudioSource, AudioStream, Target};
 /// `AudioRecord`; the methods are documented in docs/ARCHITECTURE.md.
 const HOST_CLASS: &jni::strings::JNIStr = jni_str!("com.sankity.santhra.audio.SystemAudio");
 const READY_TIMEOUT: Duration = Duration::from_secs(5);
-/// 100 ms at 16 kHz: the same block the capture pipeline feeds to ASR.
-const READ_SAMPLES: usize = 1_600;
 const RECORD_STATE_INITIALIZED: jint = 1;
 
 /// JVM plus the Activity class loader. Rune's host library never initializes
@@ -158,8 +156,13 @@ fn capture_loop(
         }
 
         let mut converter = Converter::new(rate, channels, Kind::I16);
-        let array = env.new_short_array(READ_SAMPLES)?;
-        let mut buffer = vec![0i16; READ_SAMPLES];
+        // 100 ms of interleaved device samples: the block ASR expects. The record
+        // runs at 48 kHz stereo, so this is rate/10 frames, not 1_600 samples.
+        let channels = usize::from(channels);
+        let read_samples = (rate as usize / 10).max(1) * channels;
+        let array = env.new_short_array(read_samples)?;
+        let mut buffer = vec![0i16; read_samples];
+        let mut mono = Vec::with_capacity(read_samples / channels);
         let _ = ready.send(Ok(()));
 
         let outcome = (|| -> Result<()> {
@@ -171,7 +174,7 @@ fn capture_loop(
                     &[
                         JValue::Object(&array),
                         JValue::Int(0),
-                        JValue::Int(READ_SAMPLES as jint),
+                        JValue::Int(read_samples as jint),
                     ],
                 ) {
                     Ok(value) => value
@@ -191,11 +194,11 @@ fn capture_loop(
                 }
                 let read = read as usize;
                 array.get_region(env, 0, &mut buffer[..read])?;
-                let bytes: Vec<u8> = buffer[..read]
-                    .iter()
-                    .flat_map(|sample| sample.to_le_bytes())
-                    .collect();
-                let samples = converter.push(&bytes);
+                mono.clear();
+                mono.extend(buffer[..read].chunks_exact(channels).map(|frame| {
+                    frame.iter().map(|&s| f32::from(s) / 32768.0).sum::<f32>() / channels as f32
+                }));
+                let samples = converter.push_mono(&mono);
                 if !samples.is_empty() && tx.try_send(samples).is_err() {
                     dropped.fetch_add(1, Ordering::Relaxed);
                 }

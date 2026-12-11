@@ -421,6 +421,9 @@ fn screen_models(s: &State, theme: &tok::Theme) -> El {
         if is_current {
             info = format!("{info} · {}", t(lang, "current"));
         }
+        if !model.fits && !is_current {
+            info = format!("{info} · {}", t(lang, "too_large"));
+        }
         let mut row_items = vec![
             text(info)
                 .font(type_::BODY)

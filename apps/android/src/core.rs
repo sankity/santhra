@@ -281,7 +281,7 @@ pub fn session_options(settings: &AndroidSettings) -> Result<santhra_runtime::Se
         vad_enabled: settings.vad_enabled,
         vad_threshold: 0.5,
         vad_min_silence_ms: 800,
-        threads: 2,
+        threads: 1,
         provider: "cpu".into(),
         max_lines: 16,
         show_partial: true,
@@ -304,6 +304,7 @@ pub struct ModelRow {
     pub bytes: u64,
     pub ram_mb: u32,
     pub installed: bool,
+    pub fits: bool,
 }
 
 pub fn model_rows(settings: &AndroidSettings) -> Vec<ModelRow> {
@@ -322,6 +323,7 @@ pub fn model_rows(settings: &AndroidSettings) -> Vec<ModelRow> {
             ids.push(extra);
         }
     }
+    let budget_mb = santhra_models::probe().model_budget_mb();
     ids.iter()
         .filter_map(|id| santhra_models::entry(id))
         .map(|entry| {
@@ -334,6 +336,7 @@ pub fn model_rows(settings: &AndroidSettings) -> Vec<ModelRow> {
                 bytes: entry.total_bytes(),
                 ram_mb: entry.ram_mb,
                 installed,
+                fits: u64::from(entry.ram_mb) <= budget_mb,
             }
         })
         .collect()
