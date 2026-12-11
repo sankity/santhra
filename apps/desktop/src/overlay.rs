@@ -296,6 +296,7 @@ pub fn view_overlay(_: &State, _: &mut Cx<State>) -> El {
         settings.overlay_layout,
         snapshot.finals.len(),
         partial_shown,
+        settings.max_lines,
     )];
     if finals.is_empty() && !partial_shown {
         body = body.child(
@@ -392,6 +393,8 @@ fn caption(content: &str, shared: &Shared, settings: &Settings, italic: bool) ->
     };
     let el = text(content.to_owned())
         .wrap_anywhere()
+        .max_lines(settings.max_lines.max(1))
+        .elide_head()
         .shrink()
         .grow(1.0)
         .min_w(0.0)
@@ -415,10 +418,23 @@ pub(crate) fn shadow_color() -> rune::Color {
     rune::color::hex("#000000B3").unwrap_or(rune::Color::BLACK)
 }
 
-/// Which finals the layout shows: all, the newest one, or none while a partial is visible.
-fn final_range(layout: OverlayLayout, len: usize, partial_shown: bool) -> std::ops::Range<usize> {
+/// Which finals the layout shows: up to `max_lines` in Full mode, the newest one in Compact,
+/// or none while a partial is visible in LastLine.
+fn final_range(
+    layout: OverlayLayout,
+    len: usize,
+    partial_shown: bool,
+    max_lines: usize,
+) -> std::ops::Range<usize> {
     match layout {
-        OverlayLayout::Full => 0..len,
+        OverlayLayout::Full => {
+            if max_lines == 0 {
+                0..len
+            } else {
+                let keep = max_lines.saturating_sub(usize::from(partial_shown));
+                len.saturating_sub(keep)..len
+            }
+        }
         OverlayLayout::Compact => len.saturating_sub(1)..len,
         OverlayLayout::LastLine if partial_shown => 0..0,
         OverlayLayout::LastLine => len.saturating_sub(1)..len,
@@ -556,12 +572,15 @@ mod tests {
 
     #[test]
     fn layouts_select_final_lines() {
-        assert_eq!(final_range(OverlayLayout::Full, 3, true), 0..3);
-        assert_eq!(final_range(OverlayLayout::Compact, 3, false), 2..3);
-        assert_eq!(final_range(OverlayLayout::Compact, 0, true), 0..0);
-        assert_eq!(final_range(OverlayLayout::LastLine, 3, true), 0..0);
-        assert_eq!(final_range(OverlayLayout::LastLine, 3, false), 2..3);
-        assert_eq!(final_range(OverlayLayout::LastLine, 0, false), 0..0);
+        assert_eq!(final_range(OverlayLayout::Full, 3, true, 5), 0..3);
+        assert_eq!(final_range(OverlayLayout::Full, 5, true, 3), 3..5);
+        assert_eq!(final_range(OverlayLayout::Full, 5, false, 3), 2..5);
+        assert_eq!(final_range(OverlayLayout::Full, 3, true, 1), 3..3);
+        assert_eq!(final_range(OverlayLayout::Compact, 3, false, 2), 2..3);
+        assert_eq!(final_range(OverlayLayout::Compact, 0, true, 2), 0..0);
+        assert_eq!(final_range(OverlayLayout::LastLine, 3, true, 2), 0..0);
+        assert_eq!(final_range(OverlayLayout::LastLine, 3, false, 2), 2..3);
+        assert_eq!(final_range(OverlayLayout::LastLine, 0, false, 2), 0..0);
     }
 
     #[test]

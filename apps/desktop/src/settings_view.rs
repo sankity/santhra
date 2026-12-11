@@ -971,10 +971,15 @@ pub(crate) fn recognition_body(
                         .min(1.0)
                         .max(8.0)
                         .step(1.0)
+                        .integer()
+                        .allow_empty(false)
                         .stepper(true)
+                        .width(None)
                         .label(crate::i18n::t!("threads"))
+                        .on_edit(|s: &mut State| &mut s.threads_field)
                         .on_change(|s: &mut State, value| set_threads(s, value))
-                        .build(kit),
+                        .build(kit)
+                        .key("threads-field"),
                 )
                 .build(kit),
         ),
@@ -1250,10 +1255,15 @@ pub(crate) fn appearance_body(
                                     .min(12.0)
                                     .max(72.0)
                                     .step(1.0)
+                                    .integer()
+                                    .allow_empty(false)
                                     .stepper(true)
+                                    .width(None)
                                     .label(crate::i18n::t!("font_size"))
+                                    .on_edit(|s: &mut State| &mut s.font_field)
                                     .on_change(|s: &mut State, value| set_font_size(s, value))
-                                    .build(kit),
+                                    .build(kit)
+                                    .key("font-size-field"),
                             )
                             .build(kit)
                             .grow(1.0)
@@ -1267,10 +1277,15 @@ pub(crate) fn appearance_body(
                                     .min(1.0)
                                     .max(5.0)
                                     .step(1.0)
+                                    .integer()
+                                    .allow_empty(false)
                                     .stepper(true)
+                                    .width(None)
                                     .label(crate::i18n::t!("caption_lines"))
+                                    .on_edit(|s: &mut State| &mut s.lines_field)
                                     .on_change(|s: &mut State, value| set_lines(s, value))
-                                    .build(kit),
+                                    .build(kit)
+                                    .key("caption-lines-field"),
                             )
                             .build(kit)
                             .grow(1.0)
@@ -1468,11 +1483,15 @@ fn live_preview_card(settings: &Settings, kit: &Kit, _dark: bool) -> El {
     let mut sample_final = text(crate::i18n::t!("preview_sample_final"))
         .font(final_style)
         .color(settings.text_color_value())
-        .wrap();
+        .wrap()
+        .max_lines(settings.max_lines.max(1))
+        .elide_head();
     let mut sample_partial = text(crate::i18n::t!("preview_sample_partial"))
         .font(partial_style)
         .color(settings.text_color_value().alpha(0.78))
-        .wrap();
+        .wrap()
+        .max_lines(settings.max_lines.max(1))
+        .elide_head();
 
     if let Some((dx, dy, blur)) = crate::overlay::shadow_spec(settings.overlay_shadow) {
         let sc = crate::overlay::shadow_color();
@@ -1820,6 +1839,7 @@ pub(crate) fn set_preset(s: &mut State, index: usize) {
         settings.chunk_ms = profile.chunk_ms;
         settings.buffer_ms = profile.buffer_ms;
         settings.threads = profile.threads;
+        s.threads_field = rune_kit::NumberFieldState::new(Some(profile.threads as f64));
         let language = settings
             .language
             .clone()
