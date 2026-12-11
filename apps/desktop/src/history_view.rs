@@ -1,21 +1,26 @@
 use std::collections::HashSet;
+use std::sync::atomic::Ordering;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rune::{
-    El, FileDialogOptions, FileDialogResult, GrowthSpec, ScrollSpec, TextEdit, Tx, col, el, row,
-    text,
+    El, FileDialogOptions, FileDialogResult, GrowthSpec, ScrollSpec, TextEdit, Tx, col, icon, row,
+    spacer, text,
 };
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, Callout, Checkbox, Combobox, ComboboxOption,
-    ComboboxState, Dialog, IconButton, Kit, ListRow, Loader, ScrollBar, SegmentedControl, Select,
-    SplitAxis, SplitPane, Switch, TextArea, TextInput, Toast, ToastRegion, glyphs,
+    ComboboxState, ControlSize, CopyButton, DescriptionList, Dialog, Divider, FindBar,
+    FindBarAppearance, IconButton, IconButtonVariant, Kit, ListRow, Loader, Menu, MenuItem,
+    Placement, ScrollBar, SegmentedControl, SplitAxis, SplitPane, TextArea, TextInput, Toast,
+    ToastRegion, glyphs,
 };
 use santhra_models::speech_languages;
-use santhra_transcript::ExportFormat;
-use santhra_transcript::SessionQuery;
-use santhra_transcript::{TranscriptSegment, TranscriptSession};
+use santhra_transcript::{
+    ExportFormat, SegmentStatus, SessionQuery, TranscriptSegment, TranscriptSession,
+    TranslationStatus,
+};
 
-use crate::app::{Shared, State, with_history};
+use crate::app::{Section, Shared, State, with_history};
+use crate::theme::{self, icons};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum DateRange {
@@ -53,6 +58,11 @@ pub struct HistoryState {
     pub dirty: bool,
     pub error: Option<String>,
     pub export_open: bool,
+    pub more_open: bool,
+    pub find_open: bool,
+    pub find_query: TextEdit,
+    pub find_match_index: Option<usize>,
+    pub selecting: bool,
     pub notice: Option<String>,
     pub notice_id: u64,
     pub editing: Option<(i64, TextEdit)>,
@@ -76,6 +86,11 @@ impl Default for HistoryState {
             dirty: false,
             error: None,
             export_open: false,
+            more_open: false,
+            find_open: false,
+            find_query: TextEdit::default(),
+            find_match_index: None,
+            selecting: false,
             notice: None,
             notice_id: 0,
             editing: None,
@@ -84,7 +99,7 @@ impl Default for HistoryState {
             bookmarks_only: false,
             notes: TextEdit::default(),
             notes_open: false,
-            split_ratio: 0.32,
+            split_ratio: 0.36,
             open: None,
         }
     }
@@ -109,7 +124,7 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-fn ago(ms: i64) -> String {
+pub fn ago(ms: i64) -> String {
     let seconds = (now_ms() - ms).max(0) / 1000;
     if seconds < 60 {
         "just now".into()
@@ -145,6 +160,77 @@ fn matching<'a>(
         .iter()
         .filter(|seg| filter.is_none_or(|q| seg.source_text.to_lowercase().contains(q)))
         .collect()
+}
+
+fn find_matches(open: &OpenTranscript, query: &str) -> Vec<i64> {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    open.visible
+        .iter()
+        .filter(|seg| seg.source_text.to_lowercase().contains(&needle))
+        .map(|seg| seg.id)
+        .collect()
+}
+
+fn sync_find_reveal(s: &mut State) {
+    let Some(open) = &mut s.history.open else {
+        s.history.find_match_index = None;
+        return;
+    };
+    let matches = find_matches(open, &s.history.find_query.text);
+    if matches.is_empty() {
+        s.history.find_match_index = None;
+        return;
+    }
+    let idx = s
+        .history
+        .find_match_index
+        .unwrap_or(0)
+        .min(matches.len() - 1);
+    s.history.find_match_index = Some(idx);
+    open.reveal_key = Some(format!("seg-{}", matches[idx]));
+}
+
+fn step_find(s: &mut State, forward: bool) {
+    let Some(open) = &mut s.history.open else {
+        return;
+    };
+    let matches = find_matches(open, &s.history.find_query.text);
+    if matches.is_empty() {
+        s.history.find_match_index = None;
+        return;
+    }
+    let len = matches.len();
+    let next = match s.history.find_match_index {
+        Some(cur) if forward => (cur + 1) % len,
+        Some(cur) => (cur + len - 1) % len,
+        None => 0,
+    };
+    s.history.find_match_index = Some(next);
+    open.reveal_key = Some(format!("seg-{}", matches[next]));
+}
+
+pub fn toggle_find(s: &mut State, tx: &mut Tx) {
+    if s.history.find_open {
+        s.history.find_open = false;
+        s.history.find_match_index = None;
+    } else {
+        s.history.find_open = true;
+        s.history.find_query.focused = true;
+        sync_find_reveal(s);
+        tx.focus("history-find", false);
+    }
+    tx.instant();
+}
+
+pub fn open_session_from_sidebar(s: &mut State, id: i64) {
+    s.section = Section::History;
+    if s.history.sessions.is_empty() {
+        refresh(s);
+    }
+    open_session(s, id);
 }
 
 pub fn refresh(s: &mut State) {
@@ -188,6 +274,11 @@ fn open_session(s: &mut State, id: i64) {
             let visible = segments.clone();
             clear_notice(s);
             s.history.export_open = false;
+            s.history.more_open = false;
+            s.history.find_open = false;
+            s.history.find_query = TextEdit::default();
+            s.history.find_match_index = None;
+            s.history.selecting = false;
             s.history.editing = None;
             s.history.selected.clear();
             s.history.bookmarks = bookmarks.into_iter().map(|b| b.segment_id).collect();
@@ -229,6 +320,7 @@ fn save_rename(s: &mut State) {
             }
             s.history.error = None;
             s.history.dirty = true;
+            s.recent_dirty = true;
         }
         Err(err) => s.history.error = Some(format!("{err:#}")),
     }
@@ -242,6 +334,7 @@ fn delete_session(s: &mut State) {
             s.history.open = None;
             s.history.error = None;
             s.history.dirty = true;
+            s.recent_dirty = true;
         }
         Err(err) => s.history.error = Some(format!("{err:#}")),
     }
@@ -268,6 +361,7 @@ fn apply_filter(s: &mut State) {
         .filter(|seg| !bookmarks_only || bookmarks.contains(&seg.id))
         .cloned()
         .collect();
+    sync_find_reveal(s);
 }
 
 fn refresh_bookmarks(s: &mut State) {
@@ -339,6 +433,7 @@ fn copy_selected(s: &mut State, tx: &mut Tx) {
         &open.session,
         &selected,
     ));
+    set_notice(s, format!("Copied {} segments", selected.len()));
 }
 
 fn bookmark_selected(s: &mut State) {
@@ -463,16 +558,6 @@ fn save_export(s: &mut State, result: FileDialogResult, format: ExportFormat) {
     }
 }
 
-fn copy_all(s: &mut State, tx: &mut Tx) {
-    if let Some(open) = &s.history.open {
-        tx.copy(santhra_transcript::render(
-            ExportFormat::Txt,
-            &open.session,
-            &open.segments,
-        ));
-    }
-}
-
 pub fn history_body(s: &State, kit: &Kit, overlays: &mut Vec<El>, narrow: bool) -> El {
     let mut list_only = || {
         col()
@@ -481,9 +566,9 @@ pub fn history_body(s: &State, kit: &Kit, overlays: &mut Vec<El>, narrow: bool) 
             .w_full()
             .max_w(920.0)
             .min_h(0.0)
-            .px(24.0)
-            .pb(24.0)
-            .gap(16.0)
+            .px(20.0)
+            .py(16.0)
+            .gap(12.0)
             .scroll(ScrollSpec {
                 stick_bottom: false,
             })
@@ -492,7 +577,7 @@ pub fn history_body(s: &State, kit: &Kit, overlays: &mut Vec<El>, narrow: bool) 
     };
     let content = if narrow {
         if s.history.open.is_some() {
-            transcript_body(s, kit, overlays)
+            transcript_body(s, kit, overlays, true)
         } else {
             list_only()
         }
@@ -502,28 +587,36 @@ pub fn history_body(s: &State, kit: &Kit, overlays: &mut Vec<El>, narrow: bool) 
             .w_full()
             .min_w(0.0)
             .min_h(0.0)
+            .px(16.0)
+            .py(16.0)
             .scroll(ScrollSpec {
                 stick_bottom: false,
             })
             .child(list_view(s, kit, overlays))
             .scroll_bar(kit);
         let second = if s.history.open.is_some() {
-            transcript_body(s, kit, overlays)
+            transcript_body(s, kit, overlays, false)
         } else {
             col()
                 .key("history-detail-empty")
                 .w_full()
                 .min_w(0.0)
                 .grow(1.0)
+                .gap(8.0)
                 .center()
                 .child(
                     text(crate::i18n::t!("select_transcript"))
                         .font(kit.ty.ui_medium)
                         .color(kit.c.text_base),
                 )
+                .child(
+                    text(crate::i18n::t!("history_empty_hint"))
+                        .font(kit.ty.small)
+                        .color(kit.c.text_faint),
+                )
         };
         SplitPane::new(SplitAxis::Horizontal, s.history.split_ratio, first, second)
-            .min_sizes(220.0, 360.0)
+            .min_sizes(272.0, 380.0)
             .on_change(|s: &mut State, ratio| s.history.split_ratio = ratio)
             .build(kit)
     };
@@ -531,10 +624,13 @@ pub fn history_body(s: &State, kit: &Kit, overlays: &mut Vec<El>, narrow: bool) 
         overlays.push(
             ToastRegion::new()
                 .toast(
-                    Toast::new(format!("history-notice-{}", s.history.notice_id), "History")
-                        .description(notice.clone())
-                        .on_close(|s: &mut State| clear_notice(s))
-                        .build(kit),
+                    Toast::new(
+                        format!("history-notice-{}", s.history.notice_id),
+                        crate::i18n::t!("nav_history"),
+                    )
+                    .description(notice.clone())
+                    .on_close(|s: &mut State| clear_notice(s))
+                    .build(kit),
                 )
                 .build(kit),
         );
@@ -542,21 +638,121 @@ pub fn history_body(s: &State, kit: &Kit, overlays: &mut Vec<El>, narrow: bool) 
     content
 }
 
+pub fn history_inspector(s: &State, kit: &Kit) -> El {
+    let Some(open) = &s.history.open else {
+        return col()
+            .key("history-inspector-empty")
+            .w_full()
+            .h_full()
+            .padding(20.0)
+            .center()
+            .child(
+                text(crate::i18n::t!("select_transcript"))
+                    .font(kit.ty.small)
+                    .color(kit.c.text_faint),
+            );
+    };
+
+    let duration = open
+        .session
+        .ended_at_ms
+        .unwrap_or(open.session.updated_at_ms)
+        .saturating_sub(open.session.created_at_ms);
+
+    let details = DescriptionList::new()
+        .key("history-session-details")
+        .dividers(true)
+        .item(
+            crate::i18n::t!("elapsed_label"),
+            clock((duration / 1000).max(0) as u64 * 1000),
+        )
+        .item(
+            crate::i18n::t!("segments_label"),
+            open.segments.len().to_string(),
+        )
+        .item(
+            crate::i18n::t!("language"),
+            open.session.source_language.as_deref().unwrap_or("unknown"),
+        )
+        .item(
+            crate::i18n::t!("model_label"),
+            open.session.model_id.clone(),
+        )
+        .item(
+            crate::i18n::t!("source_label"),
+            open.session.source_id.clone(),
+        )
+        .build(kit);
+
+    let body = col()
+        .w_full()
+        .min_w(0.0)
+        .padding(16.0)
+        .gap(16.0)
+        .child(
+            text(crate::i18n::t!("session_details"))
+                .font(kit.ty.ui_medium)
+                .color(kit.c.text_base),
+        )
+        .child(details)
+        .child(Divider::horizontal().build(kit))
+        .child(
+            row()
+                .w_full()
+                .min_w(0.0)
+                .center_y()
+                .justify_between()
+                .child(
+                    text(crate::i18n::t!("session_notes"))
+                        .font(kit.ty.small_medium)
+                        .color(kit.c.text_muted),
+                )
+                .child(
+                    Button::new(crate::i18n::t!("save"))
+                        .control_size(ControlSize::Small)
+                        .on_press(save_notes)
+                        .build(kit),
+                ),
+        )
+        .child(
+            TextArea::new(&s.history.notes)
+                .label(crate::i18n::t!("session_notes"))
+                .placeholder(crate::i18n::t!("notes_placeholder"))
+                .width(None)
+                .rows(6)
+                .on_edit(|s: &mut State| &mut s.history.notes)
+                .build(kit),
+        );
+
+    col()
+        .key("history-inspector")
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(body)
+        .scroll_bar(kit)
+}
+
 fn list_view(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
-    let search = TextInput::new(&s.history.query)
-        .placeholder("Search titles and text")
+    let mut search_builder = TextInput::new(&s.history.query)
+        .placeholder("Search transcripts")
         .leading_icon(&glyphs::SEARCH)
-        .clear_button()
         .width(None)
         .on_edit(|s: &mut State| &mut s.history.query)
         .on_change(|s: &mut State, tx: &mut Tx| {
             s.history.dirty = true;
             tx.instant();
-        })
-        .build(kit);
+        });
+    if !s.history.query.text.is_empty() {
+        search_builder = search_builder.clear_button();
+    }
+    let search = search_builder.build(kit);
 
     let range = SegmentedControl::new(
-        &["All", "24h", "7d", "30d"],
+        &["All", "1d", "7d", "1m"],
         Some(match s.history.range {
             DateRange::All => 0,
             DateRange::Day => 1,
@@ -591,6 +787,7 @@ fn list_view(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
         |s: &mut State| &mut s.history.language_combo,
     )
     .label("Language")
+    .fill()
     .modal_wheel_outside(true)
     .current(Some(s.history.language.as_deref().unwrap_or("all")))
     .on_choose(|s: &mut State, id, tx| {
@@ -604,14 +801,13 @@ fn list_view(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
     })
     .build(kit, overlays);
 
-    let mut content = col().w_full().gap(16.0).child(search).child(
-        row()
-            .gap(12.0)
-            .center_y()
-            .flex_wrap()
-            .child(range)
-            .child(language),
-    );
+    let mut content = col()
+        .w_full()
+        .min_w(0.0)
+        .gap(10.0)
+        .child(search)
+        .child(range)
+        .child(language);
 
     if let Some(error) = &s.history.error {
         content = content.child(
@@ -636,19 +832,26 @@ fn list_view(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
         );
     }
     if s.history.sessions.is_empty() && s.history.error.is_none() && !s.history.dirty {
-        return content
-            .child(
-                text(crate::i18n::t!("history_empty_title"))
-                    .font(kit.ty.ui_medium)
-                    .color(kit.c.text_base),
-            )
-            .child(
-                text(crate::i18n::t!("history_empty_hint"))
-                    .font(kit.ty.small)
-                    .color(kit.c.text_faint),
-            );
+        return content.child(
+            col()
+                .w_full()
+                .py(24.0)
+                .gap(4.0)
+                .items_center()
+                .child(
+                    text(crate::i18n::t!("history_empty_title"))
+                        .font(kit.ty.ui_medium)
+                        .color(kit.c.text_base),
+                )
+                .child(
+                    text(crate::i18n::t!("history_empty_hint"))
+                        .font(kit.ty.small)
+                        .color(kit.c.text_faint),
+                ),
+        );
     }
 
+    let mut rows = col().w_full().gap(2.0).pt(4.0);
     for session in &s.history.sessions {
         let id = session.id;
         let active = s
@@ -657,7 +860,7 @@ fn list_view(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
             .as_ref()
             .is_some_and(|open| open.session.id == id);
         let title = if session.title.trim().is_empty() {
-            "Untitled session".to_owned()
+            crate::i18n::t!("untitled_session").to_owned()
         } else {
             session.title.clone()
         };
@@ -665,25 +868,21 @@ fn list_view(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
         if let Some(language) = &session.source_language {
             meta.push(language.clone());
         }
-        meta.push(session.model_id.clone());
-        let mut row = ListRow::new(title)
-            .key(format!("session-{}", id))
-            .description(meta.join("  ·  "))
+        let item = ListRow::new(title)
+            .key(format!("session-{id}"))
+            .description(meta.join(" · "))
             .selected(active)
-            .on_press(move |s: &mut State| open_session(s, id));
-        if active {
-            row =
-                row.trailing_accessory(Badge::new("Open").variant(BadgeVariant::Accent).build(kit));
-        }
-        content = content.child(row.build(kit));
+            .on_press(move |s: &mut State| open_session(s, id))
+            .build(kit);
+        rows = rows.child(item);
     }
-    content
+    content.child(rows)
 }
 
-fn transcript_body(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
+fn transcript_body(s: &State, kit: &Kit, overlays: &mut Vec<El>, narrow: bool) -> El {
     let open = s.history.open.as_ref().expect("history transcript is open");
     let title = if open.session.title.trim().is_empty() {
-        "Untitled session".to_owned()
+        crate::i18n::t!("untitled_session").to_owned()
     } else {
         open.session.title.clone()
     };
@@ -692,173 +891,365 @@ fn transcript_body(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
         .ended_at_ms
         .unwrap_or(open.session.updated_at_ms)
         .saturating_sub(open.session.created_at_ms);
+    let seg_count = crate::i18n::tf!("segments_count", &[("count", &open.segments.len())]);
     let meta = format!(
-        "{}  ·  {}  ·  {}",
+        "{}  ·  {}  ·  {}  ·  {}",
         ago(open.session.created_at_ms),
         open.session.source_language.as_deref().unwrap_or("unknown"),
-        clock((duration / 1000).max(0) as u64),
+        clock((duration / 1000).max(0) as u64 * 1000),
+        seg_count,
     );
-    let all_selected = !open.visible.is_empty()
-        && open
-            .visible
-            .iter()
-            .all(|seg| s.history.selected.contains(&seg.id));
-    let edit_actions = if s.history.editing.is_some() {
-        row()
-            .gap(8.0)
-            .center_y()
-            .child(Button::new("Save").on_press(save_edit).build(kit))
-            .child(
-                Button::new("Cancel")
-                    .on_press(|s: &mut State| s.history.editing = None)
-                    .build(kit),
-            )
-    } else {
-        el()
-    };
 
-    let mut header = col().w_full().gap(8.0).child(
-        row().gap(8.0).center_y().flex_wrap().child(
-            Button::new("Back")
-                .on_press(|s: &mut State| s.history.open = None)
-                .build(kit),
-        ),
-    );
-    header = if open.renaming {
+    let full_text = santhra_transcript::render(ExportFormat::Txt, &open.session, &open.segments);
+    let copy_all_btn = CopyButton::new(full_text)
+        .bind(&s.copy_transcript_state, |s: &mut State| {
+            &mut s.copy_transcript_state
+        })
+        .show_label(!narrow)
+        .label(crate::i18n::t!("copy_all"))
+        .copied_label(crate::i18n::t!("copied"))
+        .help(crate::i18n::t!("copy_all"))
+        .build(kit);
+
+    let export_trigger = Button::new(crate::i18n::t!("export"))
+        .icon(&icons::EXPORT_SHARE)
+        .variant(ButtonVariant::Ghost)
+        .expanded(s.history.export_open)
+        .on_press(|s: &mut State| {
+            s.history.export_open = !s.history.export_open;
+            s.history.more_open = false;
+        })
+        .build(kit);
+    let export_menu = Menu::new("history-export-menu")
+        .label(crate::i18n::t!("export"))
+        .trigger(export_trigger)
+        .placement(Placement::BottomEnd)
+        .open(s.history.export_open)
+        .on_close(|s: &mut State| s.history.export_open = false)
+        .item(
+            MenuItem::new("TXT")
+                .on_select_tx(|s: &mut State, tx: &mut Tx| begin_export(s, "TXT", tx)),
+        )
+        .item(
+            MenuItem::new("Markdown")
+                .on_select_tx(|s: &mut State, tx: &mut Tx| begin_export(s, "Markdown", tx)),
+        )
+        .item(
+            MenuItem::new("JSON")
+                .on_select_tx(|s: &mut State, tx: &mut Tx| begin_export(s, "JSON", tx)),
+        )
+        .item(
+            MenuItem::new("SRT")
+                .on_select_tx(|s: &mut State, tx: &mut Tx| begin_export(s, "SRT", tx)),
+        )
+        .item(
+            MenuItem::new("WebVTT")
+                .on_select_tx(|s: &mut State, tx: &mut Tx| begin_export(s, "WebVTT", tx)),
+        )
+        .build(kit, overlays);
+
+    let more_trigger = IconButton::new(&icons::MORE_HORIZONTAL)
+        .variant(IconButtonVariant::GhostMuted)
+        .expanded(s.history.more_open)
+        .label(crate::i18n::t!("more_actions"))
+        .help(crate::i18n::t!("more_actions"))
+        .on_press(|s: &mut State| {
+            s.history.more_open = !s.history.more_open;
+            s.history.export_open = false;
+        })
+        .build(kit);
+
+    let more_menu = Menu::new("history-more-menu")
+        .label(crate::i18n::t!("more_actions"))
+        .trigger(more_trigger)
+        .placement(Placement::BottomEnd)
+        .open(s.history.more_open)
+        .on_close(|s: &mut State| s.history.more_open = false)
+        .item(
+            MenuItem::new(crate::i18n::t!("find_in_transcript"))
+                .icon(&glyphs::SEARCH)
+                .shortcut("Ctrl+F")
+                .on_select_tx(|s: &mut State, tx: &mut Tx| {
+                    s.history.more_open = false;
+                    toggle_find(s, tx);
+                }),
+        )
+        .item(
+            MenuItem::new(crate::i18n::t!("bookmarks_only"))
+                .icon(&glyphs::STAR)
+                .checked(s.history.bookmarks_only)
+                .on_select(|s: &mut State| {
+                    s.history.bookmarks_only = !s.history.bookmarks_only;
+                    apply_filter(s);
+                }),
+        )
+        .item(
+            MenuItem::new(crate::i18n::t!("select_segments"))
+                .checked(s.history.selecting)
+                .on_select(|s: &mut State| {
+                    s.history.selecting = !s.history.selecting;
+                    if !s.history.selecting {
+                        s.history.selected.clear();
+                    }
+                    s.history.more_open = false;
+                }),
+        )
+        .item(
+            MenuItem::new(crate::i18n::t!("session_notes"))
+                .icon(&icons::NOTES)
+                .on_select(|s: &mut State| {
+                    s.history.more_open = false;
+                    s.history.notes_open = true;
+                }),
+        )
+        .item(
+            MenuItem::new(crate::i18n::t!("rename"))
+                .icon(&glyphs::CURSOR_TEXT)
+                .on_select(|s: &mut State| {
+                    s.history.more_open = false;
+                    if let Some(open) = &mut s.history.open {
+                        open.renaming = true;
+                        open.rename = TextEdit::new(open.session.title.clone());
+                    }
+                }),
+        )
+        .separator()
+        .item(
+            MenuItem::new(crate::i18n::t!("delete"))
+                .icon(&icons::TRASH)
+                .danger(true)
+                .on_select(|s: &mut State| {
+                    s.history.more_open = false;
+                    if let Some(open) = &mut s.history.open {
+                        open.confirm_delete = true;
+                    }
+                }),
+        )
+        .build(kit, overlays);
+
+    let title_block = if open.renaming {
         let rename = TextInput::new(&open.rename)
             .placeholder("Session title")
-            .width(Some(280.0))
+            .width(Some(260.0))
             .on_edit(|s: &mut State| &mut s.history.open.as_mut().expect("open").rename)
             .on_submit(|s: &mut State, _| save_rename(s))
             .build(kit);
-        header.child(
-            row()
-                .gap(8.0)
-                .center_y()
-                .flex_wrap()
-                .child(rename)
-                .child(Button::new("Save").on_press(save_rename).build(kit)),
-        )
-    } else {
-        header.child(
-            row()
-                .gap(8.0)
-                .center_y()
-                .flex_wrap()
-                .child(text(title).font(kit.ty.ui_medium).color(kit.c.text_base))
-                .child(
-                    Select::new(
-                        "export-format",
-                        &["TXT", "Markdown", "JSON", "SRT", "WebVTT"],
-                    )
-                    .label("Export format")
-                    .modal_wheel_outside(true)
-                    .placeholder("Export")
-                    .open(s.history.export_open)
-                    .width(110.0)
-                    .on_toggle(|s: &mut State| {
-                        s.history.export_open = !s.history.export_open;
+        row()
+            .gap(8.0)
+            .center_y()
+            .child(rename)
+            .child(
+                Button::new(crate::i18n::t!("save"))
+                    .variant(ButtonVariant::Contrast)
+                    .on_press(save_rename)
+                    .build(kit),
+            )
+            .child(
+                Button::new(crate::i18n::t!("cancel"))
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(|s: &mut State| {
+                        if let Some(open) = &mut s.history.open {
+                            open.renaming = false;
+                        }
                     })
-                    .on_choose(|s: &mut State, label, tx| begin_export(s, label, tx))
-                    .build(kit, overlays),
-                )
-                .child(Button::new("Copy all").on_press(copy_all).build(kit))
-                .child(
-                    Checkbox::new(all_selected)
-                        .label("Select all")
-                        .on_toggle(|s: &mut State| toggle_select_all(s))
-                        .build(kit),
-                )
-                .child(
-                    Button::new("Copy selected")
-                        .on_press(copy_selected)
-                        .build(kit),
-                )
-                .child(
-                    Button::new("Bookmark selected")
-                        .on_press(bookmark_selected)
-                        .build(kit),
-                )
-                .child(
-                    Switch::new(s.history.bookmarks_only)
-                        .label("Bookmarks only")
-                        .on_toggle(|s: &mut State| {
-                            s.history.bookmarks_only = !s.history.bookmarks_only;
-                            apply_filter(s);
-                        })
-                        .build(kit),
-                )
-                .child(
-                    Button::new("Notes")
-                        .on_press(|s: &mut State| {
-                            s.history.notes_open = true;
-                        })
-                        .build(kit),
-                )
-                .child(edit_actions)
-                .child(
-                    Button::new("Rename")
-                        .on_press(|s: &mut State| {
-                            if let Some(open) = &mut s.history.open {
-                                open.renaming = true;
-                                open.rename = TextEdit::new(open.session.title.clone());
-                            }
-                        })
-                        .build(kit),
-                )
-                .child(
-                    Button::new("Delete")
-                        .variant(ButtonVariant::Danger)
-                        .on_press(|s: &mut State| {
-                            if let Some(open) = &mut s.history.open {
-                                open.confirm_delete = true;
-                            }
-                        })
-                        .build(kit),
-                ),
+                    .build(kit),
+            )
+    } else {
+        let mut lead = row().gap(8.0).center_y().grow(1.0).min_w(0.0);
+        if narrow {
+            lead = lead.child(
+                IconButton::new(&glyphs::CHEVRON_LEFT)
+                    .variant(IconButtonVariant::GhostMuted)
+                    .label(crate::i18n::t!("back"))
+                    .on_press(|s: &mut State| s.history.open = None)
+                    .build(kit),
+            );
+        }
+        lead.child(
+            text(title)
+                .font(kit.ty.body_medium)
+                .color(kit.c.text_base)
+                .shrink()
+                .min_w(0.0)
+                .truncate(),
         )
     };
-    header = header.child(
-        text(meta)
-            .font(kit.ty.small)
-            .color(kit.c.text_muted)
-            .truncate(),
-    );
-    if !s.history.selected.is_empty() {
-        header = header.child(
-            Badge::new(format!("{} selected", s.history.selected.len()))
-                .variant(BadgeVariant::Accent)
-                .build(kit),
+
+    let header_bar = col()
+        .w_full()
+        .min_w(0.0)
+        .px(if narrow { 16.0 } else { 24.0 })
+        .pt(16.0)
+        .pb(12.0)
+        .gap(8.0)
+        .child(
+            row()
+                .w_full()
+                .min_w(0.0)
+                .gap(8.0)
+                .center_y()
+                .child(title_block)
+                .child(more_menu),
+        )
+        .child(
+            row()
+                .w_full()
+                .min_w(0.0)
+                .gap(8.0)
+                .center_y()
+                .child(
+                    text(meta)
+                        .font(kit.ty.small)
+                        .color(kit.c.text_muted)
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .children(s.history.bookmarks_only.then(|| {
+                    Badge::new(crate::i18n::t!("bookmarks_only"))
+                        .variant(BadgeVariant::Accent)
+                        .build(kit)
+                }))
+                .child(
+                    row()
+                        .gap(6.0)
+                        .center_y()
+                        .child(copy_all_btn)
+                        .child(export_menu),
+                ),
         );
-    }
 
     let mut page = col()
         .key("history-transcript")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .px(24.0)
-        .pb(24.0)
-        .gap(12.0)
-        .child(header);
+        .child(header_bar)
+        .child(Divider::horizontal().build(kit));
+
+    if s.history.find_open {
+        let matches = find_matches(open, &s.history.find_query.text);
+        let find_bar = FindBar::new(&s.history.find_query)
+            .appearance(FindBarAppearance::Inline)
+            .placeholder(crate::i18n::t!("find_placeholder"))
+            .matches(s.history.find_match_index, matches.len())
+            .on_edit(|s: &mut State| &mut s.history.find_query)
+            .on_change(|s: &mut State, _| sync_find_reveal(s))
+            .on_step(|s: &mut State, forward, _| step_find(s, forward))
+            .on_close(|s: &mut State, _| {
+                s.history.find_open = false;
+                s.history.find_match_index = None;
+            })
+            .build(kit)
+            .key("history-find");
+        page = page.child(find_bar);
+    }
+
+    if s.history.selecting || !s.history.selected.is_empty() {
+        let all_selected = !open.visible.is_empty()
+            && open
+                .visible
+                .iter()
+                .all(|seg| s.history.selected.contains(&seg.id));
+        let bulk_bar = row()
+            .w_full()
+            .px(if narrow { 16.0 } else { 24.0 })
+            .py(8.0)
+            .gap(8.0)
+            .center_y()
+            .fill(kit.c.layer_01)
+            .child(
+                Checkbox::new(all_selected)
+                    .label(crate::i18n::t!("select_all"))
+                    .on_toggle(|s: &mut State| toggle_select_all(s))
+                    .build(kit),
+            )
+            .child(
+                Badge::new(format!("{} selected", s.history.selected.len()))
+                    .variant(BadgeVariant::Accent)
+                    .build(kit),
+            )
+            .child(spacer())
+            .child(
+                Button::new(crate::i18n::t!("copy_selected"))
+                    .control_size(ControlSize::Small)
+                    .disabled(s.history.selected.is_empty())
+                    .on_press(copy_selected)
+                    .build(kit),
+            )
+            .child(
+                Button::new(crate::i18n::t!("bookmark_selected"))
+                    .control_size(ControlSize::Small)
+                    .disabled(s.history.selected.is_empty())
+                    .on_press(bookmark_selected)
+                    .build(kit),
+            )
+            .child(
+                Button::new(crate::i18n::t!("done"))
+                    .variant(ButtonVariant::Ghost)
+                    .control_size(ControlSize::Small)
+                    .on_press(|s: &mut State| {
+                        s.history.selecting = false;
+                        s.history.selected.clear();
+                    })
+                    .build(kit),
+            );
+        page = page.child(bulk_bar).child(Divider::horizontal().build(kit));
+    }
+
+    if s.history.editing.is_some() {
+        let edit_bar = row()
+            .w_full()
+            .px(if narrow { 16.0 } else { 24.0 })
+            .py(8.0)
+            .gap(8.0)
+            .center_y()
+            .fill(kit.c.layer_01)
+            .child(
+                text("Editing segment")
+                    .font(kit.ty.small_medium)
+                    .color(kit.c.text_muted),
+            )
+            .child(spacer())
+            .child(
+                Button::new(crate::i18n::t!("cancel"))
+                    .variant(ButtonVariant::Ghost)
+                    .control_size(ControlSize::Small)
+                    .on_press(|s: &mut State| s.history.editing = None)
+                    .build(kit),
+            )
+            .child(
+                Button::new(crate::i18n::t!("save"))
+                    .variant(ButtonVariant::Contrast)
+                    .control_size(ControlSize::Small)
+                    .on_press(save_edit)
+                    .build(kit),
+            );
+        page = page.child(edit_bar).child(Divider::horizontal().build(kit));
+    }
 
     if let Some(error) = &s.history.error {
         page = page.child(
-            Callout::danger()
-                .title("History unavailable")
-                .description(error.clone())
-                .role("alert")
-                .build(kit),
+            col().px(24.0).pt(12.0).child(
+                Callout::danger()
+                    .title("History unavailable")
+                    .description(error.clone())
+                    .role("alert")
+                    .build(kit),
+            ),
         );
     }
     if let Some(filter) = &open.filter {
         let matches = matching(&open.segments, Some(filter.as_str())).len();
         page = page.child(
             row()
+                .px(24.0)
+                .pt(10.0)
                 .gap(8.0)
                 .center_y()
                 .child(
-                    Badge::new(format!("{matches} matches · showing all"))
+                    Badge::new(format!("{matches} matches"))
                         .variant(BadgeVariant::Accent)
                         .build(kit),
                 )
@@ -880,34 +1271,41 @@ fn transcript_body(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
         })
         .fit()
         .child(
-            Button::new("Delete")
+            Button::new(crate::i18n::t!("delete"))
                 .variant(ButtonVariant::Danger)
                 .on_press(delete_session)
                 .build(kit),
         )
         .build(kit, overlays);
 
-    Dialog::new("session-notes", "Session notes")
+    Dialog::new("session-notes", crate::i18n::t!("session_notes"))
         .open(s.history.notes_open)
         .on_close(|s: &mut State| s.history.notes_open = false)
         .fit()
         .child(
             TextArea::new(&s.history.notes)
-                .placeholder("Notes for this session")
+                .placeholder(crate::i18n::t!("notes_placeholder"))
                 .rows(6)
                 .on_edit(|s: &mut State| &mut s.history.notes)
                 .build(kit),
         )
-        .child(Button::new("Save").on_press(save_notes).build(kit))
+        .child(
+            Button::new(crate::i18n::t!("save"))
+                .variant(ButtonVariant::Contrast)
+                .on_press(save_notes)
+                .build(kit),
+        )
         .build(kit, overlays);
 
+    let show_checkboxes = s.history.selecting || !s.history.selected.is_empty();
+    let pad_x = if narrow { 16.0 } else { 24.0 };
     let rows = col()
         .key("history-segments")
         .w_full()
         .growth(GrowthSpec::default())
         .virtual_rows(
             open.visible.len(),
-            64.0,
+            60.0,
             |s: &State, i| {
                 format!(
                     "seg-{}",
@@ -915,8 +1313,9 @@ fn transcript_body(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
                 )
                 .into()
             },
-            |s: &State, i| {
-                let seg = &s.history.open.as_ref().expect("open").visible[i];
+            move |s: &State, i| {
+                let open = s.history.open.as_ref().expect("open");
+                let seg = &open.visible[i];
                 let id = seg.id;
                 let selected = s.history.selected.contains(&id);
                 let bookmarked = s.history.bookmarks.contains(&id);
@@ -925,39 +1324,58 @@ fn transcript_body(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
                     .editing
                     .as_ref()
                     .is_some_and(|(edit_id, _)| *edit_id == id);
-                let kit = Kit::neutral(true);
-                let checkbox = Checkbox::new(selected)
-                    .label("Select segment")
-                    .hide_label()
-                    .on_toggle(move |s: &mut State| toggle_selection(s, id))
-                    .build(&kit);
+                let find_needle = s.history.find_query.text.trim().to_lowercase();
+                let is_find_match = s.history.find_open
+                    && !find_needle.is_empty()
+                    && seg.source_text.to_lowercase().contains(&find_needle);
+                let dark = Shared::get().dark.load(Ordering::Relaxed);
+                let kit = theme::kit(dark);
+
                 let stamp = text(clock(seg.start_ms))
-                    .font(kit.ty.small)
+                    .font(kit.ty.mono)
                     .color(kit.c.text_faint)
-                    .min_w(48.0);
-                let star_icon = if bookmarked {
-                    &glyphs::STAR_FILLED
+                    .min_w(44.0)
+                    .pt(2.0);
+                let star = if bookmarked {
+                    row()
+                        .size(20.0, 20.0)
+                        .radius(4.0)
+                        .center()
+                        .role("button")
+                        .label("Remove bookmark")
+                        .hit()
+                        .on_press(move |s: &mut State| toggle_bookmark(s, id))
+                        .child(icon(&glyphs::STAR_FILLED, 13.0).color(theme::warn_accent(dark)))
                 } else {
-                    &glyphs::STAR
+                    IconButton::new(&glyphs::STAR)
+                        .variant(IconButtonVariant::GhostMuted)
+                        .control_size(ControlSize::Small)
+                        .label("Bookmark")
+                        .on_press(move |s: &mut State| toggle_bookmark(s, id))
+                        .build(&kit)
                 };
-                let star = IconButton::new(star_icon)
-                    .label(if bookmarked {
-                        "Remove bookmark"
-                    } else {
-                        "Bookmark"
-                    })
-                    .on_press(move |s: &mut State| toggle_bookmark(s, id))
-                    .build(&kit);
                 let edit_text = seg.source_text.clone();
-                let edit_button = IconButton::new(&glyphs::CURSOR_TEXT)
+                let edit_button = IconButton::new(&icons::PENCIL)
+                    .variant(IconButtonVariant::GhostMuted)
+                    .control_size(ControlSize::Small)
                     .label("Edit segment text")
                     .on_press(move |s: &mut State| {
                         s.history.editing = Some((id, TextEdit::new(edit_text.clone())));
                     })
                     .build(&kit);
+                let copy_text = seg.source_text.clone();
+                let copy_button = IconButton::new(&glyphs::COPY)
+                    .variant(IconButtonVariant::GhostMuted)
+                    .control_size(ControlSize::Small)
+                    .label("Copy segment text")
+                    .on_press(move |_: &mut State, tx: &mut Tx| {
+                        tx.copy(copy_text.clone());
+                    })
+                    .build(&kit);
+
                 let editor = if editing {
                     col()
-                        .key(format!("editor-{}", id))
+                        .key(format!("editor-{id}"))
                         .grow(1.0)
                         .shrink()
                         .min_w(0.0)
@@ -973,8 +1391,7 @@ fn transcript_body(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
                                 .on_edit(|s: &mut State| {
                                     &mut s.history.editing.as_mut().expect("editing").1
                                 })
-                                .build(&kit)
-                                .font(Shared::get().caption_style(false)),
+                                .build(&kit),
                         )
                 } else {
                     text(seg.source_text.clone())
@@ -982,27 +1399,41 @@ fn transcript_body(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
                         .shrink()
                         .grow(1.0)
                         .min_w(0.0)
+                        .font(kit.ty.body)
                         .color(kit.c.text_base)
                 };
-                row()
+
+                let mut seg_row = row()
                     .key(id.to_string())
                     .w_full()
+                    .px(pad_x)
+                    .py(10.0)
                     .gap(12.0)
-                    .items_start()
-                    .child(checkbox)
-                    .child(stamp)
-                    .child(editor)
-                    .child({
-                        let copy_text = seg.source_text.clone();
-                        IconButton::new(&glyphs::COPY)
-                            .label("Copy segment text")
-                            .on_press(move |_: &mut State, tx: &mut Tx| {
-                                tx.copy(copy_text.clone());
-                            })
-                            .build(&kit)
-                    })
-                    .child(star)
-                    .child(edit_button)
+                    .items_start();
+
+                if is_find_match {
+                    seg_row = seg_row.fill(theme::brand_accent(dark).alpha(0.12));
+                } else if bookmarked {
+                    seg_row = seg_row.fill(theme::warn_accent(dark).alpha(0.08));
+                }
+
+                if show_checkboxes {
+                    let checkbox = Checkbox::new(selected)
+                        .label("Select segment")
+                        .hide_label()
+                        .on_toggle(move |s: &mut State| toggle_selection(s, id))
+                        .build(&kit);
+                    seg_row = seg_row.child(checkbox);
+                }
+
+                seg_row.child(stamp).child(editor).child(
+                    row()
+                        .gap(2.0)
+                        .center_y()
+                        .child(copy_button)
+                        .child(star)
+                        .child(edit_button),
+                )
             },
         )
         .reveal_selected(true)
@@ -1017,7 +1448,107 @@ fn transcript_body(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
             .scroll(ScrollSpec {
                 stick_bottom: false,
             })
+            .clip_fade(0.0, 12.0, 0.0, 16.0)
             .child(rows)
             .scroll_bar(kit),
     )
+}
+
+/// Seeds a demo session and transcript for headless visual inspection (`--scene history-open`).
+pub fn seed_demo_transcript(s: &mut State) {
+    let now = now_ms();
+    let session = TranscriptSession {
+        id: 42,
+        title: "Product Design Sync — Q4 Roadmap".into(),
+        created_at_ms: now - 3_600_000,
+        updated_at_ms: now - 3_200_000,
+        ended_at_ms: Some(now - 3_200_000),
+        source_language: Some("english".into()),
+        target_language: None,
+        model_id: "zipformer-en-20m".into(),
+        source_id: "Default sink".into(),
+        notes: "Action items:\n- Finalize minimalist desktop shell\n- Verify light & dark contrast ratios".into(),
+    };
+    let other = TranscriptSession {
+        id: 41,
+        title: "Podcast — Local Speech Recognition on Linux".into(),
+        created_at_ms: now - 86_400_000,
+        updated_at_ms: now - 86_000_000,
+        ended_at_ms: Some(now - 86_000_000),
+        source_language: Some("english".into()),
+        target_language: Some("id".into()),
+        model_id: "zipformer-multilingual-2025-02-10".into(),
+        source_id: "Firefox — YouTube".into(),
+        notes: String::new(),
+    };
+    let segments = vec![
+        TranscriptSegment {
+            id: 101,
+            session_id: 42,
+            source_text: "Let's start by reviewing the offline caption latency numbers from our latest PipeWire benchmark.".into(),
+            translated_text: None,
+            source_language: Some("english".into()),
+            target_language: None,
+            start_ms: 4_000,
+            end_ms: Some(9_200),
+            speaker_id: None,
+            status: SegmentStatus::Final,
+            confidence: None,
+            translation_status: TranslationStatus::NotRequested,
+            updated_at_ms: now - 3_500_000,
+            revision: 1,
+        },
+        TranscriptSegment {
+            id: 102,
+            session_id: 42,
+            source_text: "Zipformer English runs around thirty milliseconds real-time factor with roughly one hundred megabytes of resident memory.".into(),
+            translated_text: None,
+            source_language: Some("english".into()),
+            target_language: None,
+            start_ms: 11_000,
+            end_ms: Some(18_500),
+            speaker_id: None,
+            status: SegmentStatus::Final,
+            confidence: None,
+            translation_status: TranslationStatus::NotRequested,
+            updated_at_ms: now - 3_480_000,
+            revision: 1,
+        },
+        TranscriptSegment {
+            id: 103,
+            session_id: 42,
+            source_text: "For the desktop interface we should keep the reading stage spacious and move secondary actions into menus and a collapsible inspector.".into(),
+            translated_text: None,
+            source_language: Some("english".into()),
+            target_language: None,
+            start_ms: 21_000,
+            end_ms: Some(29_400),
+            speaker_id: None,
+            status: SegmentStatus::Final,
+            confidence: None,
+            translation_status: TranslationStatus::NotRequested,
+            updated_at_ms: now - 3_460_000,
+            revision: 1,
+        },
+    ];
+    s.section = Section::History;
+    s.recent_sessions = vec![session.clone(), other.clone()];
+    s.recent_dirty = false;
+    s.history.dirty = false;
+    s.history.sessions = vec![session.clone(), other];
+    s.history.bookmarks.clear();
+    s.history.bookmarks.insert(102);
+    s.history.notes = TextEdit::new(session.notes.clone());
+    s.history.open = Some(OpenTranscript {
+        session,
+        visible: segments.clone(),
+        segments,
+        filter: None,
+        show_all: true,
+        reveal_key: None,
+        rename: TextEdit::new(String::new()),
+        renaming: false,
+        confirm_delete: false,
+    });
+    s.inspector_pane.set_open(true);
 }

@@ -290,7 +290,7 @@ pub fn view_overlay(_: &State, _: &mut Cx<State>) -> El {
     let translated_mode =
         settings.translation_enabled && settings.caption_mode != CaptionMode::Original;
 
-    let mut body = col().w_full().min_w(0.0).padding(12.0).gap(8.0);
+    let mut body = col().w_full().min_w(0.0).px(18.0).py(14.0).gap(6.0);
     let partial_shown = settings.show_partial && !snapshot.partial.is_empty();
     let finals = &snapshot.finals[final_range(
         settings.overlay_layout,
@@ -305,7 +305,7 @@ pub fn view_overlay(_: &State, _: &mut Cx<State>) -> El {
                 .grow(1.0)
                 .min_w(0.0)
                 .font(shared.caption_style(false))
-                .color(settings.text_color_value()),
+                .color(settings.text_color_value().alpha(0.72)),
         );
     } else {
         for line in finals {
@@ -335,21 +335,31 @@ pub fn view_overlay(_: &State, _: &mut Cx<State>) -> El {
         .or_else(|| settings.overlay_pos.map(|[x, y]| (x, y)))
         .unwrap_or((0.0, 0.0));
 
-    let grip = el()
-        .key("overlay-grip")
-        .size(GRIP, GRIP)
-        .pin(None, None, Some(0.0), Some(0.0))
-        .radius(4.0)
-        .fill(settings.text_color_value().alpha(0.18))
-        .hit()
-        .on_drag(on_resize_drag);
+    let grip = if settings.overlay_click_through {
+        el()
+    } else {
+        rune::row()
+            .key("overlay-grip")
+            .size(GRIP, GRIP)
+            .pin(None, None, Some(4.0), Some(4.0))
+            .center()
+            .radius(4.0)
+            .hit()
+            .on_drag(on_resize_drag)
+            .child(
+                rune::icon(&rune_kit::glyphs::RESIZE_GRIP, 12.0)
+                    .color(settings.text_color_value().alpha(0.32)),
+            )
+    };
 
-    let block = col()
+    let mut block = col()
         .key("overlay-caption")
         .absolute(origin.0, origin.1)
         .w(size.0)
         .h(size.1)
+        .radius(14.0)
         .fill(settings.background_color_value())
+        .border(1.0, settings.text_color_value().alpha(0.14))
         .hit()
         .on_drag(on_move_drag)
         .child(
@@ -360,31 +370,40 @@ pub fn view_overlay(_: &State, _: &mut Cx<State>) -> El {
                 .min_h(0.0)
                 .min_w(0.0)
                 .scroll(ScrollSpec::stick_bottom())
-                .clip_rounded(0.0)
+                .clip_rounded(14.0)
                 // The focusable scroll viewport can be the press target instead of the block.
                 .on_drag(on_move_drag)
                 .child(body),
         )
         .child(grip);
 
+    if settings.overlay_frosted && settings.overlay_opacity < 0.99 {
+        block = block.backdrop_blur(12.0);
+    }
+
     col().key("overlay").w_full().h_full().child(block)
 }
 
 fn caption(content: &str, shared: &Shared, settings: &Settings, italic: bool) -> El {
+    let ink = if italic {
+        settings.text_color_value().alpha(0.82)
+    } else {
+        settings.text_color_value()
+    };
     let el = text(content.to_owned())
         .wrap_anywhere()
         .shrink()
         .grow(1.0)
         .min_w(0.0)
         .font(shared.caption_style(italic))
-        .color(settings.text_color_value());
+        .color(ink);
     match shadow_spec(settings.overlay_shadow) {
         Some((dx, dy, blur)) => el.text_shadow(dx, dy, blur, shadow_color()),
         None => el,
     }
 }
 
-fn shadow_spec(shadow: OverlayShadow) -> Option<(f32, f32, f32)> {
+pub(crate) fn shadow_spec(shadow: OverlayShadow) -> Option<(f32, f32, f32)> {
     match shadow {
         OverlayShadow::Off => None,
         OverlayShadow::Soft => Some((0.0, 1.0, 3.0)),
@@ -392,7 +411,7 @@ fn shadow_spec(shadow: OverlayShadow) -> Option<(f32, f32, f32)> {
     }
 }
 
-fn shadow_color() -> rune::Color {
+pub(crate) fn shadow_color() -> rune::Color {
     rune::color::hex("#000000B3").unwrap_or(rune::Color::BLACK)
 }
 

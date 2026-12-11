@@ -2,21 +2,23 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use rune::{Cx, El, Family, Icon, ScrollSpec, TextEdit, TextStyle, Tx, Waker, col, el, row, text};
+use rune::{Cx, El, Family, Icon, TextEdit, TextStyle, Tx, Waker, el, icon, row, spacer, text};
+use rune_kit::shell::{
+    self, PaneState, RowStatus, Sidebar, SidebarPeek, SidebarRow, SidebarSection, SidebarToggle,
+    SplitView, Toolbar,
+};
 use rune_kit::{
-    Badge, BadgeVariant, Button, ButtonVariant, ColorPicker, ComboboxEvent, ComboboxState, Hsv,
-    Kit, Loader, NumberFieldState, ScrollBar, SegmentedControl, Sidebar, SidebarRow,
-    SidebarSection, Switch, Toolbar, glyphs, root,
-    shell::{PaneState, SplitView},
+    Badge, BadgeVariant, ColorPicker, ComboboxEvent, ComboboxState, ControlSize, CopyButtonState,
+    Hsv, IconButton, IconButtonVariant, Kit, Loader, NumberFieldState, ShortcutRecorderState,
+    Toast, ToastRegion, root,
 };
 use santhra_runtime::ModelKind;
 use santhra_runtime::{Message, Session};
-use santhra_transcript::Storage;
-use santhra_transcript::{CaptionSnapshot, TranslationStatus};
+use santhra_transcript::{CaptionSnapshot, Storage, TranscriptSession};
 
 use crate::history_view::HistoryState;
-use crate::settings::CaptionMode;
-use crate::settings::Settings;
+use crate::settings::{CaptionMode, Settings};
+use crate::theme::{self, UiTheme, icons};
 
 pub struct FontChoice {
     pub family: Option<&'static str>,
@@ -34,6 +36,15 @@ pub enum DownloadStatus {
     },
     Done(String),
     Failed(String),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AdvancedDisclosure {
+    pub model_details: bool,
+    pub vad: bool,
+    pub performance: bool,
+    pub experimental: bool,
+    pub licences: bool,
 }
 
 pub struct Shared {
@@ -55,6 +66,7 @@ pub struct Shared {
     pub shortcut_error: Mutex<Option<String>>,
     pub model_ok: AtomicBool,
     pub running: AtomicBool,
+    pub dark: AtomicBool,
     pub font: Mutex<FontChoice>,
     pub repaint_until: Mutex<Option<Instant>>,
     pub history_db: Mutex<Option<Storage>>,
@@ -93,6 +105,7 @@ impl Shared {
                 shortcut_error: Mutex::new(None),
                 model_ok: AtomicBool::new(model_ok),
                 running: AtomicBool::new(false),
+                dark: AtomicBool::new(true),
                 repaint_until: Mutex::new(None),
                 history_db: Mutex::new(None),
                 font,
@@ -156,7 +169,6 @@ impl Shared {
 const REPAINT_BURST: Duration = Duration::from_millis(500);
 
 /// `Family::Named` needs a static string. One small leak per font change is the ceiling.
-// ponytail: one leak per font change; intern the names if a long session ever changes fonts thousands of times.
 pub fn leaked_family(name: &str) -> &'static str {
     Box::leak(name.to_owned().into_boxed_str())
 }
@@ -227,11 +239,16 @@ pub struct State {
     pub pending_model: Option<&'static str>,
     pub seen: usize,
     pub session: Option<Session>,
+    pub session_started_at: Option<Instant>,
     pub status: String,
     pub detected_language: Option<String>,
     pub sidebar_pane: PaneState,
+    pub inspector_pane: PaneState,
     pub auto_sidebar: bool,
     pub last_window_size: [f32; 2],
+    pub recent_sessions: Vec<TranscriptSession>,
+    pub recent_dirty: bool,
+    pub source_popover_open: bool,
     pub text_hsv: Hsv,
     pub text_hex: TextEdit,
     pub text_picker_open: bool,
@@ -240,6 +257,7 @@ pub struct State {
     pub bg_picker_open: bool,
     pub font_combo: ComboboxState,
     pub source_combo: ComboboxState,
+    pub inspector_source_combo: ComboboxState,
     pub language_combo: ComboboxState,
     pub model_combo: ComboboxState,
     pub translation_combo: ComboboxState,
@@ -247,7 +265,13 @@ pub struct State {
     pub threads_field: NumberFieldState,
     pub lines_field: NumberFieldState,
     pub font_field: NumberFieldState,
-    pub shortcut_field: TextEdit,
+    pub shortcut_recorder: ShortcutRecorderState,
+    pub advanced: AdvancedDisclosure,
+    pub copy_captions_state: CopyButtonState,
+    pub copy_transcript_state: CopyButtonState,
+    pub copy_config_state: CopyButtonState,
+    pub toast: Option<(u64, String, String)>,
+    pub toast_seq: u64,
     pub history: HistoryState,
 }
 
@@ -266,20 +290,33 @@ impl State {
             range: crate::history_view::date_range_from_name(settings.history_range.as_deref()),
             language: settings.history_language.clone(),
             bookmarks_only: settings.history_bookmarks_only,
-            split_ratio: settings.history_split.unwrap_or(0.32),
+            split_ratio: settings.history_split.unwrap_or(0.36).max(0.34),
             ..Default::default()
         };
+        let mut inspector_pane =
+            PaneState::new(settings.inspector_width.unwrap_or(308.0)).range(284.0, 400.0);
+        if !settings.inspector_open {
+            inspector_pane = inspector_pane.collapsed();
+        }
+        let shortcut_recorder =
+            ShortcutRecorderState::new(settings.shortcut.parse::<rune::Shortcut>().ok());
         State {
             id,
             section: section_from_name(settings.last_section.as_deref()),
             pending_model: None,
             seen: 0,
             session: None,
+            session_started_at: None,
             status: crate::i18n::t!("idle").into(),
             detected_language: None,
-            sidebar_pane: PaneState::new(settings.sidebar_width.unwrap_or(240.0)),
+            sidebar_pane: PaneState::new(settings.sidebar_width.unwrap_or(244.0))
+                .range(196.0, 340.0),
+            inspector_pane,
             auto_sidebar: false,
-            last_window_size: settings.window_size.unwrap_or([900.0, 600.0]),
+            last_window_size: settings.window_size.unwrap_or([1040.0, 680.0]),
+            recent_sessions: Vec::new(),
+            recent_dirty: id == "main",
+            source_popover_open: false,
             text_hsv,
             text_hex,
             text_picker_open: false,
@@ -288,6 +325,7 @@ impl State {
             bg_picker_open: false,
             font_combo: ComboboxState::default(),
             source_combo: ComboboxState::default(),
+            inspector_source_combo: ComboboxState::default(),
             language_combo: ComboboxState::default(),
             model_combo: ComboboxState::default(),
             translation_combo: ComboboxState::default(),
@@ -295,9 +333,24 @@ impl State {
             threads_field: NumberFieldState::new(Some(settings.threads as f64)),
             lines_field: NumberFieldState::new(Some(settings.max_lines as f64)),
             font_field: NumberFieldState::new(Some(settings.font_size as f64)),
-            shortcut_field: TextEdit::new(settings.shortcut.clone()),
+            shortcut_recorder,
+            advanced: AdvancedDisclosure {
+                vad: settings.vad_enabled,
+                experimental: settings.experimental_translation,
+                ..Default::default()
+            },
+            copy_captions_state: CopyButtonState::new(),
+            copy_transcript_state: CopyButtonState::new(),
+            copy_config_state: CopyButtonState::new(),
+            toast: None,
+            toast_seq: 0,
             history,
         }
+    }
+
+    pub fn push_toast(&mut self, title: impl Into<String>, desc: impl Into<String>) {
+        self.toast_seq = self.toast_seq.wrapping_add(1);
+        self.toast = Some((self.toast_seq, title.into(), desc.into()));
     }
 }
 
@@ -339,6 +392,16 @@ fn seen_revision(s: &mut State) -> bool {
     let changed = revision != s.seen;
     s.seen = revision;
     changed
+}
+
+fn refresh_recent_sessions(s: &mut State) {
+    s.recent_dirty = false;
+    if rune::is_headless() {
+        return;
+    }
+    if let Ok(list) = with_history(|db| db.sessions(6)) {
+        s.recent_sessions = list;
+    }
 }
 
 pub fn poll_main(s: &mut State, _: f64, tx: &mut rune::Tx) -> bool {
@@ -388,16 +451,14 @@ pub fn poll_main(s: &mut State, _: f64, tx: &mut rune::Tx) -> bool {
                         .or_else(|| code.clone());
                     s.detected_language = code.clone();
                     s.status = match (language, note) {
-                        (Some(language), None) => {
-                            crate::i18n::tf!(
-                                "listening_source",
-                                &[
-                                    ("source", &source),
-                                    ("language", &language),
-                                    ("matches", &matches)
-                                ]
-                            )
-                        }
+                        (Some(language), None) => crate::i18n::tf!(
+                            "listening_source",
+                            &[
+                                ("source", &source),
+                                ("language", &language),
+                                ("matches", &matches)
+                            ]
+                        ),
                         (Some(language), Some(note)) => crate::i18n::tf!(
                             "listening_source_note",
                             &[
@@ -430,7 +491,9 @@ pub fn poll_main(s: &mut State, _: f64, tx: &mut rune::Tx) -> bool {
                     };
                     s.detected_language = None;
                     s.session = None;
+                    s.session_started_at = None;
                     s.history.dirty = true;
+                    s.recent_dirty = true;
                     Shared::get().running.store(false, Ordering::Relaxed);
                     crate::tray::refresh();
                 }
@@ -440,6 +503,7 @@ pub fn poll_main(s: &mut State, _: f64, tx: &mut rune::Tx) -> bool {
                     s.status = crate::i18n::tf!("error_status", &[("err", &err)]);
                     s.detected_language = None;
                     s.session = None;
+                    s.session_started_at = None;
                     Shared::get().running.store(false, Ordering::Relaxed);
                     crate::tray::refresh();
                 }
@@ -452,12 +516,21 @@ pub fn poll_main(s: &mut State, _: f64, tx: &mut rune::Tx) -> bool {
     if message_changed {
         Shared::get().publish();
     }
+    let now = tx.clock();
+    let copy_changed = s.copy_captions_state.poll(now)
+        | s.copy_transcript_state.poll(now)
+        | s.copy_config_state.poll(now);
+    let recent_loaded = s.recent_dirty && {
+        refresh_recent_sessions(s);
+        true
+    };
     let history_loaded = s.section == Section::History && s.history.dirty && {
         crate::history_view::refresh(s);
+        s.recent_dirty = true;
         true
     };
     let external = seen_revision(s);
-    message_changed || history_loaded || external
+    message_changed || copy_changed || recent_loaded || history_loaded || external
 }
 
 pub fn poll_readonly(s: &mut State, _: f64, tx: &mut rune::Tx) -> bool {
@@ -520,6 +593,7 @@ pub fn start_session(s: &mut State) {
             );
             s.detected_language = None;
             s.session = Some(session);
+            s.session_started_at = Some(Instant::now());
             Shared::get().running.store(true, Ordering::Relaxed);
             crate::tray::refresh();
         }
@@ -535,6 +609,7 @@ pub fn start_session(s: &mut State) {
 /// and joins the ASR thread, so the old stream is gone before the new one starts.
 pub fn restart_session(s: &mut State) {
     drop(s.session.take());
+    s.session_started_at = None;
     start_session(s);
 }
 
@@ -589,104 +664,211 @@ pub fn refresh_model(s: &mut State) {
 pub fn view_main(s: &State, cx: &mut Cx<State>) -> El {
     let shared = Shared::get();
     let settings = shared.settings();
-    let kit = Kit::neutral(true);
+    let dark = theme::resolve_dark(settings.ui_theme, cx.system_dark());
+    shared.dark.store(dark, Ordering::Relaxed);
+    let kit = theme::kit(dark);
     let mut overlays = Vec::new();
 
     let running = s.session.is_some();
     let model_ok = shared.model_ok.load(Ordering::Relaxed);
     let failed = !model_ok || s.status.starts_with("error") || s.status.starts_with("cannot");
-    let narrow = cx.layout_with("split", |r| r[2] < 720.0).unwrap_or(false);
+    let narrow = cx.layout_with("split", |r| r[2] < 760.0).unwrap_or(false);
+    let compact_stage = narrow || s.inspector_pane.is_open();
 
     let content = match s.section {
-        Section::Captions => captions_body(s, shared, &settings, &kit, narrow),
+        Section::Captions => crate::captions_view::captions_body(
+            s,
+            shared,
+            &settings,
+            &kit,
+            &mut overlays,
+            narrow,
+            compact_stage,
+            dark,
+        ),
         Section::History => crate::history_view::history_body(s, &kit, &mut overlays, narrow),
         Section::Recognition => {
-            crate::settings_view::recognition_body(s, &settings, &kit, &mut overlays, narrow)
+            crate::settings_view::recognition_body(s, &settings, &kit, &mut overlays, narrow, dark)
         }
         Section::Appearance => {
-            crate::settings_view::appearance_body(s, &settings, &kit, &mut overlays, narrow)
+            crate::settings_view::appearance_body(s, &settings, &kit, &mut overlays, narrow, dark)
         }
-        Section::About => crate::settings_view::about_body(&kit),
+        Section::About => crate::settings_view::about_body(s, &kit, dark),
     };
 
-    let toolbar = header(s, &kit, running, failed, narrow);
-    let sidebar_el = sidebar(s, &kit, &settings, model_ok);
+    let has_inspector = matches!(s.section, Section::Captions | Section::History);
+    let toolbar = header(
+        s,
+        &settings,
+        &kit,
+        running,
+        failed,
+        has_inspector,
+        narrow,
+        dark,
+    );
+    let sidebar_el = sidebar(s, &kit, &settings, running, model_ok, dark);
 
-    let shell = SplitView::new(content)
+    let mut split = SplitView::new(content)
         .sidebar(
             &s.sidebar_pane,
             |s: &mut State| &mut s.sidebar_pane,
             sidebar_el,
         )
+        .sidebar_toggle(SidebarToggle::new().in_header().unread(running))
+        .sidebar_peek(SidebarPeek::default())
         .toolbar(toolbar)
-        .flat_main(true)
+        .toolbar_in_panel()
         .titlebar_inset(cx.titlebar_inset())
-        .reduced_motion(cx.is_reduced_motion())
-        .build(&kit);
+        .reduced_motion(cx.is_reduced_motion());
 
-    root(shell, overlays).on_layout_tx(|s: &mut State, r, _tx| {
+    if has_inspector {
+        let inspector_el = match s.section {
+            Section::Captions => crate::captions_view::live_inspector(
+                s,
+                shared,
+                &settings,
+                &kit,
+                &mut overlays,
+                dark,
+            ),
+            Section::History => crate::history_view::history_inspector(s, &kit),
+            _ => el(),
+        };
+        split = split.inspector(
+            &s.inspector_pane,
+            |s: &mut State| &mut s.inspector_pane,
+            inspector_el,
+        );
+    }
+
+    if let Some((id, title, desc)) = &s.toast {
+        overlays.push(
+            ToastRegion::new()
+                .toast(
+                    Toast::new(format!("app-toast-{id}"), title.clone())
+                        .description(desc.clone())
+                        .on_close(|s: &mut State| s.toast = None)
+                        .build(&kit),
+                )
+                .build(&kit),
+        );
+    }
+
+    root(split.build(&kit), overlays).on_layout_tx(|s: &mut State, r, _tx| {
         if r.len() > 3 {
             s.last_window_size = [r[2], r[3]];
         }
-        let want_narrow = r[2] < 720.0;
+        let want_narrow = r[2] < 760.0;
         if want_narrow != s.auto_sidebar {
             s.auto_sidebar = want_narrow;
             s.sidebar_pane.set_open(!want_narrow);
+            if want_narrow {
+                s.inspector_pane.set_open(false);
+            }
         }
     })
 }
 
-fn header(s: &State, kit: &Kit, running: bool, failed: bool, narrow: bool) -> Toolbar {
-    let status_indicator = if running {
-        Loader::new()
-            .size(14.0)
-            .color(kit.c.success.icon)
-            .build(kit)
+#[allow(clippy::too_many_arguments)]
+fn header(
+    s: &State,
+    settings: &Settings,
+    kit: &Kit,
+    running: bool,
+    failed: bool,
+    has_inspector: bool,
+    narrow: bool,
+    dark: bool,
+) -> Toolbar {
+    let status_pill = if running {
+        row()
+            .gap(6.0)
+            .center_y()
+            .px(8.0)
+            .py(3.0)
+            .radius(999.0)
+            .fill(theme::live_accent(dark).alpha(0.12))
+            .child(
+                Loader::new()
+                    .size(12.0)
+                    .color(theme::live_accent(dark))
+                    .build(kit),
+            )
+            .child(
+                text(&s.status)
+                    .role("status")
+                    .font(kit.ty.small)
+                    .color(kit.c.text_base)
+                    .max_w(if narrow { 140.0 } else { 280.0 })
+                    .truncate(),
+            )
     } else if failed {
-        Badge::new(crate::i18n::t!("error_badge"))
-            .variant(BadgeVariant::Neutral)
-            .build(kit)
-    } else {
-        el()
-    };
-    let status = row().gap(8.0).center_y().child(status_indicator).child(
+        row()
+            .gap(6.0)
+            .center_y()
+            .child(
+                Badge::new(crate::i18n::t!("error_badge"))
+                    .variant(BadgeVariant::Neutral)
+                    .build(kit),
+            )
+            .child(
+                text(&s.status)
+                    .role("status")
+                    .font(kit.ty.small)
+                    .color(kit.c.text_muted)
+                    .max_w(if narrow { 120.0 } else { 240.0 })
+                    .truncate(),
+            )
+    } else if !narrow {
         text(&s.status)
             .role("status")
             .font(kit.ty.small)
-            .color(kit.c.text_muted)
-            .shrink()
-            .min_w(0.0)
-            .truncate(),
-    );
-    let toolbar = Toolbar::new()
-        .leading(
-            row()
-                .gap(8.0)
-                .center_y()
-                .child(
-                    text(crate::i18n::t!("app_name"))
-                        .font(kit.ty.body_medium)
-                        .color(kit.c.text_base),
-                )
-                .child(
-                    Button::new(crate::i18n::t!("start"))
-                        .variant(ButtonVariant::Contrast)
-                        .on_press(start_session)
-                        .build(kit),
-                )
-                .child(
-                    Button::new(crate::i18n::t!("stop"))
-                        .disabled(!running)
-                        .on_press(stop_session)
-                        .build(kit),
-                ),
-        )
-        .trailing(status);
-    if narrow {
-        toolbar
+            .color(kit.c.text_faint)
+            .max_w(220.0)
+            .truncate()
     } else {
-        toolbar.title(section_title(s.section))
+        el()
+    };
+
+    let overlay_btn = IconButton::new(&icons::OVERLAY_PIP)
+        .variant(IconButtonVariant::GhostMuted)
+        .control_size(ControlSize::Regular)
+        .pressed(settings.overlay_enabled)
+        .label(crate::i18n::t!("show_overlay"))
+        .help(crate::i18n::t!("show_overlay"))
+        .shortcut("Ctrl+Alt+O")
+        .on_press(toggle_overlay)
+        .build(kit)
+        .key("toolbar-overlay");
+
+    let mut trailing = row()
+        .gap(6.0)
+        .center_y()
+        .child(status_pill)
+        .child(overlay_btn);
+
+    if has_inspector {
+        let inspector_btn = IconButton::new(&shell::INSPECTOR)
+            .variant(IconButtonVariant::GhostMuted)
+            .control_size(ControlSize::Regular)
+            .pressed(s.inspector_pane.is_open())
+            .label(crate::i18n::t!("inspector_toggle"))
+            .help(crate::i18n::t!("inspector_toggle"))
+            .shortcut("Ctrl+Shift+I")
+            .on_press(|s: &mut State| s.inspector_pane.toggle())
+            .build(kit)
+            .key("toolbar-inspector");
+        trailing = trailing.child(inspector_btn);
     }
+
+    Toolbar::new()
+        .leading(
+            text(section_title(s.section))
+                .font(kit.ty.ui_medium)
+                .color(kit.c.text_base),
+        )
+        .trailing(trailing)
 }
 
 fn section_title(section: Section) -> &'static str {
@@ -699,79 +881,212 @@ fn section_title(section: Section) -> &'static str {
     }
 }
 
-fn sidebar(s: &State, kit: &Kit, settings: &Settings, model_ok: bool) -> El {
-    let header = Switch::new(settings.overlay_enabled)
-        .label(crate::i18n::t!("overlay"))
-        .on_toggle(toggle_overlay)
-        .build(kit);
-    let footer = row().gap(8.0).center_y().child(
-        Badge::new(if model_ok {
-            crate::i18n::t!("ready_upper")
-        } else {
-            crate::i18n::t!("not_installed_upper")
+fn sidebar(
+    s: &State,
+    kit: &Kit,
+    settings: &Settings,
+    running: bool,
+    model_ok: bool,
+    dark: bool,
+) -> El {
+    let brand_header = row()
+        .w_full()
+        .px(8.0)
+        .py(4.0)
+        .gap(8.0)
+        .center_y()
+        .child(
+            row()
+                .size(22.0, 22.0)
+                .radius(6.0)
+                .center()
+                .fill(kit.c.layer_02)
+                .border(1.0, kit.c.border_muted)
+                .child(icon(&icons::BRAND_MARK, 13.0).color(if running {
+                    theme::live_accent(dark)
+                } else {
+                    kit.c.icon_base
+                })),
+        )
+        .child(
+            text(crate::i18n::t!("app_name"))
+                .font(kit.ty.body_medium)
+                .color(kit.c.text_base),
+        );
+
+    let model_name = settings
+        .model_id
+        .as_deref()
+        .and_then(santhra_models::entry)
+        .map(|item| item.label)
+        .unwrap_or(crate::i18n::t!("not_installed"));
+
+    let status_dot = el().size(7.0, 7.0).radius(3.5).fill(if model_ok {
+        theme::live_accent(dark)
+    } else {
+        theme::warn_accent(dark)
+    });
+
+    let footer = row()
+        .w_full()
+        .px(8.0)
+        .py(6.0)
+        .gap(8.0)
+        .center_y()
+        .radius(kit.radius.md)
+        .fill(kit.c.layer_01)
+        .border(1.0, kit.c.border_muted)
+        .hit()
+        .on_press(|s: &mut State, tx: &mut Tx| {
+            go_to_section(s, Section::Recognition);
+            tx.instant();
         })
-        .variant(if model_ok {
-            BadgeVariant::Accent
-        } else {
-            BadgeVariant::Neutral
-        })
-        .build(kit),
-    );
-    Sidebar::new()
+        .child(status_dot)
+        .child(
+            text(model_name)
+                .font(kit.ty.small)
+                .color(kit.c.text_muted)
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate(),
+        )
+        .child(spacer())
+        .child(
+            Badge::new(if model_ok {
+                crate::i18n::t!("ready_upper")
+            } else {
+                crate::i18n::t!("not_installed_upper")
+            })
+            .variant(if model_ok {
+                BadgeVariant::Subtle
+            } else {
+                BadgeVariant::Neutral
+            })
+            .build(kit),
+        );
+
+    let mut sb = Sidebar::new()
         .label(crate::i18n::t!("app_name"))
-        .header(header)
-        .section(view_section(s, kit))
-        .section(settings_section(s, kit))
+        .header_padding(0.0, 8.0)
+        .row_gap(2.0)
+        .header(brand_header)
+        .section(workspace_section(s, kit, running));
+
+    if !s.recent_sessions.is_empty() {
+        sb = sb.section(recent_section(s, kit));
+    }
+
+    sb.section(settings_section(s, kit))
         .footer(footer)
         .build(kit)
 }
 
-fn view_section(s: &State, kit: &Kit) -> SidebarSection {
+fn workspace_section(s: &State, kit: &Kit, running: bool) -> SidebarSection {
+    let mut captions_row = SidebarRow::new(crate::i18n::t!("nav_captions"))
+        .icon(&icons::LIVE_WAVE)
+        .detail("Ctrl+1")
+        .selected(s.section == Section::Captions)
+        .on_select(|s: &mut State, tx: &mut Tx| {
+            go_to_section(s, Section::Captions);
+            tx.instant();
+        });
+    if running {
+        captions_row = captions_row.status(RowStatus::Busy);
+    }
+
     SidebarSection::new(crate::i18n::t!("nav_view"))
+        .row(captions_row.build(kit).key("nav-captions"))
         .row(
-            SidebarRow::new(crate::i18n::t!("nav_captions"))
-                .icon(&glyphs::MIC)
-                .selected(s.section == Section::Captions)
-                .on_select(|s: &mut State, _: &mut Tx| s.section = Section::Captions)
-                .build(kit),
+            nav_row(
+                crate::i18n::t!("nav_history"),
+                &icons::HISTORY_CLOCK,
+                "Ctrl+2",
+                Section::History,
+                s,
+                kit,
+            )
+            .key("nav-history"),
         )
-        .row(nav_row(
-            crate::i18n::t!("nav_history"),
-            &glyphs::FILE_TEXT,
-            Section::History,
-            s,
-            kit,
-        ))
+}
+
+fn recent_section(s: &State, kit: &Kit) -> SidebarSection {
+    let mut section = SidebarSection::new(crate::i18n::t!("recent_sessions"));
+    for session in &s.recent_sessions {
+        let id = session.id;
+        let title = if session.title.trim().is_empty() {
+            crate::i18n::t!("untitled_session").to_owned()
+        } else {
+            session.title.clone()
+        };
+        let active = s.section == Section::History
+            && s.history
+                .open
+                .as_ref()
+                .is_some_and(|open| open.session.id == id);
+        let subtitle = crate::history_view::ago(session.updated_at_ms);
+        section = section.row(
+            SidebarRow::new(title)
+                .subtitle(subtitle)
+                .selected(active)
+                .on_select(move |s: &mut State, tx: &mut Tx| {
+                    crate::history_view::open_session_from_sidebar(s, id);
+                    tx.instant();
+                })
+                .build(kit)
+                .key(format!("recent-{id}")),
+        );
+    }
+    section
 }
 
 fn settings_section(s: &State, kit: &Kit) -> SidebarSection {
     SidebarSection::new(crate::i18n::t!("nav_settings"))
-        .row(nav_row(
-            crate::i18n::t!("nav_recognition"),
-            &glyphs::SPARKLE,
-            Section::Recognition,
-            s,
-            kit,
-        ))
-        .row(nav_row(
-            crate::i18n::t!("nav_appearance"),
-            &glyphs::EYE,
-            Section::Appearance,
-            s,
-            kit,
-        ))
-        .row(nav_row(
-            crate::i18n::t!("nav_about"),
-            &glyphs::FILE_TEXT,
-            Section::About,
-            s,
-            kit,
-        ))
+        .row(
+            nav_row(
+                crate::i18n::t!("nav_recognition"),
+                &icons::SLIDERS_AUDIO,
+                "Ctrl+3",
+                Section::Recognition,
+                s,
+                kit,
+            )
+            .key("nav-recognition"),
+        )
+        .row(
+            nav_row(
+                crate::i18n::t!("nav_appearance"),
+                &icons::PALETTE,
+                "Ctrl+4",
+                Section::Appearance,
+                s,
+                kit,
+            )
+            .key("nav-appearance"),
+        )
+        .row(
+            nav_row(
+                crate::i18n::t!("nav_about"),
+                &icons::INFO_CIRCLE,
+                "Ctrl+5",
+                Section::About,
+                s,
+                kit,
+            )
+            .key("nav-about"),
+        )
 }
 
-fn nav_row(label: &str, icon: &'static Icon, section: Section, s: &State, kit: &Kit) -> El {
+fn nav_row(
+    label: &str,
+    icon: &'static Icon,
+    shortcut: &'static str,
+    section: Section,
+    s: &State,
+    kit: &Kit,
+) -> El {
     SidebarRow::new(label)
         .icon(icon)
+        .detail(shortcut)
         .selected(s.section == section)
         .on_select(move |s: &mut State, tx: &mut Tx| {
             go_to_section(s, section);
@@ -780,141 +1095,7 @@ fn nav_row(label: &str, icon: &'static Icon, section: Section, s: &State, kit: &
         .build(kit)
 }
 
-fn captions_body(s: &State, shared: &Shared, settings: &Settings, kit: &Kit, narrow: bool) -> El {
-    let snapshot = shared.snapshot.lock().unwrap().clone();
-    let mut captions = col().min_w(0.0).max_w(920.0).gap(12.0).px(24.0).pb(24.0);
-    if snapshot.finals.is_empty() && snapshot.partial.is_empty() {
-        let model_ok = shared.model_ok.load(Ordering::Relaxed);
-        let running = s.session.is_some();
-        let (title, hint) = if !model_ok {
-            (
-                crate::i18n::t!("no_model_title"),
-                crate::i18n::t!("no_model_hint"),
-            )
-        } else if running {
-            (
-                crate::i18n::t!("listening_title"),
-                crate::i18n::t!("no_speech_hint"),
-            )
-        } else {
-            (
-                crate::i18n::t!("no_captions_yet"),
-                crate::i18n::t!("press_start_hint"),
-            )
-        };
-        let mut empty = col()
-            .gap(12.0)
-            .items_start()
-            .child(text(title).font(kit.ty.ui_medium).color(kit.c.text_base))
-            .child(text(hint).font(kit.ty.small).color(kit.c.text_muted));
-        if !model_ok {
-            empty = empty.child(
-                Button::new(crate::i18n::t!("open_recognition"))
-                    .variant(ButtonVariant::Contrast)
-                    .on_press(|s: &mut State| s.section = Section::Recognition)
-                    .build(kit),
-            );
-        } else if !running {
-            empty = empty.child(
-                Button::new(crate::i18n::t!("start"))
-                    .variant(ButtonVariant::Contrast)
-                    .on_press(start_session)
-                    .build(kit),
-            );
-        }
-        captions = captions.child(empty);
-    } else {
-        for line in &snapshot.finals {
-            captions = captions.child(caption_line(
-                CaptionContent {
-                    text: &line.text,
-                    translated: line.translated_text.as_deref(),
-                    status: line.translation_status,
-                    mode: settings.caption_mode,
-                    italic: false,
-                    start_ms: Some(line.start_ms),
-                },
-                shared,
-                settings,
-                narrow,
-                kit,
-            ));
-        }
-        if settings.show_partial && !snapshot.partial.is_empty() {
-            let partial_status = if snapshot.partial_translation.is_some() {
-                TranslationStatus::Completed
-            } else if settings.translation_enabled {
-                TranslationStatus::Pending
-            } else {
-                TranslationStatus::NotRequested
-            };
-            captions = captions.child(caption_line(
-                CaptionContent {
-                    text: &snapshot.partial,
-                    translated: snapshot.partial_translation.as_deref(),
-                    status: partial_status,
-                    mode: settings.caption_mode,
-                    italic: true,
-                    start_ms: None,
-                },
-                shared,
-                settings,
-                narrow,
-                kit,
-            ));
-        }
-    }
-    let mode_header = if settings.translation_enabled {
-        row()
-            .w_full()
-            .pt(16.0)
-            .pb(4.0)
-            .gap(8.0)
-            .center_y()
-            .child(
-                text(crate::i18n::t!("caption_display"))
-                    .font(kit.ty.small)
-                    .color(kit.c.text_muted),
-            )
-            .child(
-                SegmentedControl::new(
-                    &[
-                        crate::i18n::t!("mode_original"),
-                        crate::i18n::t!("mode_translated"),
-                        crate::i18n::t!("mode_both"),
-                    ],
-                    Some(caption_mode_index(settings.caption_mode)),
-                )
-                .label(crate::i18n::t!("caption_display"))
-                .fit()
-                .on_pick(|s: &mut State, index, _| set_caption_mode(s, index))
-                .build(kit),
-            )
-    } else {
-        el()
-    };
-
-    col()
-        .grow(1.0)
-        .w_full()
-        .min_h(0.0)
-        .child(mode_header)
-        .child(
-            col()
-                .key("captions")
-                .grow(1.0)
-                .w_full()
-                .min_h(0.0)
-                .pb(24.0)
-                .scroll(ScrollSpec { stick_bottom: true })
-                .clip_rounded(0.0)
-                .child(captions)
-                // Wrap last: `.child` after `scroll_bar` would land in the wrapper, not the viewport.
-                .scroll_bar(kit),
-        )
-}
-
-fn caption_mode_index(mode: CaptionMode) -> usize {
+pub fn caption_mode_index(mode: CaptionMode) -> usize {
     match mode {
         CaptionMode::Original => 0,
         CaptionMode::Translated => 1,
@@ -922,7 +1103,7 @@ fn caption_mode_index(mode: CaptionMode) -> usize {
     }
 }
 
-fn caption_mode_from_index(index: usize) -> CaptionMode {
+pub fn caption_mode_from_index(index: usize) -> CaptionMode {
     match index {
         1 => CaptionMode::Translated,
         2 => CaptionMode::Both,
@@ -930,165 +1111,15 @@ fn caption_mode_from_index(index: usize) -> CaptionMode {
     }
 }
 
-fn set_caption_mode(_s: &mut State, index: usize) {
+pub fn set_caption_mode(_s: &mut State, index: usize) {
     let shared = Shared::get();
     shared.settings.lock().unwrap().caption_mode = caption_mode_from_index(index);
     shared.save_settings();
 }
 
-fn format_mmss(ms: u64) -> String {
+pub fn format_mmss(ms: u64) -> String {
     let seconds = ms / 1000;
     format!("{:02}:{:02}", seconds / 60, seconds % 60)
-}
-
-fn translation_badge(status: TranslationStatus, kit: &Kit) -> Option<El> {
-    let (label, variant) = match status {
-        TranslationStatus::Pending => (crate::i18n::t!("badge_pending"), BadgeVariant::Neutral),
-        TranslationStatus::Completed => (crate::i18n::t!("mode_translated"), BadgeVariant::Accent),
-        TranslationStatus::Failed => (crate::i18n::t!("badge_failed"), BadgeVariant::Neutral),
-        TranslationStatus::NotRequested => return None,
-    };
-    Some(Badge::new(label).variant(variant).build(kit))
-}
-
-struct CaptionContent<'a> {
-    text: &'a str,
-    translated: Option<&'a str>,
-    status: TranslationStatus,
-    mode: CaptionMode,
-    italic: bool,
-    start_ms: Option<u64>,
-}
-
-fn caption_line(
-    content: CaptionContent<'_>,
-    shared: &Shared,
-    settings: &Settings,
-    narrow: bool,
-    kit: &Kit,
-) -> El {
-    let mut style = shared.caption_style(content.italic);
-    if narrow {
-        style.size = style.size.min(24.0);
-    }
-    let mut translated_style = style;
-    translated_style.size = (style.size * 0.85).max(12.0);
-    let original = text(content.text.to_owned())
-        .wrap_anywhere()
-        .shrink()
-        .grow(1.0)
-        .min_w(0.0)
-        .font(style)
-        .color(settings.text_color_value());
-    let badge = translation_badge(content.status, kit);
-    let stamp = content.start_ms.map(|ms| {
-        text(format_mmss(ms))
-            .font(kit.ty.mono)
-            .color(kit.c.text_muted)
-            .shrink()
-    });
-    let with_stamp = |inner: El| match stamp.clone() {
-        Some(stamp) => row()
-            .w_full()
-            .min_w(0.0)
-            .gap(8.0)
-            .items_start()
-            .child(stamp)
-            .child(inner.grow(1.0).shrink().min_w(0.0)),
-        None => inner,
-    };
-    if !settings.translation_enabled || content.mode == CaptionMode::Original {
-        return with_stamp(
-            row()
-                .w_full()
-                .min_w(0.0)
-                .gap(8.0)
-                .items_start()
-                .child(original),
-        );
-    }
-    let line = match content.translated {
-        Some(translated) if content.mode == CaptionMode::Both => {
-            let mut muted = shared.caption_style(false);
-            if narrow {
-                muted.size = muted.size.min(24.0);
-            }
-            muted.size = (muted.size * 0.7).max(12.0);
-            let mut block = col().grow(1.0).shrink().min_w(0.0).gap(4.0).child(
-                text(content.text.to_owned())
-                    .wrap_anywhere()
-                    .shrink()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .font(muted)
-                    .color(kit.c.text_muted),
-            );
-            block = block.child(
-                text(translated.to_owned())
-                    .wrap_anywhere()
-                    .shrink()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .font(translated_style)
-                    .color(settings.text_color_value()),
-            );
-            match badge {
-                Some(badge) => row()
-                    .w_full()
-                    .min_w(0.0)
-                    .gap(8.0)
-                    .items_start()
-                    .child(block)
-                    .child(badge),
-                None => row()
-                    .w_full()
-                    .min_w(0.0)
-                    .gap(8.0)
-                    .items_start()
-                    .child(block),
-            }
-        }
-        Some(translated) => {
-            let translated_el = text(translated.to_owned())
-                .wrap_anywhere()
-                .shrink()
-                .grow(1.0)
-                .min_w(0.0)
-                .font(translated_style)
-                .color(settings.text_color_value());
-            match badge {
-                Some(badge) => row()
-                    .w_full()
-                    .min_w(0.0)
-                    .gap(8.0)
-                    .items_start()
-                    .child(translated_el)
-                    .child(badge),
-                None => row()
-                    .w_full()
-                    .min_w(0.0)
-                    .gap(8.0)
-                    .items_start()
-                    .child(translated_el),
-            }
-        }
-        None => match badge {
-            Some(badge) => row()
-                .w_full()
-                .min_w(0.0)
-                .gap(8.0)
-                .items_start()
-                .child(original)
-                .child(badge),
-            None => row()
-                .w_full()
-                .min_w(0.0)
-                .gap(8.0)
-                .items_start()
-                .child(original),
-        },
-    };
-    with_stamp(line)
 }
 
 pub fn start_download(id: &str) {
@@ -1186,6 +1217,8 @@ pub fn on_close(s: &State) {
         let mut settings = shared.settings.lock().unwrap();
         settings.last_section = Some(section_name(s.section).to_owned());
         settings.sidebar_width = Some(s.sidebar_pane.width());
+        settings.inspector_open = s.inspector_pane.is_open();
+        settings.inspector_width = Some(s.inspector_pane.width());
         settings.window_size = Some(s.last_window_size);
         settings.history_range =
             Some(crate::history_view::date_range_name(s.history.range).to_owned());
@@ -1204,14 +1237,14 @@ pub fn scene_captions(s: &mut State) {
     s.section = Section::Captions;
     let shared = Shared::get();
     *shared.snapshot.lock().unwrap() = CaptionSnapshot {
-        partial: String::new(),
+        partial: "listening to the live stream right now…".into(),
         partial_translation: None,
         finals: vec![
             CaptionLine {
                 id: 1,
-                text: "the first caption line".into(),
+                text: "Welcome to Santhra — offline live captions for system audio.".into(),
                 start_ms: 0,
-                end_ms: Some(1200),
+                end_ms: Some(2400),
                 status: SegmentStatus::Final,
                 confidence: None,
                 translated_text: None,
@@ -1219,9 +1252,9 @@ pub fn scene_captions(s: &mut State) {
             },
             CaptionLine {
                 id: 2,
-                text: "AFTER EARLY NIGHTFALL THE YELLOW LAMPS WOULD LIGHT UP HERE AND THERE".into(),
-                start_ms: 1200,
-                end_ms: Some(4800),
+                text: "After early nightfall the yellow lamps would light up here and there along the quiet street.".into(),
+                start_ms: 2400,
+                end_ms: Some(6800),
                 status: SegmentStatus::Final,
                 confidence: None,
                 translated_text: None,
@@ -1230,13 +1263,25 @@ pub fn scene_captions(s: &mut State) {
         ],
     };
     *shared.font.lock().unwrap() = FontChoice {
-        family: Some(leaked_family("DejaVu Serif")),
-        size: 32.0,
+        family: None,
+        size: 28.0,
     };
     shared.revision.fetch_add(1, Ordering::Relaxed);
 }
 
+pub fn scene_captions_light(s: &mut State) {
+    scene_captions(s);
+    Shared::get().settings.lock().unwrap().ui_theme = UiTheme::Light;
+}
+
+pub fn scene_captions_inspector(s: &mut State) {
+    scene_captions(s);
+    s.inspector_pane.set_open(true);
+}
+
 pub fn scene_captions_translated(s: &mut State) {
+    use santhra_transcript::TranslationStatus;
+
     scene_captions(s);
     let shared = Shared::get();
     {
@@ -1245,37 +1290,35 @@ pub fn scene_captions_translated(s: &mut State) {
         settings.translation_enabled = true;
     }
     let mut snapshot = shared.snapshot.lock().unwrap();
-    snapshot.partial = "another caption line".into();
-    snapshot.partial_translation = Some("baris caption lain".into());
+    snapshot.partial = "another caption line arriving live".into();
+    snapshot.partial_translation = Some("baris caption lain masuk secara langsung".into());
     for (index, line) in snapshot.finals.iter_mut().enumerate() {
         line.translated_text = Some(if index == 0 {
-            "mereka sudah mengonfirmasi….".into()
+            "Selamat datang di Santhra — caption langsung offline untuk audio sistem.".into()
         } else {
-            "SETELAH gelap awal, lampu kuning akan menyala di sini dan di sana".into()
+            "Setelah gelap awal, lampu kuning menyala di sana-sini sepanjang jalan yang tenang."
+                .into()
         });
         line.translation_status = TranslationStatus::Completed;
     }
     shared.revision.fetch_add(1, Ordering::Relaxed);
 }
 
-/// Headless tooling scenes: one per section.
 pub fn scene_recognition(s: &mut State) {
     s.section = Section::Recognition;
 }
 
-/// Headless tooling scene: automatic language detection enabled.
 pub fn scene_recognition_auto(s: &mut State) {
     s.section = Section::Recognition;
     Shared::get().settings.lock().unwrap().detect_language = true;
 }
 
-/// Headless tooling scene: voice activity detection enabled.
 pub fn scene_recognition_vad(s: &mut State) {
     s.section = Section::Recognition;
     Shared::get().settings.lock().unwrap().vad_enabled = true;
+    s.advanced.vad = true;
 }
 
-/// Headless tooling scene: Accurate recognition preset.
 pub fn scene_recognition_accurate(s: &mut State) {
     s.section = Section::Recognition;
     let mut settings = Shared::get().settings.lock().unwrap();
@@ -1290,6 +1333,11 @@ pub fn scene_appearance(s: &mut State) {
     s.section = Section::Appearance;
 }
 
+pub fn scene_appearance_light(s: &mut State) {
+    s.section = Section::Appearance;
+    Shared::get().settings.lock().unwrap().ui_theme = UiTheme::Light;
+}
+
 pub fn scene_about(s: &mut State) {
     s.section = Section::About;
 }
@@ -1299,7 +1347,10 @@ pub fn scene_history(s: &mut State) {
     s.history.dirty = true;
 }
 
-/// Headless tooling scene: open the Font dropdown.
+pub fn scene_history_open(s: &mut State) {
+    crate::history_view::seed_demo_transcript(s);
+}
+
 pub fn scene_font_picker(s: &mut State) {
     s.section = Section::Appearance;
     let current = Shared::get().settings().font_family;
@@ -1308,7 +1359,6 @@ pub fn scene_font_picker(s: &mut State) {
     });
 }
 
-/// Headless tooling scene: open the Audio source dropdown.
 pub fn scene_source_picker(s: &mut State) {
     s.section = Section::Recognition;
     let current = Shared::get().settings().target;
@@ -1317,7 +1367,6 @@ pub fn scene_source_picker(s: &mut State) {
     });
 }
 
-/// Headless tooling scene: open the Language dropdown.
 pub fn scene_language_picker(s: &mut State) {
     s.section = Section::Recognition;
     let current = Shared::get().settings().language;
@@ -1326,7 +1375,6 @@ pub fn scene_language_picker(s: &mut State) {
     });
 }
 
-/// Headless tooling scene: open the Model dropdown.
 pub fn scene_model_picker(s: &mut State) {
     s.section = Section::Recognition;
     let current = s

@@ -1,0 +1,841 @@
+use std::sync::atomic::Ordering;
+
+use rune::{El, OverlaySupport, ScrollSpec, col, el, icon, row, spacer, text};
+use rune_kit::{
+    Badge, BadgeVariant, Button, ButtonVariant, Combobox, ComboboxOption, ControlSize, CopyButton,
+    DescriptionList, Divider, Field, IconButton, IconButtonVariant, Kit, Loader, Placement,
+    Popover, RollingText, ScrollBar, SegmentedControl, Slider,
+};
+use santhra_models::{entry, speech_language};
+use santhra_runtime::RecognitionPreset;
+use santhra_transcript::TranslationStatus;
+
+use crate::app::{
+    Section, Shared, State, caption_mode_index, format_mmss, go_to_section, set_caption_mode,
+    start_session, stop_session, toggle_overlay,
+};
+use crate::settings::{CaptionMode, Settings};
+use crate::settings_view::{
+    layout_index, set_click_through, set_opacity, set_overlay_layout, set_preset, set_source,
+};
+use crate::theme::{self, icons};
+
+#[allow(clippy::too_many_arguments)]
+pub fn captions_body(
+    s: &State,
+    shared: &Shared,
+    settings: &Settings,
+    kit: &Kit,
+    overlays: &mut Vec<El>,
+    narrow: bool,
+    compact_dock: bool,
+    dark: bool,
+) -> El {
+    let snapshot = shared.snapshot.lock().unwrap().clone();
+    let running = s.session.is_some();
+    let model_ok = shared.model_ok.load(Ordering::Relaxed);
+    let pad_x = if narrow { 16.0 } else { 32.0 };
+
+    let stage = if snapshot.finals.is_empty() && snapshot.partial.is_empty() {
+        empty_stage(s, settings, kit, running, model_ok, dark)
+    } else {
+        let mut lines = col()
+            .w_full()
+            .max_w(780.0)
+            .gap(16.0)
+            .px(pad_x)
+            .pt(28.0)
+            .pb(28.0);
+        for line in &snapshot.finals {
+            lines = lines.child(caption_line(
+                CaptionContent {
+                    text: &line.text,
+                    translated: line.translated_text.as_deref(),
+                    status: line.translation_status,
+                    mode: settings.caption_mode,
+                    italic: false,
+                    start_ms: Some(line.start_ms),
+                },
+                shared,
+                settings,
+                narrow,
+                dark,
+                kit,
+            ));
+        }
+        if settings.show_partial && !snapshot.partial.is_empty() {
+            let partial_status = if snapshot.partial_translation.is_some() {
+                TranslationStatus::Completed
+            } else if settings.translation_enabled {
+                TranslationStatus::Pending
+            } else {
+                TranslationStatus::NotRequested
+            };
+            lines = lines.child(caption_line(
+                CaptionContent {
+                    text: &snapshot.partial,
+                    translated: snapshot.partial_translation.as_deref(),
+                    status: partial_status,
+                    mode: settings.caption_mode,
+                    italic: true,
+                    start_ms: None,
+                },
+                shared,
+                settings,
+                narrow,
+                dark,
+                kit,
+            ));
+        }
+
+        col()
+            .key("captions")
+            .grow(1.0)
+            .w_full()
+            .min_h(0.0)
+            .items_center()
+            .scroll(ScrollSpec { stick_bottom: true })
+            .clip_fade(0.0, 20.0, 0.0, 28.0)
+            .child(lines)
+            .scroll_bar(kit)
+    };
+
+    let dock = transport_dock(
+        s,
+        shared,
+        settings,
+        &snapshot,
+        kit,
+        overlays,
+        running,
+        model_ok,
+        narrow,
+        compact_dock,
+        dark,
+    );
+
+    col()
+        .key("captions-workspace")
+        .grow(1.0)
+        .w_full()
+        .min_h(0.0)
+        .child(stage)
+        .child(dock)
+}
+
+fn empty_stage(
+    s: &State,
+    settings: &Settings,
+    kit: &Kit,
+    running: bool,
+    model_ok: bool,
+    dark: bool,
+) -> El {
+    let active_model = settings
+        .model_id
+        .as_deref()
+        .and_then(entry)
+        .map(|item| item.label)
+        .unwrap_or(crate::i18n::t!("legacy_folder"));
+    let lang_label = settings
+        .language
+        .as_deref()
+        .and_then(speech_language)
+        .map(|l| l.label)
+        .unwrap_or("English");
+    let source_name = active_source_label(settings);
+
+    let (title, hint) = if !model_ok {
+        (
+            crate::i18n::t!("no_model_title"),
+            crate::i18n::t!("no_model_hint"),
+        )
+    } else if running {
+        (
+            crate::i18n::t!("listening_title"),
+            crate::i18n::t!("no_speech_hint"),
+        )
+    } else {
+        (
+            crate::i18n::t!("no_captions_yet"),
+            crate::i18n::t!("press_start_hint"),
+        )
+    };
+
+    let emblem = if running {
+        row()
+            .size(44.0, 44.0)
+            .radius(22.0)
+            .center()
+            .fill(theme::live_accent(dark).alpha(0.14))
+            .border(1.0, theme::live_accent(dark).alpha(0.32))
+            .child(
+                Loader::new()
+                    .size(18.0)
+                    .color(theme::live_accent(dark))
+                    .build(kit),
+            )
+    } else {
+        row()
+            .size(44.0, 44.0)
+            .radius(22.0)
+            .center()
+            .fill(kit.c.layer_02)
+            .border(1.0, kit.c.border_muted)
+            .child(icon(&icons::BRAND_MARK, 18.0).color(kit.c.icon_muted))
+    };
+
+    let mut hero = col()
+        .max_w(420.0)
+        .gap(12.0)
+        .items_center()
+        .child(emblem)
+        .child(
+            text(title)
+                .font(kit.ty.body_medium)
+                .color(kit.c.text_base)
+                .center(),
+        )
+        .child(
+            text(hint)
+                .font(kit.ty.small)
+                .color(kit.c.text_muted)
+                .wrap()
+                .center(),
+        );
+
+    if !model_ok {
+        hero = hero.child(
+            row().pt(4.0).child(
+                Button::new(crate::i18n::t!("open_recognition"))
+                    .icon(&icons::DOWNLOAD)
+                    .variant(ButtonVariant::Contrast)
+                    .control_size(ControlSize::Large)
+                    .on_press(|s: &mut State| go_to_section(s, Section::Recognition))
+                    .build(kit),
+            ),
+        );
+    } else {
+        let context_pill = row()
+            .mt(4.0)
+            .px(12.0)
+            .py(6.0)
+            .radius(999.0)
+            .fill(kit.c.layer_01)
+            .border(1.0, kit.c.border_muted)
+            .gap(8.0)
+            .center_y()
+            .child(
+                text(format!("{source_name}  ·  {lang_label}  ·  {active_model}"))
+                    .font(kit.ty.small)
+                    .color(kit.c.text_muted)
+                    .truncate(),
+            );
+        hero = hero.child(context_pill);
+    }
+
+    let _ = s;
+    col()
+        .key("captions")
+        .grow(1.0)
+        .w_full()
+        .min_h(0.0)
+        .px(24.0)
+        .center()
+        .child(hero)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn transport_dock(
+    s: &State,
+    shared: &Shared,
+    settings: &Settings,
+    snapshot: &santhra_transcript::CaptionSnapshot,
+    kit: &Kit,
+    overlays: &mut Vec<El>,
+    running: bool,
+    model_ok: bool,
+    narrow: bool,
+    compact_dock: bool,
+    dark: bool,
+) -> El {
+    let source_label = active_source_label(settings);
+    let targets = shared.targets.lock().unwrap().clone().unwrap_or_default();
+
+    let mut source_list = col().w(260.0).gap(2.0).padding(4.0);
+    let current_target = settings.target.as_deref();
+    source_list = source_list.child(source_option_row(
+        crate::i18n::t!("default_sink").to_owned(),
+        current_target.is_none(),
+        None,
+        kit,
+    ));
+    for src in &targets {
+        let key = src.source.key();
+        let active = current_target.is_some() && current_target == key.as_deref();
+        source_list = source_list.child(source_option_row(src.label.clone(), active, key, kit));
+    }
+
+    let source_trigger = Button::new(source_label.clone())
+        .icon(&icons::SPEAKER)
+        .variant(ButtonVariant::Ghost)
+        .control_size(ControlSize::Regular)
+        .expanded(s.source_popover_open)
+        .help(crate::i18n::t!("audio_source"))
+        .on_press(|s: &mut State| {
+            if !s.source_popover_open {
+                crate::app::refresh_sources();
+            }
+            s.source_popover_open = !s.source_popover_open;
+        })
+        .build(kit)
+        .max_w(if compact_dock { 140.0 } else { 220.0 })
+        .shrink();
+
+    let source_popover = Popover::new("dock-source")
+        .trigger(source_trigger)
+        .label(crate::i18n::t!("audio_source"))
+        .open(s.source_popover_open)
+        .placement(Placement::TopStart)
+        .on_close(|s: &mut State| s.source_popover_open = false)
+        .child(source_list)
+        .build(kit, overlays);
+
+    let mode_switch = if settings.translation_enabled && !compact_dock {
+        SegmentedControl::new(
+            &[
+                crate::i18n::t!("mode_original"),
+                crate::i18n::t!("mode_translated"),
+                crate::i18n::t!("mode_both"),
+            ],
+            Some(caption_mode_index(settings.caption_mode)),
+        )
+        .label(crate::i18n::t!("caption_display"))
+        .fit()
+        .on_pick(|s: &mut State, index, _| set_caption_mode(s, index))
+        .build(kit)
+    } else {
+        el()
+    };
+
+    let elapsed_badge = if running {
+        let secs = s
+            .session_started_at
+            .map(|start| start.elapsed().as_secs())
+            .unwrap_or(0);
+        let clock = format!("{:02}:{:02}", secs / 60, secs % 60);
+        row()
+            .gap(6.0)
+            .center_y()
+            .px(8.0)
+            .py(4.0)
+            .radius(999.0)
+            .fill(theme::live_accent(dark).alpha(0.12))
+            .child(
+                el().size(6.0, 6.0)
+                    .radius(3.0)
+                    .fill(theme::live_accent(dark)),
+            )
+            .child(
+                RollingText::new("live-elapsed", clock)
+                    .font(kit.ty.mono)
+                    .color(kit.c.text_base)
+                    .duration(0.32)
+                    .build(kit),
+            )
+    } else {
+        el()
+    };
+
+    let has_text = !snapshot.finals.is_empty() || !snapshot.partial.is_empty();
+    let copy_btn = if has_text {
+        let mut lines: Vec<String> = snapshot
+            .finals
+            .iter()
+            .map(|l| format!("[{}] {}", format_mmss(l.start_ms), l.text))
+            .collect();
+        if !snapshot.partial.is_empty() {
+            lines.push(snapshot.partial.clone());
+        }
+        CopyButton::new(lines.join("\n"))
+            .bind(&s.copy_captions_state, |s: &mut State| {
+                &mut s.copy_captions_state
+            })
+            .label(crate::i18n::t!("copy_all"))
+            .copied_label(crate::i18n::t!("copied"))
+            .help(crate::i18n::t!("copy_all"))
+            .build(kit)
+    } else {
+        el()
+    };
+
+    let transport_btn = if running {
+        let label = if compact_dock {
+            crate::i18n::t!("stop")
+        } else {
+            crate::i18n::t!("stop_listening")
+        };
+        let mut btn = Button::new(label)
+            .icon(&icons::STOP)
+            .variant(ButtonVariant::Danger)
+            .control_size(if compact_dock {
+                ControlSize::Regular
+            } else {
+                ControlSize::Large
+            })
+            .shortcut(settings.shortcut.clone())
+            .on_press(stop_session);
+        if !compact_dock {
+            btn = btn.show_shortcut();
+        }
+        btn.build(kit).key("transport-stop")
+    } else {
+        let label = if compact_dock {
+            crate::i18n::t!("start")
+        } else {
+            crate::i18n::t!("start_listening")
+        };
+        let mut btn = Button::new(label)
+            .icon(&icons::PLAY)
+            .variant(ButtonVariant::Contrast)
+            .control_size(if compact_dock {
+                ControlSize::Regular
+            } else {
+                ControlSize::Large
+            })
+            .disabled(!model_ok)
+            .shortcut(settings.shortcut.clone())
+            .on_press(start_session);
+        if !compact_dock {
+            btn = btn.show_shortcut();
+        }
+        btn.build(kit).key("transport-start")
+    };
+
+    let bar = row()
+        .key("transport-dock")
+        .w_full()
+        .min_w(0.0)
+        .max_w(780.0)
+        .px(10.0)
+        .py(8.0)
+        .gap(8.0)
+        .center_y()
+        .radius(14.0)
+        .fill(kit.c.layer_01.alpha(if dark { 0.88 } else { 0.92 }))
+        .border(1.0, kit.c.border_base)
+        .backdrop_blur(14.0)
+        .child(source_popover)
+        .child(mode_switch)
+        .child(spacer())
+        .child(elapsed_badge)
+        .child(copy_btn)
+        .child(transport_btn);
+
+    row()
+        .w_full()
+        .min_w(0.0)
+        .px(if narrow { 12.0 } else { 24.0 })
+        .pb(16.0)
+        .pt(8.0)
+        .justify_center()
+        .child(bar)
+}
+
+fn source_option_row(label: String, active: bool, target: Option<String>, kit: &Kit) -> El {
+    let mut btn = Button::new(label)
+        .variant(if active {
+            ButtonVariant::Neutral
+        } else {
+            ButtonVariant::Ghost
+        })
+        .control_size(ControlSize::Regular)
+        .on_press(move |s: &mut State| {
+            set_source(s, target.clone());
+            s.source_popover_open = false;
+        });
+    if active {
+        btn = btn.icon(&rune_kit::glyphs::CHECK_SMALL);
+    }
+    btn.build(kit).w_full()
+}
+
+pub fn live_inspector(
+    s: &State,
+    shared: &Shared,
+    settings: &Settings,
+    kit: &Kit,
+    overlays: &mut Vec<El>,
+    dark: bool,
+) -> El {
+    let targets = shared.targets.lock().unwrap().clone().unwrap_or_default();
+    let loading = shared.sources_loading.load(Ordering::Relaxed);
+    let snapshot = shared.snapshot.lock().unwrap().clone();
+    let caps = shared.overlay_status.lock().unwrap().capabilities;
+    let click_through_ok = caps.is_none_or(|c| c.click_through != OverlaySupport::Unsupported);
+
+    let mut source_options = vec![ComboboxOption::new(
+        "default",
+        crate::i18n::t!("default_sink"),
+    )];
+    for source in &targets {
+        source_options.push(ComboboxOption::new(
+            source.source.key().unwrap_or_else(|| "default".into()),
+            source.label.clone(),
+        ));
+    }
+    if let Some(current) = settings.target.as_deref()
+        && !source_options.iter().any(|o| o.id == current)
+    {
+        source_options.push(ComboboxOption::new(current.to_owned(), current.to_owned()));
+    }
+    let source_picker = Combobox::new(
+        "inspector-source",
+        &s.inspector_source_combo,
+        &source_options,
+        |s: &mut State| &mut s.inspector_source_combo,
+    )
+    .label(crate::i18n::t!("audio_source"))
+    .fill()
+    .modal_wheel_outside(true)
+    .current(Some(settings.target.as_deref().unwrap_or("default")))
+    .on_choose(|s, id, _| {
+        set_source(
+            s,
+            if id == "default" {
+                None
+            } else {
+                Some(id.to_owned())
+            },
+        );
+    })
+    .build(kit, overlays);
+
+    let preset = settings
+        .preset
+        .as_deref()
+        .and_then(RecognitionPreset::parse);
+    let preset_index = preset.and_then(|p| RecognitionPreset::ALL.iter().position(|x| *x == p));
+
+    let active_model = settings
+        .model_id
+        .as_deref()
+        .and_then(entry)
+        .map(|item| format!("{} (~{} MB)", item.label, item.ram_mb))
+        .unwrap_or_else(|| crate::i18n::t!("legacy_folder").to_owned());
+
+    let secs = s
+        .session_started_at
+        .map(|start| start.elapsed().as_secs())
+        .unwrap_or(0);
+    let elapsed_str = format!("{:02}:{:02}", secs / 60, secs % 60);
+
+    let telemetry = DescriptionList::new()
+        .key("live-telemetry")
+        .dividers(true)
+        .item(crate::i18n::t!("elapsed_label"), elapsed_str)
+        .item(
+            crate::i18n::t!("segments_label"),
+            snapshot.finals.len().to_string(),
+        )
+        .item(crate::i18n::t!("model_label"), active_model)
+        .build(kit);
+
+    let refresh_btn = IconButton::new(&icons::REFRESH)
+        .variant(IconButtonVariant::GhostMuted)
+        .control_size(ControlSize::Small)
+        .label(crate::i18n::t!("refresh_sources"))
+        .help(crate::i18n::t!("refresh_sources"))
+        .disabled(loading)
+        .on_press(|_: &mut State| crate::app::refresh_sources())
+        .build(kit);
+
+    let mut body = col()
+        .w_full()
+        .min_w(0.0)
+        .padding(16.0)
+        .gap(16.0)
+        .child(
+            row()
+                .w_full()
+                .min_w(0.0)
+                .center_y()
+                .justify_between()
+                .child(
+                    text(crate::i18n::t!("session_controls"))
+                        .font(kit.ty.ui_medium)
+                        .color(kit.c.text_base),
+                )
+                .child(refresh_btn),
+        )
+        .child(
+            col()
+                .w_full()
+                .min_w(0.0)
+                .gap(12.0)
+                .child(
+                    Field::new()
+                        .label(crate::i18n::t!("audio_source"))
+                        .control(source_picker)
+                        .build(kit),
+                )
+                .child(
+                    Field::new()
+                        .label(crate::i18n::t!("preset_label"))
+                        .control(
+                            SegmentedControl::new(
+                                &[
+                                    crate::i18n::t!("preset_fast"),
+                                    crate::i18n::t!("preset_balanced"),
+                                    crate::i18n::t!("preset_accurate"),
+                                ],
+                                preset_index,
+                            )
+                            .label(crate::i18n::t!("preset_label"))
+                            .fit()
+                            .on_pick(|s, index, _| set_preset(s, index))
+                            .build(kit),
+                        )
+                        .build(kit),
+                ),
+        )
+        .child(Divider::horizontal().build(kit))
+        .child(
+            col()
+                .w_full()
+                .min_w(0.0)
+                .gap(12.0)
+                .child(
+                    text(crate::i18n::t!("overlay_quick"))
+                        .font(kit.ty.small_medium)
+                        .color(kit.c.text_muted),
+                )
+                .child(theme::toggle_row(
+                    crate::i18n::t!("show_overlay"),
+                    settings.overlay_enabled,
+                    false,
+                    toggle_overlay,
+                    kit,
+                ))
+                .child(
+                    Field::new()
+                        .label(crate::i18n::t!("caption_lines"))
+                        .control(
+                            SegmentedControl::new(
+                                &[
+                                    crate::i18n::t!("layout_full"),
+                                    crate::i18n::t!("layout_compact"),
+                                    crate::i18n::t!("layout_last_line"),
+                                ],
+                                Some(layout_index(settings.overlay_layout)),
+                            )
+                            .label(crate::i18n::t!("caption_lines"))
+                            .fit()
+                            .on_pick(|s, index, _| set_overlay_layout(s, index))
+                            .build(kit),
+                        )
+                        .build(kit),
+                )
+                .child(theme::labeled_slider(
+                    crate::i18n::t!("opacity"),
+                    format!("{:.0}%", settings.overlay_opacity * 100.0),
+                    Slider::new("inspector-opacity", settings.overlay_opacity)
+                        .range(0.1..=1.0)
+                        .step(0.05)
+                        .label(crate::i18n::t!("opacity"))
+                        .hide_label()
+                        .fill()
+                        .value_text(format!("{:.0}%", settings.overlay_opacity * 100.0))
+                        .on_change(set_opacity)
+                        .build(kit),
+                    kit,
+                ))
+                .child(theme::toggle_row(
+                    crate::i18n::t!("click_through"),
+                    settings.overlay_click_through,
+                    !click_through_ok,
+                    {
+                        let value = settings.overlay_click_through;
+                        move |s: &mut State| set_click_through(s, !value)
+                    },
+                    kit,
+                )),
+        )
+        .child(Divider::horizontal().build(kit))
+        .child(
+            col()
+                .w_full()
+                .gap(8.0)
+                .child(
+                    text(crate::i18n::t!("live_telemetry"))
+                        .font(kit.ty.small_medium)
+                        .color(kit.c.text_muted),
+                )
+                .child(telemetry),
+        );
+
+    if let Some(code) = &s.detected_language {
+        let label = santhra_models::speech_language_by_whisper_code(code)
+            .map(|l| l.label)
+            .unwrap_or(code);
+        body = body.child(
+            Badge::new(crate::i18n::tf!(
+                "detected_language",
+                &[("language", &label)]
+            ))
+            .variant(BadgeVariant::Accent)
+            .build(kit),
+        );
+    }
+
+    let _ = dark;
+    col()
+        .key("live-inspector")
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(body)
+        .scroll_bar(kit)
+}
+
+fn active_source_label(settings: &Settings) -> String {
+    match settings.target.as_deref() {
+        None => crate::i18n::t!("default_sink").to_owned(),
+        Some(key) => {
+            let targets = Shared::get().targets.lock().unwrap().clone();
+            targets
+                .and_then(|list| {
+                    list.into_iter()
+                        .find(|src| src.source.key().as_deref() == Some(key))
+                        .map(|src| src.label)
+                })
+                .unwrap_or_else(|| key.to_owned())
+        }
+    }
+}
+
+fn translation_badge(status: TranslationStatus, kit: &Kit) -> Option<El> {
+    let (label, variant) = match status {
+        TranslationStatus::Pending => (crate::i18n::t!("badge_pending"), BadgeVariant::Subtle),
+        TranslationStatus::Failed => (crate::i18n::t!("badge_failed"), BadgeVariant::Neutral),
+        TranslationStatus::Completed | TranslationStatus::NotRequested => return None,
+    };
+    Some(Badge::new(label).variant(variant).build(kit))
+}
+
+struct CaptionContent<'a> {
+    text: &'a str,
+    translated: Option<&'a str>,
+    status: TranslationStatus,
+    mode: CaptionMode,
+    italic: bool,
+    start_ms: Option<u64>,
+}
+
+fn caption_line(
+    content: CaptionContent<'_>,
+    shared: &Shared,
+    settings: &Settings,
+    narrow: bool,
+    dark: bool,
+    kit: &Kit,
+) -> El {
+    let mut style = shared.caption_style(content.italic);
+    if narrow {
+        style.size = style.size.min(24.0);
+    }
+    style = style.lh(style.size * 1.48);
+
+    let mut translated_style = style;
+    translated_style.size = (style.size * 0.88).max(14.0);
+    translated_style = translated_style.lh(translated_style.size * 1.48);
+
+    let primary_ink = if content.italic {
+        kit.c.text_base.alpha(0.84)
+    } else {
+        kit.c.text_base
+    };
+
+    let original = text(content.text.to_owned())
+        .wrap_anywhere()
+        .shrink()
+        .grow(1.0)
+        .min_w(0.0)
+        .font(style)
+        .color(primary_ink);
+    let badge = translation_badge(content.status, kit);
+
+    let gutter = match content.start_ms {
+        Some(ms) => col().w(46.0).pt(6.0).shrink().child(
+            text(format_mmss(ms))
+                .font(kit.ty.mono)
+                .color(kit.c.text_faint),
+        ),
+        None => col().w(46.0).pt(8.0).items_end().pr(10.0).shrink().child(
+            el().size(3.0, 18.0)
+                .radius(1.5)
+                .fill(theme::live_accent(dark)),
+        ),
+    };
+
+    let body = if !settings.translation_enabled || content.mode == CaptionMode::Original {
+        original
+    } else {
+        match content.translated {
+            Some(translated) if content.mode == CaptionMode::Both => {
+                let mut muted = shared.caption_style(false);
+                if narrow {
+                    muted.size = muted.size.min(20.0);
+                }
+                muted.size = (muted.size * 0.65).max(13.0);
+                muted = muted.lh(muted.size * 1.45);
+                col()
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .gap(4.0)
+                    .child(
+                        text(content.text.to_owned())
+                            .wrap_anywhere()
+                            .shrink()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .font(muted)
+                            .color(kit.c.text_muted),
+                    )
+                    .child(
+                        text(translated.to_owned())
+                            .wrap_anywhere()
+                            .shrink()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .font(translated_style)
+                            .color(primary_ink),
+                    )
+            }
+            Some(translated) => text(translated.to_owned())
+                .wrap_anywhere()
+                .shrink()
+                .grow(1.0)
+                .min_w(0.0)
+                .font(translated_style)
+                .color(primary_ink),
+            None => original,
+        }
+    };
+
+    let mut line = row()
+        .w_full()
+        .min_w(0.0)
+        .gap(12.0)
+        .items_start()
+        .child(gutter)
+        .child(body.grow(1.0).shrink().min_w(0.0));
+    if let Some(badge) = badge {
+        line = line.child(col().pt(6.0).child(badge));
+    }
+    line
+}

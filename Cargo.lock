@@ -3971,6 +3971,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rune-theme-opencode"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=89c91cda6bd59ccaf5dc0c180d8d08222ed9cef9#89c91cda6bd59ccaf5dc0c180d8d08222ed9cef9"
+dependencies = [
+ "rune",
+ "rune-kit-core",
+ "serde_json",
+]
+
+[[package]]
 name = "rune-tiny-skia-path"
 version = "0.11.4"
 source = "git+https://github.com/anomalyco/rune?rev=89c91cda6bd59ccaf5dc0c180d8d08222ed9cef9#89c91cda6bd59ccaf5dc0c180d8d08222ed9cef9"
@@ -4173,6 +4183,7 @@ dependencies = [
  "rune-i18n",
  "rune-kit",
  "rune-notify",
+ "rune-theme-opencode",
  "santhra-models",
  "santhra-runtime",
  "santhra-transcript",

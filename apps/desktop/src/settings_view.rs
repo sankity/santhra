@@ -1,8 +1,13 @@
-use rune::{El, OverlaySupport, ScrollSpec, col, el, row, text, text_input};
+use rune::tok::motion;
+use rune::{
+    Color, El, OverlaySupport, ScrollSpec, Shortcut, ShortcutError, Tx, col, el, icon, row, spacer,
+    text,
+};
 use rune_kit::{
-    Badge, BadgeVariant, Button, ButtonVariant, Callout, Card, ColorPicker, Combobox,
-    ComboboxOption, DescriptionList, Field, Hsv, Kit, Loader, NumberField, Placement, Popover,
-    Progress, ScrollBar, SegmentedControl, Slider, Switch,
+    Badge, BadgeVariant, Button, ButtonVariant, Callout, Collapsible, ColorPicker, Combobox,
+    ComboboxOption, ControlSize, CopyButton, DescriptionList, Divider, Field, Hsv, IconButton,
+    IconButtonVariant, Kit, Loader, NumberField, Placement, Popover, Progress, ScrollBar,
+    SegmentedControl, ShortcutRecorder, Slider,
 };
 use santhra_models::{Language, catalog, entry, model_dir, speech_language, speech_languages};
 use santhra_runtime::RecognitionPreset;
@@ -12,23 +17,30 @@ use crate::app::{
     refresh_model, restart_session, start_download, toggle_overlay, use_model,
 };
 use crate::settings::{BACKGROUND_PRESETS, OverlayAnchor, OverlayLayout, OverlayShadow, Settings};
+use crate::theme::{self, UiTheme, icons};
 
-/// Scrollable settings pane body, inset from the section header.
-fn body(kit: &Kit, content: El) -> El {
+/// Scrollable minimalist settings pane body with comfortable reading measure.
+fn body(kit: &Kit, content: El, narrow: bool) -> El {
+    let pad = if narrow { 16.0 } else { 24.0 };
     col()
         .key("settings-body")
         .grow(1.0)
         .w_full()
-        .max_w(920.0)
         .min_h(0.0)
-        .px(24.0)
-        .pb(24.0)
-        .gap(16.0)
+        .items_center()
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
-        .child(content)
-        // Wrap last: `.child` after `scroll_bar` would land in the wrapper, not the viewport.
+        .clip_fade(0.0, 12.0, 0.0, 20.0)
+        .child(
+            col()
+                .w_full()
+                .max_w(940.0)
+                .px(pad)
+                .py(20.0)
+                .gap(16.0)
+                .child(content),
+        )
         .scroll_bar(kit)
 }
 
@@ -38,7 +50,12 @@ fn two_columns(left: El, right: El, narrow: bool) -> El {
     } else {
         row().items_start()
     };
-    columns.w_full().gap(16.0).child(left).child(right)
+    columns
+        .w_full()
+        .min_w(0.0)
+        .gap(16.0)
+        .child(left)
+        .child(right)
 }
 
 fn column(narrow: bool) -> El {
@@ -52,6 +69,7 @@ pub(crate) fn recognition_body(
     kit: &Kit,
     overlays: &mut Vec<El>,
     narrow: bool,
+    dark: bool,
 ) -> El {
     let shared = Shared::get();
     let (targets, notices, loading) = {
@@ -147,51 +165,66 @@ pub(crate) fn recognition_body(
         .unwrap_or(crate::i18n::t!("legacy_folder"));
     let needs_activate = pending.is_some_and(|item| Some(item.id) != active.map(|a| a.id));
     let device = santhra_models::probe();
+    let budget_mb = device.model_budget_mb().max(1);
+    let ram_ratio = (target.ram_mb as f32 / budget_mb as f32).clamp(0.0, 1.0);
+    let too_heavy = santhra_models::fit(target, &device) == santhra_models::Fit::TooHeavy;
 
-    let mut actions = row().gap(8.0).flex_wrap();
+    let mut actions_vec = Vec::new();
     if !installed {
-        actions = actions.child(
+        actions_vec.push(
             Button::new(crate::i18n::t!("download"))
+                .icon(&icons::DOWNLOAD)
+                .variant(ButtonVariant::Contrast)
+                .control_size(ControlSize::Small)
                 .on_press(download_selected)
                 .build(kit),
         );
     }
     if matches!(download, DownloadStatus::Running { .. }) {
-        actions = actions.child(
+        actions_vec.push(
             Button::new(crate::i18n::t!("cancel"))
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
                 .on_press(cancel_download_clicked)
                 .build(kit),
         );
     }
     if needs_activate {
-        actions = actions.child(
+        actions_vec.push(
             Button::new(crate::i18n::t!("activate"))
                 .variant(ButtonVariant::Contrast)
+                .control_size(ControlSize::Small)
                 .on_press(activate_selected)
                 .build(kit),
         );
     }
+    let header_action =
+        (!actions_vec.is_empty()).then(|| row().gap(6.0).center_y().children(actions_vec));
 
-    let mut summary = Card::new()
-        .title(crate::i18n::t!("active_model"), None)
-        .description(crate::i18n::tf!(
-            "active_model_desc",
-            &[
-                ("language", &target.language.label()),
-                ("size", &(target.total_bytes() / 1_000_000)),
-                ("ram", &target.ram_mb),
-                ("buffer", &settings.buffer_ms),
-            ]
-        ))
-        .action(actions)
+    let active_desc = crate::i18n::tf!(
+        "active_model_desc",
+        &[
+            ("language", &target.language.label()),
+            ("size", &(target.total_bytes() / 1_000_000)),
+            ("ram", &target.ram_mb),
+            ("buffer", &settings.buffer_ms),
+        ]
+    );
+
+    let mut summary_content = col()
+        .w_full()
+        .min_w(0.0)
+        .gap(10.0)
         .child(
             row()
+                .w_full()
+                .min_w(0.0)
                 .gap(8.0)
                 .center_y()
                 .child(Badge::new(badge).variant(variant).build(kit))
                 .child(
                     text(active_label)
-                        .font(kit.ty.body)
+                        .font(kit.ty.body_medium)
                         .color(kit.c.text_base)
                         .shrink()
                         .min_w(0.0)
@@ -203,12 +236,23 @@ pub(crate) fn recognition_body(
                 .wrap()
                 .font(kit.ty.small)
                 .color(kit.c.text_muted),
-        );
+        )
+        .child(theme::ram_meter(
+            crate::i18n::t!("ram_budget"),
+            crate::i18n::tf!(
+                "ram_budget_value",
+                &[("ram", &target.ram_mb), ("budget", &budget_mb)]
+            ),
+            ram_ratio,
+            too_heavy,
+            dark,
+            kit,
+        ));
     if let Some(code) = &s.detected_language {
         let label = santhra_models::speech_language_by_whisper_code(code)
             .map(|language| language.label)
             .unwrap_or(code);
-        summary = summary.child(
+        summary_content = summary_content.child(
             text(crate::i18n::tf!(
                 "detected_language",
                 &[("language", &label)]
@@ -223,7 +267,7 @@ pub(crate) fn recognition_body(
         DownloadStatus::Running { id, total: 0, .. } if id == target.id
     );
     if downloading_unknown {
-        summary = summary.child(
+        summary_content = summary_content.child(
             Progress::new(None)
                 .label(crate::i18n::t!("downloading"))
                 .build(kit),
@@ -236,8 +280,15 @@ pub(crate) fn recognition_body(
             Some(text) => bar.value_text(text),
             None => bar,
         };
-        summary = summary.child(bar.build(kit));
+        summary_content = summary_content.child(bar.build(kit));
     }
+    let summary_card = theme::surface_card(
+        Some(crate::i18n::t!("active_model")),
+        Some(&active_desc),
+        header_action,
+        summary_content,
+        kit,
+    );
 
     let language_value = settings
         .language
@@ -260,6 +311,7 @@ pub(crate) fn recognition_body(
         |s: &mut State| &mut s.language_combo,
     )
     .label(crate::i18n::t!("language"))
+    .fill()
     .modal_wheel_outside(true)
     .disabled(settings.detect_language)
     .current(Some(language_value.as_str()))
@@ -295,6 +347,7 @@ pub(crate) fn recognition_body(
         &mut s.model_combo
     })
     .label(crate::i18n::t!("model"))
+    .fill()
     .modal_wheel_outside(true)
     .current(Some(target.id))
     .on_choose(|s, id, _| {
@@ -303,6 +356,7 @@ pub(crate) fn recognition_body(
         }
     })
     .build(kit, overlays);
+
     let mut details = DescriptionList::new()
         .key("model-details")
         .dividers(true)
@@ -332,7 +386,16 @@ pub(crate) fn recognition_body(
             format!("{:.1} MB", file.bytes as f64 / 1_000_000.0),
         );
     }
-    let model_details = details.build(kit);
+    let model_details = Collapsible::new(
+        crate::i18n::t!("model_details_files"),
+        s.advanced.model_details,
+    )
+    .arrow_always()
+    .arrow_end()
+    .control_size(ControlSize::Regular)
+    .on_toggle(|s: &mut State| s.advanced.model_details = !s.advanced.model_details)
+    .child(col().pt(8.0).child(details.build(kit)))
+    .build(kit);
 
     let mut source_options = vec![ComboboxOption::new(
         "default",
@@ -356,6 +419,7 @@ pub(crate) fn recognition_body(
         |s: &mut State| &mut s.source_combo,
     )
     .label(crate::i18n::t!("audio_source"))
+    .fill()
     .modal_wheel_outside(true)
     .current(Some(settings.target.as_deref().unwrap_or("default")))
     .on_choose(|s, id, _| {
@@ -380,23 +444,19 @@ pub(crate) fn recognition_body(
             .position(|item| *item == preset)
     });
     let preset_description = match preset {
-        Some(RecognitionPreset::Fast) => {
-            crate::i18n::t!("preset_desc_fast")
-        }
-        Some(RecognitionPreset::Balanced) => {
-            crate::i18n::t!("preset_desc_balanced")
-        }
-        Some(RecognitionPreset::Accurate) => {
-            crate::i18n::t!("preset_desc_accurate")
-        }
+        Some(RecognitionPreset::Fast) => crate::i18n::t!("preset_desc_fast"),
+        Some(RecognitionPreset::Balanced) => crate::i18n::t!("preset_desc_balanced"),
+        Some(RecognitionPreset::Accurate) => crate::i18n::t!("preset_desc_accurate"),
         None => crate::i18n::t!("preset_desc_custom"),
     };
     let preset_language = effective_language(s, settings);
     let preset_installed = preset.and_then(|preset| preset.installed_model_for(preset_language));
     let preset_model = preset.map(|preset| preset.model_for(preset_language));
 
-    let mut choose_model = Card::new()
-        .title(crate::i18n::t!("model"), None)
+    let mut choose_content = col()
+        .w_full()
+        .min_w(0.0)
+        .gap(12.0)
         .child(
             Field::new()
                 .label(crate::i18n::t!("recognition_preset"))
@@ -434,21 +494,21 @@ pub(crate) fn recognition_body(
                 .control(model_picker)
                 .build(kit),
         )
-        .child(model_details)
-        .child(
-            Switch::new(settings.detect_language)
-                .label(crate::i18n::t!("detect_language"))
-                .on_toggle({
-                    let value = settings.detect_language;
-                    move |s: &mut State| set_detect_language(s, !value)
-                })
-                .build(kit),
-        );
+        .child(theme::toggle_row(
+            crate::i18n::t!("detect_language"),
+            settings.detect_language,
+            false,
+            {
+                let value = settings.detect_language;
+                move |s: &mut State| set_detect_language(s, !value)
+            },
+            kit,
+        ));
     if let Some(model) = preset_model
         && preset_installed.is_none()
         && target.id != model.id
     {
-        choose_model = choose_model
+        choose_content = choose_content
             .child(
                 text(crate::i18n::tf!(
                     "preset_prefers",
@@ -463,12 +523,13 @@ pub(crate) fn recognition_body(
                     "download_model_named",
                     &[("model", &model.label)]
                 ))
+                .icon(&icons::DOWNLOAD)
                 .on_press(download_preset_model)
                 .build(kit),
             );
     }
-    if santhra_models::fit(target, &device) == santhra_models::Fit::TooHeavy {
-        choose_model = choose_model.child(
+    if too_heavy {
+        choose_content = choose_content.child(
             Callout::warning()
                 .title(crate::i18n::t!("memory_warning_title"))
                 .description(crate::i18n::tf!(
@@ -476,7 +537,7 @@ pub(crate) fn recognition_body(
                     &[
                         ("model", &target.label),
                         ("ram", &target.ram_mb),
-                        ("budget", &device.model_budget_mb()),
+                        ("budget", &budget_mb),
                     ]
                 ))
                 .build(kit),
@@ -486,7 +547,7 @@ pub(crate) fn recognition_body(
     if let Some(recommended) = recommended
         && recommended.id != target.id
     {
-        choose_model = choose_model.child(
+        choose_content = choose_content.child(
             text(crate::i18n::tf!(
                 "recommended_device",
                 &[("model", &recommended.label), ("ram", &recommended.ram_mb)]
@@ -498,40 +559,45 @@ pub(crate) fn recognition_body(
     }
     if settings.detect_language {
         let window = settings.detection_window_ms as f32 / 1000.0;
-        choose_model = choose_model.child(
+        choose_content = choose_content.child(theme::labeled_slider(
+            crate::i18n::t!("detection_window"),
+            format!("{window:.0} s"),
             Slider::new("detection-window", window)
                 .range(1.0..=10.0)
                 .step(1.0)
                 .label(crate::i18n::t!("detection_window"))
+                .hide_label()
+                .fill()
                 .value_text(format!("{window:.0} s"))
                 .on_change(|s: &mut State, value, settled| set_detection_window(s, value, settled))
                 .build(kit),
-        );
-        choose_model = match santhra_models::installed_lid_model() {
-            Some((lid, _)) => choose_model.child(
+            kit,
+        ));
+        choose_content = match santhra_models::installed_lid_model() {
+            Some((lid, _)) => choose_content.child(
                 text(crate::i18n::tf!("lid_uses", &[("model", &lid.label)]))
                     .wrap()
                     .font(kit.ty.small)
                     .color(kit.c.text_muted),
             ),
-            None => choose_model
+            None => choose_content
                 .child(
                     Callout::warning()
                         .title(crate::i18n::t!("lid_title"))
-                        .description(
-                            "Download Whisper Tiny (multilingual, ~103 MB) to detect the spoken \
-                             language.",
-                        )
+                        .description(crate::i18n::t!("lid_desc"))
                         .build(kit),
                 )
                 .child(
                     Button::new(crate::i18n::t!("download_whisper_tiny"))
+                        .icon(&icons::DOWNLOAD)
                         .on_press(download_lid)
                         .build(kit),
                 ),
         };
     }
-    let choose_model = choose_model
+    choose_content = choose_content
+        .child(Divider::horizontal().build(kit))
+        .child(model_details)
         .child(
             text(if needs_activate {
                 crate::i18n::t!("press_activate")
@@ -540,24 +606,35 @@ pub(crate) fn recognition_body(
             })
             .wrap()
             .font(kit.ty.small)
-            .color(kit.c.text_muted),
-        )
-        .build(kit);
+            .color(kit.c.text_faint),
+        );
+    let choose_model_card = theme::surface_card(
+        Some(crate::i18n::t!("model")),
+        None,
+        None,
+        choose_content,
+        kit,
+    );
 
     let vad_installed = santhra_models::installed_vad_model().is_some();
     let streaming = target.kind.is_streaming();
-    let mut vad_card = Card::new().title(crate::i18n::t!("vad_title"), None).child(
-        Switch::new(settings.vad_enabled)
-            .label(crate::i18n::t!("vad_label"))
-            .disabled(!streaming)
-            .on_toggle({
+    let mut vad_inner = col()
+        .w_full()
+        .min_w(0.0)
+        .gap(10.0)
+        .pt(8.0)
+        .child(theme::toggle_row(
+            crate::i18n::t!("vad_label"),
+            settings.vad_enabled,
+            !streaming,
+            {
                 let value = settings.vad_enabled;
                 move |s: &mut State| set_vad_enabled(s, !value)
-            })
-            .build(kit),
-    );
+            },
+            kit,
+        ));
     if !streaming {
-        vad_card = vad_card.child(
+        vad_inner = vad_inner.child(
             text(crate::i18n::t!("streaming_only"))
                 .wrap()
                 .font(kit.ty.small)
@@ -565,35 +642,40 @@ pub(crate) fn recognition_body(
         );
     } else if settings.vad_enabled {
         if vad_installed {
-            vad_card = vad_card
-                .child(
+            let silence_secs = settings.vad_min_silence_ms as f32 / 1000.0;
+            vad_inner = vad_inner
+                .child(theme::labeled_slider(
+                    crate::i18n::t!("threshold"),
+                    format!("{:.2}", settings.vad_threshold),
                     Slider::new("vad-threshold", settings.vad_threshold)
                         .range(0.1..=0.9)
                         .step(0.05)
                         .label(crate::i18n::t!("threshold"))
+                        .hide_label()
+                        .fill()
                         .value_text(format!("{:.2}", settings.vad_threshold))
                         .on_change(|s: &mut State, value, settled| {
                             set_vad_threshold(s, value, settled)
                         })
                         .build(kit),
-                )
-                .child(
-                    Slider::new(
-                        "vad-min-silence",
-                        settings.vad_min_silence_ms as f32 / 1000.0,
-                    )
-                    .range(0.3..=2.0)
-                    .step(0.1)
-                    .label(crate::i18n::t!("min_silence"))
-                    .value_text(format!(
-                        "{:.1} s",
-                        settings.vad_min_silence_ms as f32 / 1000.0
-                    ))
-                    .on_change(|s: &mut State, value, settled| {
-                        set_vad_min_silence(s, value, settled)
-                    })
-                    .build(kit),
-                )
+                    kit,
+                ))
+                .child(theme::labeled_slider(
+                    crate::i18n::t!("min_silence"),
+                    format!("{silence_secs:.1} s"),
+                    Slider::new("vad-min-silence", silence_secs)
+                        .range(0.3..=2.0)
+                        .step(0.1)
+                        .label(crate::i18n::t!("min_silence"))
+                        .hide_label()
+                        .fill()
+                        .value_text(format!("{silence_secs:.1} s"))
+                        .on_change(|s: &mut State, value, settled| {
+                            set_vad_min_silence(s, value, settled)
+                        })
+                        .build(kit),
+                    kit,
+                ))
                 .child(
                     text(crate::i18n::t!("vad_desc"))
                         .wrap()
@@ -601,7 +683,7 @@ pub(crate) fn recognition_body(
                         .color(kit.c.text_muted),
                 );
         } else {
-            vad_card = vad_card
+            vad_inner = vad_inner
                 .child(
                     Callout::warning()
                         .title(crate::i18n::t!("vad_needs_model"))
@@ -610,30 +692,33 @@ pub(crate) fn recognition_body(
                 )
                 .child(
                     Button::new(crate::i18n::t!("download_silero"))
+                        .icon(&icons::DOWNLOAD)
                         .on_press(download_vad)
                         .build(kit),
                 );
         }
     }
-    let vad_card = vad_card.build(kit);
-
-    let experimental = Card::new()
-        .title(crate::i18n::t!("experimental"), None)
-        .child(
-            Switch::new(settings.experimental_translation)
-                .label(crate::i18n::t!("live_translation"))
-                .on_toggle({
-                    let value = settings.experimental_translation;
-                    move |s: &mut State| set_experimental_translation(s, !value)
-                })
-                .build(kit),
-        )
-        .child(
-            Callout::warning()
-                .description(crate::i18n::t!("experimental_desc"))
-                .build(kit),
-        )
-        .build(kit);
+    let vad_card = theme::surface_card(
+        None,
+        None,
+        None,
+        Collapsible::new(crate::i18n::t!("vad_title"), s.advanced.vad)
+            .arrow_always()
+            .arrow_end()
+            .trailing(
+                Badge::new(if settings.vad_enabled { "ON" } else { "OFF" })
+                    .variant(if settings.vad_enabled {
+                        BadgeVariant::Accent
+                    } else {
+                        BadgeVariant::Subtle
+                    })
+                    .build(kit),
+            )
+            .on_toggle(|s: &mut State| s.advanced.vad = !s.advanced.vad)
+            .child(vad_inner)
+            .build(kit),
+        kit,
+    );
 
     let translation_models =
         santhra_models::for_category(santhra_models::ModelCategory::Translation);
@@ -641,9 +726,9 @@ pub(crate) fn recognition_body(
         .iter()
         .map(|item| ComboboxOption::new(item.id, item.label))
         .collect();
-    let translation_translation = translation_model(s);
-    let translation_installed = model_dir(translation_translation.id)
-        .map(|dir| santhra_models::files_present(translation_translation, &dir))
+    let translation_entry = translation_model(s);
+    let translation_installed = model_dir(translation_entry.id)
+        .map(|dir| santhra_models::files_present(translation_entry, &dir))
         .unwrap_or(false);
     let translation_picker = Combobox::new(
         "translation-model",
@@ -652,6 +737,7 @@ pub(crate) fn recognition_body(
         |s: &mut State| &mut s.translation_combo,
     )
     .label(crate::i18n::t!("translation_model"))
+    .fill()
     .modal_wheel_outside(true)
     .current(settings.translation_model_id.as_deref())
     .on_choose(|s, id, _| select_translation(s, id))
@@ -667,6 +753,7 @@ pub(crate) fn recognition_body(
         |s: &mut State| &mut s.target_language_combo,
     )
     .label(crate::i18n::t!("target_language"))
+    .fill()
     .modal_wheel_outside(true)
     .current(settings.target_language.as_deref())
     .on_choose(|s, id, _| set_target_language(s, id))
@@ -678,7 +765,7 @@ pub(crate) fn recognition_body(
             done,
             total,
             file,
-        } if id == translation_translation.id => {
+        } if id == translation_entry.id => {
             let ratio = (*total > 0).then(|| *done as f32 / *total as f32);
             let percent = (*total > 0).then(|| done.saturating_mul(100) / total);
             Some((ratio, percent, file.clone()))
@@ -689,6 +776,8 @@ pub(crate) fn recognition_body(
     if !translation_installed && translation_download.is_none() {
         translation_actions = translation_actions.child(
             Button::new(crate::i18n::t!("download"))
+                .icon(&icons::DOWNLOAD)
+                .control_size(ControlSize::Small)
                 .on_press(download_translation)
                 .build(kit),
         );
@@ -696,6 +785,7 @@ pub(crate) fn recognition_body(
     if translation_download.is_some() {
         translation_actions = translation_actions.child(
             Button::new(crate::i18n::t!("cancel"))
+                .control_size(ControlSize::Small)
                 .on_press(cancel_download_clicked)
                 .build(kit),
         );
@@ -704,6 +794,7 @@ pub(crate) fn recognition_body(
         translation_actions = translation_actions.child(
             Button::new(crate::i18n::t!("uninstall"))
                 .variant(ButtonVariant::Danger)
+                .control_size(ControlSize::Small)
                 .on_press(uninstall_translation)
                 .build(kit),
         );
@@ -714,78 +805,130 @@ pub(crate) fn recognition_body(
             &[("percent", percent), ("file", file)]
         ),
         Some((_, None, _)) => crate::i18n::t!("downloading_open").into(),
-        None if matches!(&download, DownloadStatus::Done(id) if id == translation_translation.id) => {
+        None if matches!(&download, DownloadStatus::Done(id) if id == translation_entry.id) => {
             crate::i18n::t!("download_verified").into()
         }
         None if translation_installed => crate::i18n::t!("installed_verified").into(),
         None => crate::i18n::t!("download_to_use_translation").into(),
     };
-    let mut translation_card = Card::new()
-        .title(crate::i18n::t!("translation_model"), None)
-        .description(format!(
-            "{}→{} • {} MB • {}",
-            translation_translation.translation_source.unwrap_or("?"),
-            translation_translation.translation_target.unwrap_or("?"),
-            translation_translation.total_bytes() / 1_000_000,
-            translation_translation.license,
+
+    let mut exp_inner = col()
+        .w_full()
+        .min_w(0.0)
+        .gap(12.0)
+        .pt(8.0)
+        .child(theme::toggle_row(
+            crate::i18n::t!("live_translation"),
+            settings.experimental_translation,
+            false,
+            {
+                let value = settings.experimental_translation;
+                move |s: &mut State| set_experimental_translation(s, !value)
+            },
+            kit,
         ))
-        .action(translation_actions)
         .child(
-            Field::new()
-                .label(crate::i18n::t!("model"))
-                .control(translation_picker)
+            Callout::warning()
+                .description(crate::i18n::t!("experimental_desc"))
                 .build(kit),
-        )
-        .child(
-            Field::new()
-                .label(crate::i18n::t!("target_language"))
-                .control(target_picker)
-                .build(kit),
-        )
-        .child(
-            Switch::new(settings.translation_enabled)
-                .label(crate::i18n::t!("enable_translation"))
-                .on_toggle(|s: &mut State| {
+        );
+
+    if settings.experimental_translation {
+        exp_inner = exp_inner
+            .child(Divider::horizontal().build(kit))
+            .child(
+                row()
+                    .w_full()
+                    .min_w(0.0)
+                    .center_y()
+                    .justify_between()
+                    .child(
+                        text(format!(
+                            "{}→{} · {} MB · {}",
+                            translation_entry.translation_source.unwrap_or("?"),
+                            translation_entry.translation_target.unwrap_or("?"),
+                            translation_entry.total_bytes() / 1_000_000,
+                            translation_entry.license,
+                        ))
+                        .font(kit.ty.small)
+                        .color(kit.c.text_muted),
+                    )
+                    .child(translation_actions),
+            )
+            .child(
+                Field::new()
+                    .label(crate::i18n::t!("model"))
+                    .control(translation_picker)
+                    .build(kit),
+            )
+            .child(
+                Field::new()
+                    .label(crate::i18n::t!("target_language"))
+                    .control(target_picker)
+                    .build(kit),
+            )
+            .child(theme::toggle_row(
+                crate::i18n::t!("enable_translation"),
+                settings.translation_enabled,
+                false,
+                |s: &mut State| {
                     let current = Shared::get().settings().translation_enabled;
                     set_translation_enabled(s, !current);
-                })
-                .build(kit),
-        )
-        .child(
-            Switch::new(settings.partial_translation_enabled)
-                .label(crate::i18n::t!("translate_partial"))
-                .on_toggle(|s: &mut State| {
+                },
+                kit,
+            ))
+            .child(theme::toggle_row(
+                crate::i18n::t!("translate_partial"),
+                settings.partial_translation_enabled,
+                false,
+                |s: &mut State| {
                     let current = Shared::get().settings().partial_translation_enabled;
                     set_partial_translation_enabled(s, !current);
-                })
-                .build(kit),
-        )
-        .child(
-            text(translation_status)
-                .wrap()
-                .font(kit.ty.small)
-                .color(kit.c.text_muted),
-        );
-    if let Some((ratio, _, _)) = translation_download {
-        translation_card = translation_card.child(
-            Progress::new(ratio)
-                .label(crate::i18n::t!("downloading"))
-                .show_value()
-                .build(kit),
-        );
+                },
+                kit,
+            ))
+            .child(
+                text(translation_status)
+                    .wrap()
+                    .font(kit.ty.small)
+                    .color(kit.c.text_muted),
+            );
+        if let Some((ratio, _, _)) = translation_download {
+            exp_inner = exp_inner.child(
+                Progress::new(ratio)
+                    .label(crate::i18n::t!("downloading"))
+                    .show_value()
+                    .build(kit),
+            );
+        }
     }
-    let translation_card = translation_card.build(kit);
 
-    let mut audio = Card::new()
-        .title(crate::i18n::t!("audio_voice"), None)
-        .child(
-            Field::new()
-                .label(crate::i18n::t!("audio_source"))
-                .control(source_picker)
-                .build(kit),
-        );
+    let experimental_card = theme::surface_card(
+        None,
+        None,
+        None,
+        Collapsible::new(crate::i18n::t!("live_translation"), s.advanced.experimental)
+            .arrow_always()
+            .arrow_end()
+            .trailing(
+                Badge::new(crate::i18n::t!("experimental"))
+                    .variant(BadgeVariant::Subtle)
+                    .build(kit),
+            )
+            .on_toggle(|s: &mut State| s.advanced.experimental = !s.advanced.experimental)
+            .child(exp_inner)
+            .build(kit),
+        kit,
+    );
+
+    let mut audio_content = col().w_full().min_w(0.0).gap(12.0).child(
+        Field::new()
+            .label(crate::i18n::t!("audio_source"))
+            .control(source_picker)
+            .build(kit),
+    );
     if loading {
-        audio = audio.child(
+        audio_content = audio_content.child(
             row()
                 .gap(8.0)
                 .center_y()
@@ -799,88 +942,104 @@ pub(crate) fn recognition_body(
         );
     }
     for notice in &notices {
-        audio = audio.child(
-            text(notice.clone())
-                .wrap()
-                .font(kit.ty.small)
-                .color(kit.c.text_muted),
-        );
+        audio_content = audio_content.child(Callout::info().description(notice.clone()).build(kit));
     }
-    let audio = audio
-        .child(
-            row().child(
-                Button::new(crate::i18n::t!("refresh_model_check"))
-                    .on_press(refresh_model)
-                    .build(kit),
-            ),
-        )
-        .child(
-            NumberField::new(&s.threads_field)
-                .min(1.0)
-                .max(8.0)
-                .step(1.0)
-                .stepper(true)
+
+    let recorder = ShortcutRecorder::new(
+        "shortcut-recorder",
+        &s.shortcut_recorder,
+        |s: &mut State| &mut s.shortcut_recorder,
+    )
+    .label(crate::i18n::t!("global_shortcut"))
+    .on_change(record_shortcut)
+    .build(kit);
+
+    let perf_disclosure = Collapsible::new(
+        crate::i18n::t!("advanced_performance"),
+        s.advanced.performance,
+    )
+    .arrow_always()
+    .arrow_end()
+    .control_size(ControlSize::Regular)
+    .on_toggle(|s: &mut State| s.advanced.performance = !s.advanced.performance)
+    .child(
+        col().w_full().pt(8.0).gap(10.0).child(
+            Field::new()
                 .label(crate::i18n::t!("threads"))
-                .on_change(|s: &mut State, value| set_threads(s, value))
+                .control(
+                    NumberField::new(&s.threads_field)
+                        .min(1.0)
+                        .max(8.0)
+                        .step(1.0)
+                        .stepper(true)
+                        .label(crate::i18n::t!("threads"))
+                        .on_change(|s: &mut State, value| set_threads(s, value))
+                        .build(kit),
+                )
                 .build(kit),
-        )
-        .child(
-            Switch::new(settings.start_on_launch)
-                .label(crate::i18n::t!("launch_login"))
-                .on_toggle({
-                    let value = settings.start_on_launch;
-                    move |s: &mut State| set_start_on_launch(s, !value)
-                })
-                .build(kit),
-        )
+        ),
+    )
+    .build(kit);
+
+    audio_content = audio_content
+        .child(theme::toggle_row(
+            crate::i18n::t!("launch_login"),
+            settings.start_on_launch,
+            false,
+            {
+                let value = settings.start_on_launch;
+                move |s: &mut State| set_start_on_launch(s, !value)
+            },
+            kit,
+        ))
         .child(
             Field::new()
                 .label(crate::i18n::t!("global_shortcut"))
-                .control(
-                    text_input(&s.shortcut_field, kit.ty.body)
-                        .key("shortcut-field")
-                        .label(crate::i18n::t!("global_shortcut"))
-                        .on_edit(|s: &mut State| &mut s.shortcut_field),
-                )
+                .control(recorder)
                 .build(kit),
         )
         .child(
-            row()
-                .gap(8.0)
-                .child(
-                    Button::new(crate::i18n::t!("apply_shortcut"))
-                        .on_press(apply_shortcut)
-                        .build(kit),
-                )
-                .child(
-                    text(match &shortcut_error {
-                        Some(error) => crate::i18n::tf!("shortcut_error", &[("error", error)]),
-                        None => {
-                            crate::i18n::tf!("shortcut_hint", &[("shortcut", &settings.shortcut)])
-                        }
-                    })
-                    .wrap()
-                    .font(kit.ty.small)
-                    .color(kit.c.text_muted),
-                ),
+            text(match &shortcut_error {
+                Some(error) => crate::i18n::tf!("shortcut_error", &[("error", error)]),
+                None => crate::i18n::t!("shortcut_recorder_hint").to_owned(),
+            })
+            .wrap()
+            .font(kit.ty.small)
+            .color(kit.c.text_muted),
         )
-        .build(kit);
+        .child(Divider::horizontal().build(kit))
+        .child(perf_disclosure);
 
-    let mut secondary = column(narrow)
-        .child(audio)
+    let audio_card = theme::surface_card(
+        Some(crate::i18n::t!("audio_voice")),
+        None,
+        Some(
+            IconButton::new(&icons::REFRESH)
+                .variant(IconButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .label(crate::i18n::t!("refresh_model_check"))
+                .help(crate::i18n::t!("refresh_model_check"))
+                .disabled(loading)
+                .on_press(refresh_model)
+                .build(kit),
+        ),
+        audio_content,
+        kit,
+    );
+
+    let secondary = column(narrow)
+        .child(audio_card)
         .child(vad_card)
-        .child(experimental);
-    if settings.experimental_translation {
-        secondary = secondary.child(translation_card);
-    }
+        .child(experimental_card);
 
     body(
         kit,
         two_columns(
-            column(narrow).child(summary.build(kit)).child(choose_model),
+            column(narrow).child(summary_card).child(choose_model_card),
             secondary,
             narrow,
         ),
+        narrow,
     )
 }
 
@@ -890,11 +1049,14 @@ pub(crate) fn appearance_body(
     kit: &Kit,
     overlays: &mut Vec<El>,
     narrow: bool,
+    dark: bool,
 ) -> El {
     let caps = Shared::get().overlay_status.lock().unwrap().capabilities;
     let placement_ok = caps.is_none_or(|caps| caps.placement != OverlaySupport::Unsupported);
     let click_through_ok =
         caps.is_none_or(|caps| caps.click_through != OverlaySupport::Unsupported);
+
+    let preview = live_preview_card(settings, kit, dark);
 
     let current_font = settings.font_family.as_deref().unwrap_or("default");
     let mut font_options: Vec<ComboboxOption> = vec![ComboboxOption::new(
@@ -924,6 +1086,7 @@ pub(crate) fn appearance_body(
         &mut s.font_combo
     })
     .label(crate::i18n::t!("font"))
+    .fill()
     .current(Some(current_font))
     .search_placeholder(crate::i18n::t!("search_fonts"))
     .on_choose(|s, id, _| {
@@ -939,7 +1102,7 @@ pub(crate) fn appearance_body(
     .build(kit, overlays);
 
     let text_swatches: Vec<Hsv> = [
-        "#ffffff", "#cccccc", "#ffff00", "#ff9900", "#ff4444", "#44ff88",
+        "#ffffff", "#e5e5e5", "#fde047", "#fb923c", "#f87171", "#4ade80",
     ]
     .iter()
     .filter_map(|&c| Hsv::from_hex(c))
@@ -971,11 +1134,6 @@ pub(crate) fn appearance_body(
                 .build(kit),
         )
         .build(kit, overlays);
-
-    let text_colour_field = Field::new()
-        .label(crate::i18n::t!("text_colour"))
-        .control(text_color_popover)
-        .build(kit);
 
     let bg_swatches: Vec<Hsv> = BACKGROUND_PRESETS
         .iter()
@@ -1012,184 +1170,358 @@ pub(crate) fn appearance_body(
         )
         .build(kit, overlays);
 
-    let bg_colour_field = Field::new()
-        .label(crate::i18n::t!("background"))
-        .control(bg_color_popover)
-        .build(kit);
+    let interface_card = theme::surface_card(
+        Some(crate::i18n::t!("interface_title")),
+        None,
+        None,
+        col()
+            .w_full()
+            .min_w(0.0)
+            .gap(12.0)
+            .child(
+                Field::new()
+                    .label(crate::i18n::t!("theme"))
+                    .control(
+                        SegmentedControl::new(
+                            &[
+                                crate::i18n::t!("theme_system"),
+                                crate::i18n::t!("theme_light"),
+                                crate::i18n::t!("theme_dark"),
+                            ],
+                            Some(settings.ui_theme.index()),
+                        )
+                        .label(crate::i18n::t!("theme"))
+                        .fit()
+                        .on_pick(|s: &mut State, index, tx: &mut Tx| set_ui_theme(s, index, tx))
+                        .build(kit),
+                    )
+                    .build(kit),
+            )
+            .child(
+                Field::new()
+                    .label(crate::i18n::t!("ui_language"))
+                    .control(
+                        SegmentedControl::new(
+                            &[
+                                crate::i18n::t!("ui_language_system"),
+                                crate::i18n::t!("ui_language_en"),
+                                crate::i18n::t!("ui_language_id_short"),
+                            ],
+                            Some(match settings.ui_language.as_deref() {
+                                Some("en") => 1,
+                                Some("id") => 2,
+                                _ => 0,
+                            }),
+                        )
+                        .label(crate::i18n::t!("ui_language"))
+                        .fit()
+                        .on_pick(|s: &mut State, index, _| set_ui_language(s, index))
+                        .build(kit),
+                    )
+                    .build(kit),
+            ),
+        kit,
+    );
 
-    let caption_text = Card::new()
-        .title(crate::i18n::t!("caption_text_title"), None)
-        .child(
-            Field::new()
-                .label(crate::i18n::t!("font"))
-                .control(font_picker)
-                .build(kit),
-        )
-        .child(
-            NumberField::new(&s.font_field)
-                .min(12.0)
-                .max(72.0)
-                .step(1.0)
-                .stepper(true)
-                .label(crate::i18n::t!("font_size"))
-                .on_change(|s: &mut State, value| set_font_size(s, value))
-                .build(kit),
-        )
-        .child(text_colour_field)
-        .child(bg_colour_field)
-        .child(
-            NumberField::new(&s.lines_field)
-                .min(1.0)
-                .max(5.0)
-                .step(1.0)
-                .stepper(true)
-                .label(crate::i18n::t!("caption_lines"))
-                .on_change(|s: &mut State, value| set_lines(s, value))
-                .build(kit),
-        )
-        .child(
-            Switch::new(settings.show_partial)
-                .label(crate::i18n::t!("show_partial"))
-                .on_toggle({
+    let caption_text_card = theme::surface_card(
+        Some(crate::i18n::t!("caption_text_title")),
+        None,
+        None,
+        col()
+            .w_full()
+            .min_w(0.0)
+            .gap(12.0)
+            .child(
+                Field::new()
+                    .label(crate::i18n::t!("font"))
+                    .control(font_picker)
+                    .build(kit),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .min_w(0.0)
+                    .gap(12.0)
+                    .child(
+                        Field::new()
+                            .label(crate::i18n::t!("font_size"))
+                            .control(
+                                NumberField::new(&s.font_field)
+                                    .min(12.0)
+                                    .max(72.0)
+                                    .step(1.0)
+                                    .stepper(true)
+                                    .label(crate::i18n::t!("font_size"))
+                                    .on_change(|s: &mut State, value| set_font_size(s, value))
+                                    .build(kit),
+                            )
+                            .build(kit)
+                            .grow(1.0)
+                            .min_w(0.0),
+                    )
+                    .child(
+                        Field::new()
+                            .label(crate::i18n::t!("caption_lines"))
+                            .control(
+                                NumberField::new(&s.lines_field)
+                                    .min(1.0)
+                                    .max(5.0)
+                                    .step(1.0)
+                                    .stepper(true)
+                                    .label(crate::i18n::t!("caption_lines"))
+                                    .on_change(|s: &mut State, value| set_lines(s, value))
+                                    .build(kit),
+                            )
+                            .build(kit)
+                            .grow(1.0)
+                            .min_w(0.0),
+                    ),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .min_w(0.0)
+                    .gap(12.0)
+                    .child(
+                        Field::new()
+                            .label(crate::i18n::t!("text_colour"))
+                            .control(text_color_popover)
+                            .build(kit)
+                            .grow(1.0)
+                            .min_w(0.0),
+                    )
+                    .child(
+                        Field::new()
+                            .label(crate::i18n::t!("background"))
+                            .control(bg_color_popover)
+                            .build(kit)
+                            .grow(1.0)
+                            .min_w(0.0),
+                    ),
+            )
+            .child(theme::toggle_row(
+                crate::i18n::t!("show_partial"),
+                settings.show_partial,
+                false,
+                {
                     let value = settings.show_partial;
                     move |s: &mut State| set_show_partial(s, !value)
-                })
-                .build(kit),
-        )
-        .build(kit);
+                },
+                kit,
+            )),
+        kit,
+    );
 
-    let overlay = Card::new()
-        .title(crate::i18n::t!("overlay"), None)
-        .child(
-            Switch::new(settings.overlay_enabled)
-                .label(crate::i18n::t!("show_overlay"))
-                .on_toggle(toggle_overlay)
-                .build(kit),
-        )
-        .child(position_field(settings, kit, placement_ok))
-        .child(
-            Field::new()
-                .label(crate::i18n::t!("caption_lines"))
-                .control(
-                    SegmentedControl::new(
-                        &[
-                            crate::i18n::t!("layout_full"),
-                            crate::i18n::t!("layout_compact"),
-                            crate::i18n::t!("layout_last_line"),
-                        ],
-                        Some(layout_index(settings.overlay_layout)),
-                    )
+    let overlay_card = theme::surface_card(
+        Some(crate::i18n::t!("overlay")),
+        None,
+        None,
+        col()
+            .w_full()
+            .min_w(0.0)
+            .gap(12.0)
+            .child(theme::toggle_row(
+                crate::i18n::t!("show_overlay"),
+                settings.overlay_enabled,
+                false,
+                toggle_overlay,
+                kit,
+            ))
+            .child(position_matrix_field(settings, kit, placement_ok, dark))
+            .child(
+                Field::new()
                     .label(crate::i18n::t!("caption_lines"))
-                    .fit()
-                    .on_pick(|s: &mut State, index, _| set_overlay_layout(s, index))
-                    .build(kit),
-                )
-                .build(kit),
-        )
-        .child(
-            Field::new()
-                .label(crate::i18n::t!("text_shadow"))
-                .control(
-                    SegmentedControl::new(
-                        &[
-                            crate::i18n::t!("shadow_off"),
-                            crate::i18n::t!("shadow_soft"),
-                            crate::i18n::t!("shadow_strong"),
-                        ],
-                        Some(shadow_index(settings.overlay_shadow)),
+                    .control(
+                        SegmentedControl::new(
+                            &[
+                                crate::i18n::t!("layout_full"),
+                                crate::i18n::t!("layout_compact"),
+                                crate::i18n::t!("layout_last_line"),
+                            ],
+                            Some(layout_index(settings.overlay_layout)),
+                        )
+                        .label(crate::i18n::t!("caption_lines"))
+                        .fit()
+                        .on_pick(|s: &mut State, index, _| set_overlay_layout(s, index))
+                        .build(kit),
                     )
-                    .label(crate::i18n::t!("text_shadow"))
-                    .fit()
-                    .on_pick(|s: &mut State, index, _| set_overlay_shadow(s, index))
                     .build(kit),
-                )
-                .build(kit),
-        )
-        .child(
-            Switch::new(settings.overlay_click_through)
-                .disabled(!click_through_ok)
-                .label(crate::i18n::t!("click_through"))
-                .on_toggle({
+            )
+            .child(
+                Field::new()
+                    .label(crate::i18n::t!("text_shadow"))
+                    .control(
+                        SegmentedControl::new(
+                            &[
+                                crate::i18n::t!("shadow_off"),
+                                crate::i18n::t!("shadow_soft"),
+                                crate::i18n::t!("shadow_strong"),
+                            ],
+                            Some(shadow_index(settings.overlay_shadow)),
+                        )
+                        .label(crate::i18n::t!("text_shadow"))
+                        .fit()
+                        .on_pick(|s: &mut State, index, _| set_overlay_shadow(s, index))
+                        .build(kit),
+                    )
+                    .build(kit),
+            )
+            .child(theme::toggle_row(
+                crate::i18n::t!("frosted_backdrop"),
+                settings.overlay_frosted,
+                false,
+                {
+                    let value = settings.overlay_frosted;
+                    move |s: &mut State| set_overlay_frosted(s, !value)
+                },
+                kit,
+            ))
+            .child(theme::toggle_row(
+                crate::i18n::t!("click_through"),
+                settings.overlay_click_through,
+                !click_through_ok,
+                {
                     let value = settings.overlay_click_through;
                     move |s: &mut State| set_click_through(s, !value)
-                })
-                .build(kit),
-        )
-        .child(
-            Slider::new("opacity", settings.overlay_opacity)
-                .range(0.1..=1.0)
-                .step(0.05)
-                .label(crate::i18n::t!("opacity"))
-                .value_text(format!("{:.0}%", settings.overlay_opacity * 100.0))
-                .on_change(|s: &mut State, value, settled| set_opacity(s, value, settled))
-                .build(kit),
-        )
-        .child(
-            Slider::new("width", settings.overlay_width)
-                .range(crate::overlay::MIN_SIZE.0..=crate::overlay::MAX_SIZE.0)
-                .step(10.0)
-                .label(crate::i18n::t!("width"))
-                .value_text(format!("{:.0} px", settings.overlay_width))
-                .on_change(|s: &mut State, value, settled| set_width(s, value, settled))
-                .build(kit),
-        )
-        .child(
-            Slider::new("height", settings.overlay_height)
-                .range(crate::overlay::MIN_SIZE.1..=crate::overlay::MAX_SIZE.1)
-                .step(10.0)
-                .label(crate::i18n::t!("height"))
-                .value_text(format!("{:.0} px", settings.overlay_height))
-                .on_change(|s: &mut State, value, settled| set_height(s, value, settled))
-                .build(kit),
-        )
-        .child(
-            text(crate::overlay::status_text(
-                &Shared::get().overlay_status.lock().unwrap(),
+                },
+                kit,
             ))
-            .wrap()
-            .font(kit.ty.small)
-            .color(kit.c.text_muted),
-        )
-        .build(kit);
-
-    let ui_language = Card::new()
-        .title(crate::i18n::t!("ui_language"), None)
-        .child(
-            Field::new()
-                .label(crate::i18n::t!("ui_language"))
-                .control(
-                    SegmentedControl::new(
-                        &[
-                            crate::i18n::t!("ui_language_system"),
-                            crate::i18n::t!("ui_language_en"),
-                            crate::i18n::t!("ui_language_id_short"),
-                        ],
-                        Some(match settings.ui_language.as_deref() {
-                            Some("en") => 1,
-                            Some("id") => 2,
-                            _ => 0,
-                        }),
-                    )
-                    .label(crate::i18n::t!("ui_language"))
-                    .fit()
-                    .on_pick(|s: &mut State, index, _| set_ui_language(s, index))
+            .child(theme::labeled_slider(
+                crate::i18n::t!("opacity"),
+                format!("{:.0}%", settings.overlay_opacity * 100.0),
+                Slider::new("opacity", settings.overlay_opacity)
+                    .range(0.1..=1.0)
+                    .step(0.05)
+                    .label(crate::i18n::t!("opacity"))
+                    .hide_label()
+                    .fill()
+                    .value_text(format!("{:.0}%", settings.overlay_opacity * 100.0))
+                    .on_change(set_opacity)
                     .build(kit),
-                )
-                .build(kit),
-        )
-        .build(kit);
+                kit,
+            ))
+            .child(theme::labeled_slider(
+                crate::i18n::t!("width"),
+                format!("{:.0} px", settings.overlay_width),
+                Slider::new("width", settings.overlay_width)
+                    .range(crate::overlay::MIN_SIZE.0..=crate::overlay::MAX_SIZE.0)
+                    .step(10.0)
+                    .label(crate::i18n::t!("width"))
+                    .hide_label()
+                    .fill()
+                    .value_text(format!("{:.0} px", settings.overlay_width))
+                    .on_change(set_width)
+                    .build(kit),
+                kit,
+            ))
+            .child(theme::labeled_slider(
+                crate::i18n::t!("height"),
+                format!("{:.0} px", settings.overlay_height),
+                Slider::new("height", settings.overlay_height)
+                    .range(crate::overlay::MIN_SIZE.1..=crate::overlay::MAX_SIZE.1)
+                    .step(10.0)
+                    .label(crate::i18n::t!("height"))
+                    .hide_label()
+                    .fill()
+                    .value_text(format!("{:.0} px", settings.overlay_height))
+                    .on_change(set_height)
+                    .build(kit),
+                kit,
+            ))
+            .child(
+                Callout::neutral()
+                    .description(crate::overlay::status_text(
+                        &Shared::get().overlay_status.lock().unwrap(),
+                    ))
+                    .build(kit),
+            ),
+        kit,
+    );
 
     body(
         kit,
-        two_columns(
-            column(narrow).child(caption_text).child(ui_language),
-            column(narrow).child(overlay),
-            narrow,
-        ),
+        col()
+            .w_full()
+            .min_w(0.0)
+            .gap(16.0)
+            .child(preview)
+            .child(two_columns(
+                column(narrow)
+                    .child(interface_card)
+                    .child(caption_text_card),
+                column(narrow).child(overlay_card),
+                narrow,
+            )),
+        narrow,
     )
 }
 
-fn position_field(settings: &Settings, kit: &Kit, enabled: bool) -> El {
+fn live_preview_card(settings: &Settings, kit: &Kit, _dark: bool) -> El {
+    let shared = Shared::get();
+    let mut final_style = shared.caption_style(false);
+    final_style.size = final_style.size.clamp(16.0, 28.0);
+    final_style = final_style.lh(final_style.size * 1.45);
+    let mut partial_style = shared.caption_style(true);
+    partial_style.size = (final_style.size * 0.90).max(14.0);
+    partial_style = partial_style.lh(partial_style.size * 1.45);
+
+    let mut sample_final = text(crate::i18n::t!("preview_sample_final"))
+        .font(final_style)
+        .color(settings.text_color_value())
+        .wrap();
+    let mut sample_partial = text(crate::i18n::t!("preview_sample_partial"))
+        .font(partial_style)
+        .color(settings.text_color_value().alpha(0.78))
+        .wrap();
+
+    if let Some((dx, dy, blur)) = crate::overlay::shadow_spec(settings.overlay_shadow) {
+        let sc = crate::overlay::shadow_color();
+        sample_final = sample_final.text_shadow(dx, dy, blur, sc);
+        sample_partial = sample_partial.text_shadow(dx, dy, blur, sc);
+    }
+
+    let mut overlay_surface = col()
+        .w_full()
+        .px(18.0)
+        .py(14.0)
+        .gap(6.0)
+        .radius(12.0)
+        .fill(settings.background_color_value())
+        .border(1.0, settings.text_color_value().alpha(0.16))
+        .child(sample_final);
+
+    if settings.show_partial {
+        overlay_surface = overlay_surface.child(sample_partial);
+    }
+    if settings.overlay_frosted && settings.overlay_opacity < 0.99 {
+        overlay_surface = overlay_surface.backdrop_blur(10.0);
+    }
+
+    // Always host the overlay preview on a dark desktop backdrop stage so low-opacity
+    // light-text overlays remain legible and accurately demonstrate transparency in Light Mode.
+    let stage_bg = rune::color::hex("#18181F").unwrap_or(Color::BLACK);
+    let stage = col()
+        .w_full()
+        .padding(14.0)
+        .radius(10.0)
+        .fill(stage_bg)
+        .border(1.0, kit.c.border_muted)
+        .child(overlay_surface);
+
+    theme::surface_card(
+        Some(crate::i18n::t!("live_preview")),
+        None,
+        Some(
+            Badge::new(format!("{:.0}%", settings.overlay_opacity * 100.0))
+                .variant(BadgeVariant::Subtle)
+                .build(kit),
+        ),
+        stage,
+        kit,
+    )
+}
+
+fn position_matrix_field(settings: &Settings, kit: &Kit, enabled: bool, _dark: bool) -> El {
     let field = Field::new().label(crate::i18n::t!("position"));
     if !enabled {
         return field
@@ -1202,34 +1534,68 @@ fn position_field(settings: &Settings, kit: &Kit, enabled: bool) -> El {
             .build(kit);
     }
     let custom = settings.overlay_pos.is_some();
-    let (grid_row, grid_column) = anchor_grid(settings.overlay_anchor);
-    let selected = |index: usize| (!custom).then_some(index);
-    let mut controls = col()
-        .gap(8.0)
+    let cell = |label: &str, anchor: OverlayAnchor| {
+        let selected = !custom && settings.overlay_anchor == anchor;
+        Button::new(label)
+            .variant(if selected {
+                ButtonVariant::Neutral
+            } else {
+                ButtonVariant::Ghost
+            })
+            .pressed(selected)
+            .control_size(ControlSize::Small)
+            .on_press(move |s: &mut State| set_overlay_anchor(s, anchor))
+            .build(kit)
+            .grow(1.0)
+    };
+    let top_row = row()
+        .w_full()
+        .gap(6.0)
+        .center_y()
         .child(
-            SegmentedControl::new(
-                &[crate::i18n::t!("pos_top"), crate::i18n::t!("pos_bottom")],
-                selected(grid_row),
-            )
-            .label(crate::i18n::t!("vertical"))
-            .fit()
-            .on_pick(|s: &mut State, index, _| set_overlay_vertical(s, index))
-            .build(kit),
+            text(crate::i18n::t!("pos_top"))
+                .font(kit.ty.small)
+                .color(kit.c.text_faint)
+                .w(48.0),
         )
+        .child(cell(crate::i18n::t!("pos_left"), OverlayAnchor::TopLeft))
+        .child(cell(
+            crate::i18n::t!("pos_center"),
+            OverlayAnchor::TopCenter,
+        ))
+        .child(cell(crate::i18n::t!("pos_right"), OverlayAnchor::TopRight));
+    let bottom_row = row()
+        .w_full()
+        .gap(6.0)
+        .center_y()
         .child(
-            SegmentedControl::new(
-                &[
-                    crate::i18n::t!("pos_left"),
-                    crate::i18n::t!("pos_center"),
-                    crate::i18n::t!("pos_right"),
-                ],
-                selected(grid_column),
-            )
-            .label(crate::i18n::t!("horizontal"))
-            .fit()
-            .on_pick(|s: &mut State, index, _| set_overlay_horizontal(s, index))
-            .build(kit),
-        );
+            text(crate::i18n::t!("pos_bottom"))
+                .font(kit.ty.small)
+                .color(kit.c.text_faint)
+                .w(48.0),
+        )
+        .child(cell(crate::i18n::t!("pos_left"), OverlayAnchor::BottomLeft))
+        .child(cell(
+            crate::i18n::t!("pos_center"),
+            OverlayAnchor::BottomCenter,
+        ))
+        .child(cell(
+            crate::i18n::t!("pos_right"),
+            OverlayAnchor::BottomRight,
+        ));
+
+    let mut controls = col().w_full().gap(8.0).child(
+        col()
+            .w_full()
+            .padding(8.0)
+            .gap(6.0)
+            .radius(kit.radius.md)
+            .fill(kit.c.layer_02)
+            .border(1.0, kit.c.border_muted)
+            .child(top_row)
+            .child(bottom_row),
+    );
+
     if custom {
         controls = controls.child(
             row()
@@ -1240,8 +1606,10 @@ fn position_field(settings: &Settings, kit: &Kit, enabled: bool) -> El {
                         .font(kit.ty.small)
                         .color(kit.c.text_muted),
                 )
+                .child(spacer())
                 .child(
                     Button::new(crate::i18n::t!("reset_position"))
+                        .control_size(ControlSize::Small)
                         .on_press(reset_overlay_position)
                         .build(kit),
                 ),
@@ -1273,78 +1641,142 @@ fn color_trigger(hsv: Hsv, kit: &Kit, on_press: fn(&mut State)) -> El {
         .build(kit)
 }
 
-pub(crate) fn about_body(kit: &Kit) -> El {
-    let mut licences = DescriptionList::new().key("model-licences").dividers(true);
-    for item in catalog() {
-        licences = licences.item(item.label, format!("{} ({})", item.license, item.source));
+pub(crate) fn about_body(s: &State, kit: &Kit, _dark: bool) -> El {
+    let config_path = Settings::path().display().to_string();
+    let caps = santhra_runtime::backend().capabilities();
+    let mut parts = Vec::new();
+    if caps.default_sink {
+        parts.push(crate::i18n::t!("caps_system_audio"));
     }
-    let about = Card::new()
-        .title(crate::i18n::t!("nav_about"), None)
-        .child(
-            text(crate::i18n::t!("app_name"))
-                .font(kit.ty.ui_medium)
-                .color(kit.c.text_base),
+    if caps.sinks {
+        parts.push(crate::i18n::t!("caps_sinks"));
+    }
+    if caps.app_streams {
+        parts.push(crate::i18n::t!("caps_app_streams"));
+    }
+    parts.push(if caps.microphone {
+        crate::i18n::t!("caps_microphone")
+    } else {
+        crate::i18n::t!("caps_microphone_off")
+    });
+    let audio_summary = format!("{} — {}", caps.platform, parts.join(", "));
+
+    let info_list = DescriptionList::new()
+        .key("about-info")
+        .dividers(true)
+        .item(
+            crate::i18n::t!("version_label"),
+            format!("v{}", env!("CARGO_PKG_VERSION")),
         )
+        .item(crate::i18n::t!("audio_backend_label"), audio_summary)
+        .item(crate::i18n::t!("config_label"), config_path.clone())
+        .build(kit);
+
+    let copy_path = CopyButton::new(config_path)
+        .bind(&s.copy_config_state, |s: &mut State| {
+            &mut s.copy_config_state
+        })
+        .show_label(true)
+        .label(crate::i18n::t!("copy_config_path"))
+        .copied_label(crate::i18n::t!("copied"))
+        .build(kit);
+
+    let about_content = col()
+        .w_full()
+        .min_w(0.0)
+        .gap(14.0)
         .child(
-            text(crate::i18n::t!("about_tagline"))
-                .wrap()
-                .font(kit.ty.body)
-                .color(kit.c.text_muted),
-        )
-        .child(
-            text({
-                let caps = santhra_runtime::backend().capabilities();
-                let mut parts = Vec::new();
-                if caps.default_sink {
-                    parts.push(crate::i18n::t!("caps_system_audio"));
-                }
-                if caps.sinks {
-                    parts.push(crate::i18n::t!("caps_sinks"));
-                }
-                if caps.app_streams {
-                    parts.push(crate::i18n::t!("caps_app_streams"));
-                }
-                parts.push(if caps.microphone {
-                    crate::i18n::t!("caps_microphone")
-                } else {
-                    crate::i18n::t!("caps_microphone_off")
-                });
-                crate::i18n::tf!(
-                    "audio_caps",
-                    &[("platform", &caps.platform), ("parts", &parts.join(", "))]
+            row()
+                .w_full()
+                .gap(12.0)
+                .center_y()
+                .child(
+                    row()
+                        .size(38.0, 38.0)
+                        .radius(10.0)
+                        .center()
+                        .fill(kit.c.layer_02)
+                        .border(1.0, kit.c.border_muted)
+                        .child(icon(&icons::BRAND_MARK, 18.0).color(kit.c.icon_base)),
                 )
-            })
-            .wrap()
-            .font(kit.ty.small)
-            .color(kit.c.text_muted),
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(
+                            row()
+                                .gap(8.0)
+                                .center_y()
+                                .child(
+                                    text(crate::i18n::t!("app_name"))
+                                        .font(kit.ty.body_medium)
+                                        .color(kit.c.text_base),
+                                )
+                                .child(
+                                    Badge::new(format!("v{}", env!("CARGO_PKG_VERSION")))
+                                        .variant(BadgeVariant::Subtle)
+                                        .build(kit),
+                                ),
+                        )
+                        .child(
+                            text(crate::i18n::t!("about_tagline"))
+                                .font(kit.ty.small)
+                                .color(kit.c.text_muted),
+                        ),
+                )
+                .child(copy_path),
         )
+        .child(Divider::horizontal().build(kit))
+        .child(info_list)
         .child(
-            text(crate::i18n::tf!(
-                "config_path",
-                &[("path", &Settings::path().display().to_string())]
-            ))
-            .wrap()
-            .font(kit.ty.small)
-            .color(kit.c.text_muted),
-        )
-        .child(
-            text(crate::i18n::t!("about_changes"))
-                .wrap()
-                .font(kit.ty.small)
-                .color(kit.c.text_muted),
-        )
-        .child(
-            text(crate::i18n::t!("about_overlay_backend"))
-                .wrap()
-                .font(kit.ty.small)
-                .color(kit.c.text_muted),
-        )
-        .build(kit);
-    let licences = Card::new()
-        .title(crate::i18n::t!("model_licences"), None)
-        .child(licences.build(kit))
-        .build(kit);
-    body(kit, col().w_full().gap(16.0).child(about).child(licences))
+            col()
+                .w_full()
+                .gap(4.0)
+                .child(
+                    text(crate::i18n::t!("about_changes"))
+                        .wrap()
+                        .font(kit.ty.small)
+                        .color(kit.c.text_faint),
+                )
+                .child(
+                    text(crate::i18n::t!("about_overlay_backend"))
+                        .wrap()
+                        .font(kit.ty.small)
+                        .color(kit.c.text_faint),
+                ),
+        );
+
+    let about_card = theme::surface_card(None, None, None, about_content, kit);
+
+    let mut licences_list = DescriptionList::new().key("model-licences").dividers(true);
+    for item in catalog() {
+        licences_list =
+            licences_list.item(item.label, format!("{} ({})", item.license, item.source));
+    }
+    let licences_card = theme::surface_card(
+        None,
+        None,
+        None,
+        Collapsible::new(crate::i18n::t!("model_licences"), s.advanced.licences)
+            .arrow_always()
+            .arrow_end()
+            .on_toggle(|s: &mut State| s.advanced.licences = !s.advanced.licences)
+            .child(col().pt(8.0).child(licences_list.build(kit)))
+            .build(kit),
+        kit,
+    );
+
+    body(
+        kit,
+        col()
+            .w_full()
+            .max_w(720.0)
+            .gap(16.0)
+            .child(about_card)
+            .child(licences_card),
+        false,
+    )
 }
 
 fn set_language(s: &mut State, id: &'static str) {
@@ -1376,7 +1808,7 @@ fn set_language(s: &mut State, id: &'static str) {
     restart_if_listening(s);
 }
 
-fn set_preset(s: &mut State, index: usize) {
+pub(crate) fn set_preset(s: &mut State, index: usize) {
     let Some(preset) = RecognitionPreset::ALL.get(index).copied() else {
         return;
     };
@@ -1620,7 +2052,7 @@ fn set_lines(_s: &mut State, value: Option<f64>) {
     shared.save_settings();
 }
 
-fn set_opacity(_s: &mut State, value: f32, settled: bool) {
+pub(crate) fn set_opacity(_s: &mut State, value: f32, settled: bool) {
     let shared = Shared::get();
     shared.settings.lock().unwrap().overlay_opacity = value;
     persist(shared, settled);
@@ -1658,6 +2090,7 @@ macro_rules! switch_fn {
 }
 
 switch_fn!(set_show_partial, show_partial);
+switch_fn!(set_overlay_frosted, overlay_frosted);
 
 fn set_start_on_launch(s: &mut State, value: bool) {
     match rune::login_item::set_enabled(value) {
@@ -1673,41 +2106,24 @@ fn set_start_on_launch(s: &mut State, value: bool) {
     }
 }
 
-fn apply_shortcut(s: &mut State) {
-    let chord = s.shortcut_field.text.trim().to_owned();
-    if chord.parse::<rune::Shortcut>().is_err() {
-        s.status = crate::i18n::tf!("shortcut_invalid", &[("chord", &format!("{chord:?}"))]);
-        return;
-    }
+fn record_shortcut(
+    s: &mut State,
+    next: Option<&Shortcut>,
+    _tx: &mut Tx,
+) -> Result<(), ShortcutError> {
+    let chord = next
+        .map(ToString::to_string)
+        .unwrap_or_else(|| "ctrl+alt+space".into());
     let shared = Shared::get();
     shared.settings.lock().unwrap().shortcut = chord.clone();
     shared.save_settings();
-    s.status = crate::i18n::tf!("shortcut_saved", &[("chord", &chord)]);
+    let msg = crate::i18n::tf!("shortcut_saved", &[("chord", &chord)]);
+    s.status = msg.clone();
+    s.push_toast(crate::i18n::t!("global_shortcut"), msg);
+    Ok(())
 }
 
-fn anchor_grid(anchor: OverlayAnchor) -> (usize, usize) {
-    match anchor {
-        OverlayAnchor::TopLeft => (0, 0),
-        OverlayAnchor::TopCenter => (0, 1),
-        OverlayAnchor::TopRight => (0, 2),
-        OverlayAnchor::BottomLeft => (1, 0),
-        OverlayAnchor::BottomCenter => (1, 1),
-        OverlayAnchor::BottomRight => (1, 2),
-    }
-}
-
-fn anchor_from_grid(row: usize, column: usize) -> OverlayAnchor {
-    match (row, column) {
-        (0, 0) => OverlayAnchor::TopLeft,
-        (0, 1) => OverlayAnchor::TopCenter,
-        (0, _) => OverlayAnchor::TopRight,
-        (_, 0) => OverlayAnchor::BottomLeft,
-        (_, 1) => OverlayAnchor::BottomCenter,
-        _ => OverlayAnchor::BottomRight,
-    }
-}
-
-fn layout_index(layout: OverlayLayout) -> usize {
+pub(crate) fn layout_index(layout: OverlayLayout) -> usize {
     match layout {
         OverlayLayout::Full => 0,
         OverlayLayout::Compact => 1,
@@ -1739,17 +2155,7 @@ fn reset_overlay_position(_s: &mut State) {
     shared.save_settings();
 }
 
-fn set_overlay_vertical(s: &mut State, index: usize) {
-    let (_, column) = anchor_grid(Shared::get().settings().overlay_anchor);
-    set_overlay_anchor(s, anchor_from_grid(index.min(1), column));
-}
-
-fn set_overlay_horizontal(s: &mut State, index: usize) {
-    let (row, _) = anchor_grid(Shared::get().settings().overlay_anchor);
-    set_overlay_anchor(s, anchor_from_grid(row, index.min(2)));
-}
-
-fn set_overlay_layout(_s: &mut State, index: usize) {
+pub(crate) fn set_overlay_layout(_s: &mut State, index: usize) {
     let layout = match index {
         1 => OverlayLayout::Compact,
         2 => OverlayLayout::LastLine,
@@ -1771,6 +2177,19 @@ fn set_overlay_shadow(_s: &mut State, index: usize) {
     shared.save_settings();
 }
 
+fn set_ui_theme(_s: &mut State, index: usize, tx: &mut Tx) {
+    let theme = UiTheme::from_index(index);
+    let scheme = theme.to_color_scheme();
+    let shared = Shared::get();
+    shared.settings.lock().unwrap().ui_theme = theme;
+    tx.set_color_scheme(scheme);
+    tx.color_motion(motion::CALM);
+    if let Some(handle) = shared.app_handle.lock().unwrap().clone() {
+        handle.set_color_scheme(scheme);
+    }
+    shared.save_settings();
+}
+
 fn set_ui_language(_s: &mut State, index: usize) {
     let (stored, locale) = match index {
         1 => (Some("en"), crate::i18n::I18N.find_locale("en").unwrap_or(0)),
@@ -1783,7 +2202,7 @@ fn set_ui_language(_s: &mut State, index: usize) {
     shared.save_settings();
 }
 
-fn set_click_through(_s: &mut State, value: bool) {
+pub(crate) fn set_click_through(_s: &mut State, value: bool) {
     let shared = Shared::get();
     shared.settings.lock().unwrap().overlay_click_through = value;
     crate::apply_overlay_options();
@@ -1804,7 +2223,7 @@ fn set_font(_s: &mut State, name: Option<String>) {
     shared.save_settings();
 }
 
-fn set_source(s: &mut State, name: Option<String>) {
+pub(crate) fn set_source(s: &mut State, name: Option<String>) {
     let shared = Shared::get();
     shared.settings.lock().unwrap().target = name;
     shared.save_settings();

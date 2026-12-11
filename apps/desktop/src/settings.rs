@@ -5,6 +5,8 @@ use anyhow::{Context, Result};
 use santhra_runtime::Target;
 use serde::{Deserialize, Serialize};
 
+use crate::theme::UiTheme;
+
 /// Fallback only; the default model is resolved against the data dir so the app works when
 /// launched from a `.desktop` file (CWD = `$HOME`).
 const LEGACY_MODEL_DIR: &str = "models/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17";
@@ -97,6 +99,8 @@ pub struct Settings {
     /// Interface language override (`en`/`id`); `None` follows the system language.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ui_language: Option<String>,
+    /// Interface theme preference (`system`/`light`/`dark`).
+    pub ui_theme: UiTheme,
     pub chunk_ms: u32,
     pub buffer_ms: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -112,6 +116,7 @@ pub struct Settings {
     pub overlay_shadow: OverlayShadow,
     pub overlay_click_through: bool,
     pub overlay_opacity: f32,
+    pub overlay_frosted: bool,
     pub overlay_width: f32,
     pub overlay_height: f32,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -121,6 +126,9 @@ pub struct Settings {
     pub last_section: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sidebar_width: Option<f32>,
+    pub inspector_open: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inspector_width: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub window_size: Option<[f32; 2]>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -152,6 +160,7 @@ impl Default for Settings {
             partial_translation_enabled: true,
             target_language: None,
             ui_language: None,
+            ui_theme: UiTheme::System,
             chunk_ms: 100,
             buffer_ms: 2500,
             threads: 2,
@@ -170,11 +179,14 @@ impl Default for Settings {
             overlay_shadow: OverlayShadow::Off,
             overlay_click_through: false,
             overlay_opacity: 0.85,
+            overlay_frosted: true,
             overlay_width: 720.0,
             overlay_height: 180.0,
             overlay_pos: None,
             last_section: None,
             sidebar_width: None,
+            inspector_open: false,
+            inspector_width: None,
             window_size: None,
             history_range: None,
             history_language: None,
@@ -929,5 +941,33 @@ model_id = "does-not-exist"
         settings.normalize();
 
         assert_eq!(settings.model_dir, absolute.display().to_string());
+    }
+
+    #[test]
+    fn ui_theme_and_inspector_defaults_are_backward_compatible() {
+        let dir = std::env::temp_dir().join(format!("santhra-ui-compat-{}", std::process::id()));
+        let path = dir.join("config.toml");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(&path, "font_size = 28.0\n").unwrap();
+
+        let loaded = Settings::load_from(&path);
+        assert_eq!(loaded.ui_theme, UiTheme::System);
+        assert!(!loaded.inspector_open);
+        assert_eq!(loaded.inspector_width, None);
+        assert!(loaded.overlay_frosted);
+
+        let mut updated = loaded;
+        updated.ui_theme = UiTheme::Light;
+        updated.inspector_open = true;
+        updated.inspector_width = Some(304.0);
+        updated.overlay_frosted = false;
+        updated.save_to(&path).unwrap();
+
+        let reloaded = Settings::load_from(&path);
+        assert_eq!(reloaded.ui_theme, UiTheme::Light);
+        assert!(reloaded.inspector_open);
+        assert_eq!(reloaded.inspector_width, Some(304.0));
+        assert!(!reloaded.overlay_frosted);
+        let _ = fs::remove_dir_all(dir);
     }
 }
