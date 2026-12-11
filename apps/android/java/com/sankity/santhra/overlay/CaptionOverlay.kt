@@ -4,7 +4,9 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -23,6 +25,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import kotlin.math.abs
@@ -42,21 +45,32 @@ object CaptionOverlay {
 
     const val EVENT_CLOSED = 1
     const val EVENT_TOUCH_THROUGH_ENABLED = 2
+    const val EVENT_TOUCH_THROUGH_DISABLED = 3
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    private var appCtx: Context? = null
     private var windowContext: Context? = null
     private var windowManager: WindowManager? = null
-    private var rootView: LinearLayout? = null
+    private var rootView: FrameLayout? = null
+    private var contentCol: LinearLayout? = null
     private var headerRow: LinearLayout? = null
     private var primaryView: TextView? = null
     private var secondaryView: TextView? = null
+    private var resizeGrip: View? = null
     private var layoutParams: WindowManager.LayoutParams? = null
     private var cardBg: GradientDrawable? = null
 
     private var savedX: Int? = null
     private var savedY: Int? = null
+    private var savedWidthPx: Int? = null
+    private var savedHeightPx: Int? = null
     private var cardWidthPx: Int = 0
+    private var cardHeightPx: Int = 0
+    private var currentFontSizeSp: Float = 20f
+    private var currentOpacity: Float = 0.80f
+    private var currentDark: Boolean = true
+    private var currentTouchThrough: Boolean = false
     private var currentMaxLines: Int = 2
     private var currentPrimary: String = ""
     private var currentSecondary: String = ""
@@ -108,6 +122,7 @@ object CaptionOverlay {
         waitingText: String,
     ) {
         val app = context.applicationContext
+        appCtx = app
         if (!Settings.canDrawOverlays(app)) {
             syncPermission(app)
             return
@@ -126,24 +141,31 @@ object CaptionOverlay {
 
                 val (screenW, screenH) = screenBounds(wctx, wm)
                 val density = wctx.resources.displayMetrics.density
-                val maxWidthPx = (520f * density).roundToInt()
-                val widthPx = minOf((screenW * 0.90f).roundToInt(), maxWidthPx).coerceAtLeast(
+                val minWidthPx = (180f * density).roundToInt()
+                val minHeightPx = (84f * density).roundToInt()
+                val maxDefaultPx = (520f * density).roundToInt()
+                val defaultWidthPx = minOf((screenW * 0.90f).roundToInt(), maxDefaultPx).coerceAtLeast(
                     (240f * density).roundToInt(),
                 )
+                val widthPx = (savedWidthPx ?: defaultWidthPx).coerceIn(minWidthPx, screenW.coerceAtLeast(minWidthPx))
+                val heightPx = savedHeightPx?.coerceIn(minHeightPx, screenH.coerceAtLeast(minHeightPx))
+                    ?: WindowManager.LayoutParams.WRAP_CONTENT
                 cardWidthPx = widthPx
+                cardHeightPx = savedHeightPx ?: 0
 
                 val params = WindowManager.LayoutParams(
                     widthPx,
-                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    heightPx,
                     WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                         WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                     PixelFormat.TRANSLUCENT,
                 ).apply {
                     gravity = Gravity.TOP or Gravity.START
-                    x = savedX ?: ((screenW - widthPx) / 2).coerceAtLeast(0)
-                    y = savedY ?: (screenH - (220f * density).roundToInt()).coerceAtLeast(
-                        (48f * density).roundToInt(),
+                    x = (savedX ?: ((screenW - widthPx) / 2)).coerceIn(0, (screenW - widthPx).coerceAtLeast(0))
+                    y = (savedY ?: (screenH - (220f * density).roundToInt())).coerceIn(
+                        (48f * density).roundToInt().coerceAtMost((screenH - minHeightPx).coerceAtLeast(0)),
+                        (screenH - minHeightPx).coerceAtLeast(0),
                     )
                 }
 
@@ -171,12 +193,40 @@ object CaptionOverlay {
         waitingText: String,
     ) {
         val app = context.applicationContext
+        appCtx = app
         currentWaitingText = waitingText
         mainHandler.post {
             if (rootView == null) return@post
+            val clampedLines = maxLines.coerceIn(1, 5)
+            if (clampedLines != currentMaxLines && savedHeightPx != null) {
+                savedHeightPx = null
+                cardHeightPx = 0
+                layoutParams?.height = WindowManager.LayoutParams.WRAP_CONTENT
+            }
             applyStyleLocked(app, fontSizeSp, maxLines, opacity, touchThrough, dark)
             applyTextLocked(currentPrimary, currentSecondary, currentIsPartial)
         }
+    }
+
+    @JvmStatic
+    fun setTouchThrough(context: Context, enabled: Boolean) {
+        val app = context.applicationContext
+        appCtx = app
+        mainHandler.post {
+            currentTouchThrough = enabled
+            if (rootView != null) {
+                applyStyleLocked(
+                    app,
+                    currentFontSizeSp,
+                    currentMaxLines,
+                    currentOpacity,
+                    enabled,
+                    currentDark,
+                )
+                applyTextLocked(currentPrimary, currentSecondary, currentIsPartial)
+            }
+        }
+        notifyEvent(if (enabled) EVENT_TOUCH_THROUGH_ENABLED else EVENT_TOUCH_THROUGH_DISABLED)
     }
 
     @JvmStatic
@@ -233,7 +283,7 @@ object CaptionOverlay {
         density: Float,
         params: WindowManager.LayoutParams,
         wm: WindowManager,
-    ): LinearLayout {
+    ): FrameLayout {
         fun dp(v: Float): Int = (v * density).roundToInt()
 
         val bg = GradientDrawable().apply {
@@ -242,12 +292,20 @@ object CaptionOverlay {
         }
         cardBg = bg
 
-        val root = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
+        val root = FrameLayout(ctx).apply {
             background = bg
             elevation = 8f * density
-            setPadding(dp(16f), dp(10f), dp(16f), dp(14f))
         }
+
+        val col = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16f), dp(10f), dp(16f), dp(16f))
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            )
+        }
+        contentCol = col
 
         // Compact Material 3 drag & quick-action header
         val header = LinearLayout(ctx).apply {
@@ -307,6 +365,18 @@ object CaptionOverlay {
                 marginEnd = dp(6f)
             }
             setOnClickListener {
+                // Apply lock mode immediately on Main Looper so touches pass through in 0 ms
+                // even while MainActivity is paused in the background, then sync Rust state.
+                val app = appCtx ?: ctx.applicationContext
+                applyStyleLocked(
+                    app,
+                    currentFontSizeSp,
+                    currentMaxLines,
+                    currentOpacity,
+                    true,
+                    currentDark,
+                )
+                applyTextLocked(currentPrimary, currentSecondary, currentIsPartial)
                 notifyEvent(EVENT_TOUCH_THROUGH_ENABLED)
             }
         }
@@ -352,16 +422,121 @@ object CaptionOverlay {
         }
         secondaryView = secondary
 
-        root.addView(header)
-        root.addView(primary)
-        root.addView(secondary)
+        col.addView(header)
+        col.addView(primary)
+        col.addView(secondary)
+        root.addView(col)
 
-        root.addOnLayoutChangeListener { v, left, _, right, _, oldLeft, _, oldRight, _ ->
+        val gripPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(140, 255, 255, 255)
+            strokeWidth = 1.8f * density
+            strokeCap = Paint.Cap.ROUND
+            style = Paint.Style.STROKE
+        }
+        val grip = object : View(ctx) {
+            override fun onDraw(canvas: Canvas) {
+                super.onDraw(canvas)
+                val pad = 7f * density
+                val w = width.toFloat()
+                val h = height.toFloat()
+                // Outer corner diagonal
+                canvas.drawLine(w - pad - 10f * density, h - pad, w - pad, h - pad - 10f * density, gripPaint)
+                // Inner corner diagonal
+                canvas.drawLine(w - pad - 5f * density, h - pad, w - pad, h - pad - 5f * density, gripPaint)
+            }
+        }.apply {
+            contentDescription = "Resize overlay"
+            layoutParams = FrameLayout.LayoutParams(dp(36f), dp(36f), Gravity.BOTTOM or Gravity.END)
+        }
+        resizeGrip = grip
+        root.addView(grip)
+
+        root.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
             val newW = right - left
+            val newH = bottom - top
             val oldW = oldRight - oldLeft
-            if (newW > 0 && newW != oldW) {
+            val oldH = oldBottom - oldTop
+            if (newW > 0 && newH > 0 && (newW != oldW || newH != oldH)) {
                 cardWidthPx = newW
+                cardHeightPx = newH
                 applyTextLocked(currentPrimary, currentSecondary, currentIsPartial)
+            }
+        }
+
+        // Corner drag-to-resize (plus double-tap to reset height to automatic wrap).
+        var resizeStartW = 0
+        var resizeStartH = 0
+        var resizeDownX = 0f
+        var resizeDownY = 0f
+        var resizing = false
+        var lastTapMs = 0L
+        val slop = dp(4f)
+
+        grip.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    resizeStartW = root.width.coerceAtLeast(dp(180f))
+                    resizeStartH = root.height.coerceAtLeast(dp(84f))
+                    resizeDownX = event.rawX
+                    resizeDownY = event.rawY
+                    resizing = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = (event.rawX - resizeDownX).roundToInt()
+                    val dy = (event.rawY - resizeDownY).roundToInt()
+                    if (!resizing && (abs(dx) > slop || abs(dy) > slop)) {
+                        resizing = true
+                    }
+                    if (resizing) {
+                        val (sw, sh) = screenBounds(ctx, wm)
+                        val minW = dp(180f)
+                        val minH = dp(84f)
+                        val maxW = (sw - params.x).coerceAtLeast(minW)
+                        val maxH = (sh - params.y).coerceAtLeast(minH)
+                        val newW = (resizeStartW + dx).coerceIn(minW, maxW)
+                        val newH = (resizeStartH + dy).coerceIn(minH, maxH)
+                        params.width = newW
+                        params.height = newH
+                        savedWidthPx = newW
+                        savedHeightPx = newH
+                        cardWidthPx = newW
+                        cardHeightPx = newH
+                        try {
+                            wm.updateViewLayout(root, params)
+                        } catch (_: IllegalArgumentException) {
+                            // View already detached.
+                        }
+                        applyTextLocked(currentPrimary, currentSecondary, currentIsPartial)
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!resizing) {
+                        val now = System.currentTimeMillis()
+                        if (now - lastTapMs < 320L) {
+                            savedHeightPx = null
+                            cardHeightPx = 0
+                            params.height = WindowManager.LayoutParams.WRAP_CONTENT
+                            try {
+                                wm.updateViewLayout(root, params)
+                            } catch (_: IllegalArgumentException) {
+                                // View already detached.
+                            }
+                            applyTextLocked(currentPrimary, currentSecondary, currentIsPartial)
+                            lastTapMs = 0L
+                        } else {
+                            lastTapMs = now
+                        }
+                    }
+                    resizing = false
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    resizing = false
+                    true
+                }
+                else -> false
             }
         }
 
@@ -371,7 +546,6 @@ object CaptionOverlay {
         var downRawX = 0f
         var downRawY = 0f
         var dragging = false
-        val slop = dp(4f)
 
         root.setOnTouchListener { _, event ->
             when (event.actionMasked) {
@@ -432,6 +606,11 @@ object CaptionOverlay {
         val clampedOpacity = opacity.coerceIn(0.40f, 0.95f)
         val clampedLines = maxLines.coerceIn(1, 5)
         val clampedFont = fontSizeSp.coerceIn(14f, 32f)
+        appCtx = app
+        currentFontSizeSp = clampedFont
+        currentOpacity = clampedOpacity
+        currentDark = dark
+        currentTouchThrough = touchThrough
         currentMaxLines = clampedLines
 
         // Card fill & stroke adapt to light/dark preference; in touch-through mode Android S+
@@ -461,6 +640,7 @@ object CaptionOverlay {
         }
 
         headerRow?.visibility = if (touchThrough) View.GONE else View.VISIBLE
+        resizeGrip?.visibility = if (touchThrough) View.GONE else View.VISIBLE
 
         if (touchThrough) {
             params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
@@ -508,16 +688,44 @@ object CaptionOverlay {
 
     private fun applyTextLocked(primary: String, secondary: String, isPartial: Boolean) {
         val root = rootView ?: return
+        val col = contentCol ?: return
         val pv = primaryView ?: return
         val sv = secondaryView ?: return
         val effectiveW = if (root.width > 0) root.width else cardWidthPx
-        val availWidthPx = (effectiveW - root.paddingLeft - root.paddingRight).coerceAtLeast(1)
+        val availWidthPx = (effectiveW - col.paddingLeft - col.paddingRight).coerceAtLeast(1)
+
+        val (primaryLimit, secondaryLimit) = if (savedHeightPx == null) {
+            Pair(currentMaxLines, currentMaxLines)
+        } else {
+            val density = root.resources.displayMetrics.density
+            val effectiveH = if (root.height > 0) root.height else cardHeightPx
+            val headerH = if (headerRow?.visibility == View.VISIBLE) {
+                headerRow?.height?.takeIf { it > 0 } ?: (34f * density).roundToInt()
+            } else {
+                0
+            }
+            val pLineH = pv.lineHeight.coerceAtLeast(1)
+            val sLineH = sv.lineHeight.coerceAtLeast(1)
+            val availTextH = (effectiveH - col.paddingTop - col.paddingBottom - headerH).coerceAtLeast(pLineH)
+            if (secondary.isBlank()) {
+                Pair((availTextH / pLineH).coerceIn(1, 20), 1)
+            } else {
+                val gapPx = (4f * density).roundToInt()
+                val usableH = (availTextH - gapPx).coerceAtLeast(pLineH + sLineH)
+                val pH = (usableH * 0.58f).roundToInt()
+                val sH = (usableH - pH).coerceAtLeast(sLineH)
+                Pair((pH / pLineH).coerceIn(1, 12), (sH / sLineH).coerceIn(1, 8))
+            }
+        }
+
+        pv.maxLines = primaryLimit
+        sv.maxLines = secondaryLimit
 
         if (primary.isBlank()) {
             pv.text = currentWaitingText
             pv.setTextColor(Color.argb(180, 226, 232, 240))
         } else {
-            pv.text = tailVisualLines(pv, primary, currentMaxLines, availWidthPx)
+            pv.text = tailVisualLines(pv, primary, primaryLimit, availWidthPx)
             pv.setTextColor(if (isPartial) Color.argb(235, 241, 245, 249) else Color.WHITE)
         }
         if (secondary.isBlank()) {
@@ -525,7 +733,7 @@ object CaptionOverlay {
             sv.text = ""
         } else {
             sv.visibility = View.VISIBLE
-            sv.text = tailVisualLines(sv, secondary, currentMaxLines, availWidthPx)
+            sv.text = tailVisualLines(sv, secondary, secondaryLimit, availWidthPx)
         }
     }
 
@@ -544,9 +752,11 @@ object CaptionOverlay {
             }
         }
         rootView = null
+        contentCol = null
         headerRow = null
         primaryView = null
         secondaryView = null
+        resizeGrip = null
         layoutParams = null
         cardBg = null
     }

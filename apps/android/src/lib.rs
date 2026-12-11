@@ -107,11 +107,11 @@ impl LiveSession {
                             santhra_runtime::Message::Captions(snapshot) => {
                                 if OVERLAY_LIVE.load(Ordering::Relaxed) {
                                     let max_lines = OVERLAY_MAX_LINES.load(Ordering::Relaxed);
-                                    latest_overlay = Some(overlay::format_overlay_lines(
+                                    latest_overlay = Some(overlay::format_overlay_buffer(
                                         &snapshot.finals,
                                         &snapshot.partial,
                                         snapshot.partial_translation.as_deref(),
-                                        max_lines,
+                                        max_lines.max(12),
                                     ));
                                 }
                             }
@@ -375,11 +375,11 @@ impl State {
         );
         if self.overlay_visible {
             let _ = overlay::update_style(&self.overlay_style());
-            let (p, s, is_partial) = overlay::format_overlay_lines(
+            let (p, s, is_partial) = overlay::format_overlay_buffer(
                 &self.finals,
                 &self.partial,
                 self.partial_translation.as_deref(),
-                self.settings.overlay_max_lines,
+                self.settings.overlay_max_lines.max(12),
             );
             overlay::update_text(&p, &s, is_partial);
         }
@@ -411,11 +411,11 @@ impl State {
                 self.overlay_visible = true;
                 self.pending_overlay_show = false;
                 OVERLAY_LIVE.store(true, Ordering::Relaxed);
-                let (p, s, is_partial) = overlay::format_overlay_lines(
+                let (p, s, is_partial) = overlay::format_overlay_buffer(
                     &self.finals,
                     &self.partial,
                     self.partial_translation.as_deref(),
-                    self.settings.overlay_max_lines,
+                    self.settings.overlay_max_lines.max(12),
                 );
                 overlay::update_text(&p, &s, is_partial);
                 if notify {
@@ -584,6 +584,13 @@ fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
             2 => {
                 // Locked (touch-through enabled) from the floating overlay card.
                 s.settings.overlay_touch_through = true;
+                let _ = s.settings.save();
+                s.sync_overlay_style();
+                changed = true;
+            }
+            3 => {
+                // Unlocked (touch-through disabled) from the foreground notification action.
+                s.settings.overlay_touch_through = false;
                 let _ = s.settings.save();
                 s.sync_overlay_style();
                 changed = true;

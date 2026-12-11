@@ -16,14 +16,26 @@ pub struct OverlayStyle {
 }
 
 /// Formats the newest finalized captions plus any active partial into `(primary, secondary, is_partial)`
-/// constrained to at most `max_lines` entries so the floating overlay stays compact and live.
+/// constrained to at most `max_lines` entries (`1..=5`) for auto-sized overlays.
+#[allow(dead_code)]
 pub fn format_overlay_lines(
     finals: &[CaptionLine],
     partial: &str,
     partial_translation: Option<&str>,
     max_lines: usize,
 ) -> (String, String, bool) {
-    let limit = max_lines.clamp(1, 5);
+    format_overlay_buffer(finals, partial, partial_translation, max_lines.clamp(1, 5))
+}
+
+/// Formats up to `max_entries` (`1..=20`) recent caption entries so tall manually-resized
+/// overlays have enough text history ready to fill the expanded box.
+pub fn format_overlay_buffer(
+    finals: &[CaptionLine],
+    partial: &str,
+    partial_translation: Option<&str>,
+    max_entries: usize,
+) -> (String, String, bool) {
+    let limit = max_entries.clamp(1, 20);
     let partial_trimmed = partial.trim();
     let has_partial = !partial_trimmed.is_empty();
     let keep_finals = limit.saturating_sub(usize::from(has_partial));
@@ -332,5 +344,19 @@ mod tests {
         assert!(is_partial);
         assert_eq!(p, "Only live");
         assert_eq!(s, "");
+    }
+
+    #[test]
+    fn format_overlay_buffer_retains_more_entries_for_resized_overlays() {
+        let finals: Vec<CaptionLine> = (1..=15)
+            .map(|i| line(i, &format!("Line {i}"), None))
+            .collect();
+        let (p, s, is_partial) = format_overlay_buffer(&finals, "Live 16", None, 12);
+        assert!(is_partial);
+        assert_eq!(s, "");
+        let rendered: Vec<&str> = p.lines().collect();
+        assert_eq!(rendered.len(), 12);
+        assert_eq!(rendered.first().copied(), Some("Line 5"));
+        assert_eq!(rendered.last().copied(), Some("Live 16"));
     }
 }
