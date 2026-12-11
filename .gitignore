@@ -3,3 +3,7 @@
 /evaluation
 *.wav
 __pycache__/
+*.jks
+*.keystore
+keystore.properties
+android-signing.env

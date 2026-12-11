@@ -777,3 +777,40 @@ live in `santhra-runtime`; `catalog`, `download` live in `santhra-models`.
     blocks. Lifecycle: the foreground service owns capture, so it survives the screen
     being off (5 minutes, process and service alive, PSS 224 MB), while swiping the task
     from recents stops it and the next launch starts from Idle with no stale session.
+21. **Android packaging, signing, versioning (Phase 6.4).** Still no Gradle: upstream Rune
+    builds its Android host without Gradle (`scripts/android-run.sh`), and the acceptance
+    criteria (reproducible signed APK, version policy, install/upgrade test) need nothing
+    AGP does. An App Bundle is the only strong reason for Gradle — `bundletool` consumes
+    module zips that AGP produces — so Play submission stays a separate future task that
+    reuses the same version source and signing env. Distribution for now is GitHub
+    Releases + Obtainium (per-ABI APK + SHA-256, tag `vX.Y.Z`); F-Droid is deferred
+    because it builds from source while sherpa-onnx ships prebuilt and CTranslate2 is
+    built locally via CMake/NDK.
+    Versioning has one source: `[workspace.package] version`, shared with desktop.
+    `versionName` is that version verbatim (shown as `vX.Y.Z` in desktop About and in
+    Android Settings → Diagnostics); `versionCode = major*1_000_000 + minor*1_000 +
+    patch` is computed by `scripts/android.sh` and injected via `aapt2 link
+    --version-code/--version-name`; the manifest carries no version fields. Release
+    signing uses a keystore outside the repo (`~/.config/santhra/android-release.jks`)
+    with credentials from env (`SANTHRA_KEYSTORE*`), never command-line args; `--release`
+    fails without them and never falls back to the debug key. Debug builds keep the
+    auto-generated `target/android/debug.keystore`. Every build ends with
+    `apksigner verify` (v2+v3 at minSdk 26, v4 off) and `zipalign -c -P 16 4`.
+    Packaging hardening: adaptive vector icon (no PNGs; minSdk 26), `allowBackup=false`
+    (transcript DB must not enter cloud backup), `extractNativeLibs=false` with `.so`
+    entries stored uncompressed, targetSdk 36 (Play requires API 36 since 2026-08-31;
+    the Tecno test device is Android 16, and predictive back / edge-to-edge are already
+    handled by the Rune host). Switching the signing key once costs an uninstall; there
+    is no released install yet.
+    Reproducibility is pinned, not emergent: Rust 1.99.1 (`rust-toolchain.toml`),
+    build-tools 37.0.0, platform `android-36`, NDK 30.0.14904198, kotlinc 2.4.21,
+    JDK 27.0.1.1; `--release` fails on mismatch (overrides `SANTHRA_BUILD_TOOLS`,
+    `SANTHRA_PLATFORM`, `SANTHRA_ANDROID_NDK`, `SANTHRA_SKIP_PIN_CHECK=1`).
+    `SOURCE_DATE_EPOCH` defaults to the commit time; the Python packer rewrites every
+    zip entry with that timestamp, fixed permissions and sorted order (`.so` stored,
+    others deflated at level 9); Rust gets `--remap-path-prefix` for `$ROOT`/`$HOME`
+    and C/C++ get `-ffile-prefix-map` + `-Wdate-time`. Each build records
+    `target/android/<abi>/build-info.txt` (commit, versions, toolchain, SHA-256 of
+    `classes.dex`, each `.so`, and both APK stages). Verified: two releases from the
+    same commit/machine produce identical SHA-256 for the aligned-unsigned and the
+    signed APK. Cross-machine byte-identity is not claimed.

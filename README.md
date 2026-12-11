@@ -286,8 +286,8 @@ The app stores models and the history database in its private `filesDir/santhra`
 desktop path: `MainActivity` bootstraps core before `super.onCreate`, because Rune builds its
 first view (and reads the data root) from `RuneView`'s constructor. Settings live in
 `filesDir/santhra/config.toml`; exports land in `filesDir/santhra/exports/`. Rune's Kotlin
-host is compiled from the pinned cargo checkout, so no Gradle project is required until 6.4.
-Package `com.sankity.santhra`, minSdk 26, target 35.
+host is compiled from the pinned cargo checkout, so no Gradle project is required.
+Package `com.sankity.santhra`, minSdk 26, target 36.
 
 The script builds without Gradle: `cargo`, `kotlinc`, `d8`, `aapt2`, `zipalign`, `apksigner` and
 Python's `zipfile` (plus `cmake`, which builds CTranslate2 for the translation provider).
@@ -311,6 +311,52 @@ The consent dialogs can be driven with `adb shell input tap` (dump bounds with
 `uiautomator` first). The emulator has no reliable speech source, so capture verification
 there covers the permission/consent flow and a silent stream; real-audio caption quality
 was verified on a Tecno Camon 40 Pro 5G (Android 16).
+
+#### Android release
+
+Distribution is GitHub Releases + Obtainium (per-ABI APK + SHA-256, tag `vX.Y.Z`).
+Google Play is deferred: it requires an App Bundle (which needs a Gradle/AGP project,
+a separate task), target API 36, a Play Console account, a privacy policy and
+declarations for the capture foreground service. F-Droid is deferred too: it builds
+from source, while sherpa-onnx ships prebuilt and CTranslate2 is built locally.
+
+Versioning has one source of truth: `[workspace.package] version` in `Cargo.toml`,
+the same version the desktop shows (`vX.Y.Z` in About and in Android Settings →
+Diagnostics). `versionName` is that version; `versionCode = major*1_000_000 +
+minor*1_000 + patch` (0.1.0 → 1000) is injected by `aapt2 link`. Bump the version
+in `Cargo.toml`, then tag.
+
+Release builds are pinned so the same commit rebuilds byte-identically (verified by
+building twice and comparing SHA-256 of the aligned-unsigned and the signed APK):
+Rust 1.99.1 (`rust-toolchain.toml`), build-tools 37.0.0, platform `android-36`,
+NDK 30.0.14904198, kotlinc 2.4.21, JDK 27.0.1.1. `--release` fails on a mismatch;
+override with `SANTHRA_BUILD_TOOLS`, `SANTHRA_PLATFORM`, `SANTHRA_ANDROID_NDK`, or
+downgrade to a warning with `SANTHRA_SKIP_PIN_CHECK=1`. Zip entries get fixed
+timestamps from `SOURCE_DATE_EPOCH` (the commit time), `.so` files are stored
+uncompressed, Rust/C++ build paths are remapped, and every build writes
+`target/android/<abi>/build-info.txt` with all versions and hashes. Cross-machine
+reproduction is not guaranteed (NDK/CMake builds are not fully portable yet).
+
+Signing: debug builds keep using the auto-generated debug keystore. Release builds
+sign with the keystore outside the repo (`~/.config/santhra/android-release.jks`,
+alias `santhra`) and fail without credentials, read from the environment
+(`SANTHRA_KEYSTORE`, `SANTHRA_KEY_ALIAS`, `SANTHRA_KEYSTORE_PASS`,
+`SANTHRA_KEY_PASS`; source `~/.config/santhra/android-signing.env`, mode 600).
+Never commit the keystore or its passwords — losing the keystore means no updates
+can ever be signed for that install again, so back both up outside the repo.
+`apksigner verify` runs on every build.
+
+```bash
+source ~/.config/santhra/android-signing.env
+export ANDROID_HOME=$HOME/Android/Sdk
+scripts/android.sh --abi arm64-v8a --release --build-only
+# -> target/android/arm64-v8a/santhra-<version>-arm64-v8a.apk (+ .sha256)
+adb install -r target/android/arm64-v8a/santhra-<version>-arm64-v8a.apk
+```
+
+Switching from a debug-signed install to the release key requires one uninstall
+(Android rejects the signature change); after that, `adb install -r` upgrades in
+place and keeps data. Do not downgrade (`adb install` without `-d` rejects it).
 
 ## Models and licenses
 

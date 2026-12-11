@@ -36,6 +36,7 @@ pub fn init(files_dir: &Path, _cache_dir: &Path) -> Result<()> {
 pub fn report() -> Vec<Check> {
     #[allow(unused_mut)]
     let mut checks = vec![
+        Check::new("Version", || Ok(format!("v{}", env!("CARGO_PKG_VERSION")))),
         Check::new("Data dir", data_dir),
         Check::new("Model catalog", catalog),
         Check::new("Device", device),
