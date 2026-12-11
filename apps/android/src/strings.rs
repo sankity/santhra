@@ -401,6 +401,78 @@ pub fn t(lang: Lang, key: &str) -> &'static str {
             Lang::En => "Error",
             Lang::Id => "Kesalahan",
         },
+        (_, "floating_overlay") => match lang {
+            Lang::En => "Floating overlay",
+            Lang::Id => "Overlay mengambang",
+        },
+        (_, "floating_overlay_desc") => match lang {
+            Lang::En => "Keep live captions floating above other apps.",
+            Lang::Id => "Tampilkan teks langsung mengambang di atas aplikasi lain.",
+        },
+        (_, "show_overlay") => match lang {
+            Lang::En => "Show floating overlay",
+            Lang::Id => "Tampilkan overlay",
+        },
+        (_, "hide_overlay") => match lang {
+            Lang::En => "Hide floating overlay",
+            Lang::Id => "Sembunyikan overlay",
+        },
+        (_, "overlay_permission_title") => match lang {
+            Lang::En => "Overlay permission required",
+            Lang::Id => "Izin overlay diperlukan",
+        },
+        (_, "overlay_permission_desc") => match lang {
+            Lang::En => {
+                "Allow Santhra to display over other apps so captions stay visible while watching videos."
+            }
+            Lang::Id => {
+                "Izinkan Santhra tampil di atas aplikasi lain agar teks tetap terlihat saat menonton video."
+            }
+        },
+        (_, "grant_permission") => match lang {
+            Lang::En => "Grant permission",
+            Lang::Id => "Beri izin",
+        },
+        (_, "overlay_permission_granted") => match lang {
+            Lang::En => "Overlay permission granted",
+            Lang::Id => "Izin overlay diberikan",
+        },
+        (_, "overlay_auto_show") => match lang {
+            Lang::En => "Auto-show when recording",
+            Lang::Id => "Otomatis tampil saat merekam",
+        },
+        (_, "overlay_auto_show_desc") => match lang {
+            Lang::En => "Open the floating caption pop-up automatically whenever a session starts.",
+            Lang::Id => "Buka pop-up teks mengambang secara otomatis saat sesi dimulai.",
+        },
+        (_, "overlay_touch_through") => match lang {
+            Lang::En => "Touch-through mode",
+            Lang::Id => "Mode tembus sentuhan",
+        },
+        (_, "overlay_touch_through_desc") => match lang {
+            Lang::En => "Lock overlay position and pass taps through to apps underneath.",
+            Lang::Id => "Kunci posisi overlay dan teruskan sentuhan ke aplikasi di bawahnya.",
+        },
+        (_, "overlay_opacity") => match lang {
+            Lang::En => "Background opacity",
+            Lang::Id => "Opasitas latar",
+        },
+        (_, "overlay_lines") => match lang {
+            Lang::En => "Max overlay lines",
+            Lang::Id => "Maksimal baris overlay",
+        },
+        (_, "overlay_waiting_captions") => match lang {
+            Lang::En => "Listening for captions…",
+            Lang::Id => "Menunggu teks…",
+        },
+        (_, "overlay_shown") => match lang {
+            Lang::En => "Floating overlay enabled",
+            Lang::Id => "Overlay mengambang aktif",
+        },
+        (_, "overlay_hidden") => match lang {
+            Lang::En => "Floating overlay hidden",
+            Lang::Id => "Overlay mengambang ditutup",
+        },
         (_, "off") => match lang {
             Lang::En => "Off",
             Lang::Id => "Nonaktif",

@@ -5,11 +5,12 @@ mod captions_view;
 mod core;
 mod history_view;
 mod models_view;
+mod overlay;
 mod settings_view;
 mod strings;
 mod theme;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -72,14 +73,110 @@ pub(crate) struct AppToast {
     pub expires_at: f64,
 }
 
+/// Background-relayed live session so captions continue updating Android's floating
+/// overlay even while `MainActivity` is paused in the background (`RuneView.onPause`).
+pub(crate) struct LiveSession {
+    source_label: String,
+    stop: Arc<AtomicBool>,
+    inbox: Arc<Mutex<Vec<santhra_runtime::Message>>>,
+}
+
+impl LiveSession {
+    fn spawn(session: santhra_runtime::Session) -> Self {
+        let source_label = session.source_label().to_owned();
+        let stop = Arc::new(AtomicBool::new(false));
+        let inbox: Arc<Mutex<Vec<santhra_runtime::Message>>> = Arc::new(Mutex::new(Vec::new()));
+
+        let stop_bg = stop.clone();
+        let inbox_bg = inbox.clone();
+        let _ = std::thread::Builder::new()
+            .name("santhra-android-relay".into())
+            .spawn(move || {
+                let mut stop_sent = false;
+                loop {
+                    if !stop_sent && stop_bg.load(Ordering::Relaxed) {
+                        session.request_stop();
+                        stop_sent = true;
+                    }
+                    let mut ended = false;
+                    let mut got_any = false;
+                    let mut latest_overlay: Option<(String, String, bool)> = None;
+                    while let Some(msg) = session.try_recv() {
+                        got_any = true;
+                        match &msg {
+                            santhra_runtime::Message::Captions(snapshot) => {
+                                if OVERLAY_LIVE.load(Ordering::Relaxed) {
+                                    let max_lines = OVERLAY_MAX_LINES.load(Ordering::Relaxed);
+                                    latest_overlay = Some(overlay::format_overlay_lines(
+                                        &snapshot.finals,
+                                        &snapshot.partial,
+                                        snapshot.partial_translation.as_deref(),
+                                        max_lines,
+                                    ));
+                                }
+                            }
+                            santhra_runtime::Message::Stopped { .. }
+                            | santhra_runtime::Message::Failed(_) => {
+                                ended = true;
+                            }
+                            _ => {}
+                        }
+                        {
+                            let mut queue = inbox_bg.lock().unwrap();
+                            if matches!(msg, santhra_runtime::Message::Captions(_)) {
+                                // Keep only the latest snapshot so long background sessions stay O(1).
+                                queue.retain(|m| {
+                                    !matches!(m, santhra_runtime::Message::Captions(_))
+                                });
+                            }
+                            queue.push(msg);
+                        }
+                    }
+                    if let Some((primary, secondary, is_partial)) = latest_overlay {
+                        overlay::update_text(&primary, &secondary, is_partial);
+                    }
+                    if got_any {
+                        wake_ui();
+                    }
+                    if ended {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(35));
+                }
+            });
+
+        Self {
+            source_label,
+            stop,
+            inbox,
+        }
+    }
+
+    pub(crate) fn source_label(&self) -> &str {
+        &self.source_label
+    }
+
+    pub(crate) fn request_stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+
+    fn drain(&self) -> Vec<santhra_runtime::Message> {
+        std::mem::take(&mut *self.inbox.lock().unwrap())
+    }
+}
+
 pub(crate) struct State {
     pub screen: Screen,
     pub nav: NavigationStackState<Route>,
     pub settings: core::AndroidSettings,
     pub capture: CaptureState,
-    pub session: Option<santhra_runtime::Session>,
+    pub session: Option<LiveSession>,
     pub session_started_at: Option<f64>,
     pub clock: f64,
+    pub system_dark: bool,
+    pub overlay_permission: bool,
+    pub overlay_visible: bool,
+    pub pending_overlay_show: bool,
     pub starting: Latest<anyhow::Result<santhra_runtime::Session>>,
     pub partial: String,
     pub partial_translation: Option<String>,
@@ -123,8 +220,10 @@ pub(crate) struct State {
 impl Default for State {
     fn default() -> Self {
         let settings = core::AndroidSettings::load();
+        OVERLAY_MAX_LINES.store(settings.overlay_max_lines.clamp(1, 5), Ordering::Relaxed);
         let models = core::model_rows(&settings);
         let device_mem = core::device_memory();
+        let overlay_permission = overlay::has_permission();
         Self {
             screen: Screen::Captions,
             nav: NavigationStackState::new(Route::Main),
@@ -133,6 +232,10 @@ impl Default for State {
             session: None,
             session_started_at: None,
             clock: 0.0,
+            system_dark: true,
+            overlay_permission,
+            overlay_visible: false,
+            pending_overlay_show: false,
             starting: Latest::default(),
             partial: String::new(),
             partial_translation: None,
@@ -153,7 +256,7 @@ impl Default for State {
             delete_session_latest: Latest::default(),
             export_target: None,
             export_latest: Latest::default(),
-            quick_sheet: SheetState::with_config(SheetConfig::default().medium_fraction(0.46)),
+            quick_sheet: SheetState::with_config(SheetConfig::default().medium_fraction(0.60)),
             export_sheet: SheetState::with_config(SheetConfig::default().medium_fraction(0.62)),
             confirm_dialog: None,
             toasts: Vec::new(),
@@ -248,6 +351,101 @@ impl State {
         }
         parts.join("\n\n")
     }
+
+    pub(crate) fn resolved_dark(&self) -> bool {
+        theme::resolve_dark(self.settings.ui_theme, self.system_dark)
+    }
+
+    pub(crate) fn overlay_style(&self) -> overlay::OverlayStyle {
+        let l = lang(self);
+        overlay::OverlayStyle {
+            font_size_sp: self.settings.caption_font_size.clamp(14.0, 32.0),
+            max_lines: self.settings.overlay_max_lines.clamp(1, 5),
+            opacity: self.settings.overlay_opacity.clamp(0.40, 0.95),
+            touch_through: self.settings.overlay_touch_through,
+            dark: self.resolved_dark(),
+            waiting_text: t(l, "overlay_waiting_captions").to_owned(),
+        }
+    }
+
+    pub(crate) fn sync_overlay_style(&self) {
+        OVERLAY_MAX_LINES.store(
+            self.settings.overlay_max_lines.clamp(1, 5),
+            Ordering::Relaxed,
+        );
+        if self.overlay_visible {
+            let _ = overlay::update_style(&self.overlay_style());
+            let (p, s, is_partial) = overlay::format_overlay_lines(
+                &self.finals,
+                &self.partial,
+                self.partial_translation.as_deref(),
+                self.settings.overlay_max_lines,
+            );
+            overlay::update_text(&p, &s, is_partial);
+        }
+    }
+
+    pub(crate) fn request_overlay_permission(&mut self) {
+        self.pending_overlay_show = true;
+        let l = lang(self);
+        if let Err(err) = overlay::request_permission() {
+            self.pending_overlay_show = false;
+            self.push_toast(t(l, "error"), Some(format!("{err:#}")), true);
+        }
+    }
+
+    pub(crate) fn show_overlay_if_permitted(&mut self, notify: bool) {
+        self.overlay_permission = overlay::has_permission();
+        if !self.overlay_permission {
+            self.request_overlay_permission();
+            return;
+        }
+        OVERLAY_MAX_LINES.store(
+            self.settings.overlay_max_lines.clamp(1, 5),
+            Ordering::Relaxed,
+        );
+        let style = self.overlay_style();
+        let l = lang(self);
+        match overlay::show(&style) {
+            Ok(()) => {
+                self.overlay_visible = true;
+                self.pending_overlay_show = false;
+                OVERLAY_LIVE.store(true, Ordering::Relaxed);
+                let (p, s, is_partial) = overlay::format_overlay_lines(
+                    &self.finals,
+                    &self.partial,
+                    self.partial_translation.as_deref(),
+                    self.settings.overlay_max_lines,
+                );
+                overlay::update_text(&p, &s, is_partial);
+                if notify {
+                    self.push_toast(t(l, "overlay_shown"), None, false);
+                }
+            }
+            Err(err) => {
+                self.push_toast(t(l, "error"), Some(format!("{err:#}")), true);
+            }
+        }
+    }
+
+    pub(crate) fn hide_overlay(&mut self, notify: bool) {
+        self.overlay_visible = false;
+        self.pending_overlay_show = false;
+        OVERLAY_LIVE.store(false, Ordering::Relaxed);
+        overlay::hide();
+        if notify {
+            let l = lang(self);
+            self.push_toast(t(l, "overlay_hidden"), None, false);
+        }
+    }
+
+    pub(crate) fn toggle_overlay(&mut self) {
+        if self.overlay_visible {
+            self.hide_overlay(true);
+        } else {
+            self.show_overlay_if_permitted(true);
+        }
+    }
 }
 
 pub(crate) fn lang(s: &State) -> Lang {
@@ -299,9 +497,12 @@ pub(crate) fn format_session_date(created_at_ms: i64) -> String {
 
 static UI_WAKER: OnceLock<Mutex<Option<rune::Waker>>> = OnceLock::new();
 static CAPTURE_STATE: OnceLock<Mutex<Option<(i32, String)>>> = OnceLock::new();
+static OVERLAY_PERMISSION_EVENT: OnceLock<Mutex<Option<bool>>> = OnceLock::new();
+static OVERLAY_ACTION_EVENT: OnceLock<Mutex<Option<i32>>> = OnceLock::new();
+static OVERLAY_LIVE: AtomicBool = AtomicBool::new(false);
+static OVERLAY_MAX_LINES: AtomicUsize = AtomicUsize::new(2);
 static DESTROYED: AtomicBool = AtomicBool::new(false);
 
-#[cfg(target_os = "android")]
 fn wake_ui() {
     if let Some(slot) = UI_WAKER.get()
         && let Some(waker) = slot.lock().unwrap().clone()
@@ -312,6 +513,14 @@ fn wake_ui() {
 
 fn take_capture_state() -> Option<(i32, String)> {
     CAPTURE_STATE.get()?.lock().unwrap().take()
+}
+
+fn take_overlay_permission_event() -> Option<bool> {
+    OVERLAY_PERMISSION_EVENT.get()?.lock().unwrap().take()
+}
+
+fn take_overlay_action_event() -> Option<i32> {
+    OVERLAY_ACTION_EVENT.get()?.lock().unwrap().take()
 }
 
 fn setup(s: &mut State, waker: rune::Waker) {
@@ -342,11 +551,45 @@ fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
         changed = true;
     }
 
-    if DESTROYED.swap(false, Ordering::Relaxed)
-        && let Some(session) = &s.session
-    {
-        session.request_stop();
+    if DESTROYED.swap(false, Ordering::Relaxed) {
+        if let Some(session) = &s.session {
+            session.request_stop();
+        }
+        s.hide_overlay(false);
         changed = true;
+    }
+
+    if let Some(granted) = take_overlay_permission_event() {
+        let was_granted = s.overlay_permission;
+        s.overlay_permission = granted;
+        if granted && s.pending_overlay_show {
+            s.show_overlay_if_permitted(true);
+        } else if granted && !was_granted {
+            let l = lang(s);
+            s.push_toast(t(l, "overlay_permission_granted"), None, false);
+        } else if !granted && s.overlay_visible {
+            s.hide_overlay(false);
+        }
+        changed = true;
+    }
+
+    if let Some(event) = take_overlay_action_event() {
+        match event {
+            1 => {
+                // Closed directly from the floating overlay card's × button.
+                s.overlay_visible = false;
+                OVERLAY_LIVE.store(false, Ordering::Relaxed);
+                changed = true;
+            }
+            2 => {
+                // Locked (touch-through enabled) from the floating overlay card.
+                s.settings.overlay_touch_through = true;
+                let _ = s.settings.save();
+                s.sync_overlay_style();
+                changed = true;
+            }
+            _ => {}
+        }
     }
 
     if let Some((code, reason)) = take_capture_state() {
@@ -373,8 +616,11 @@ fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
     if let Some(result) = s.starting.take() {
         s.capture = match result {
             Ok(session) => {
-                s.session = Some(session);
+                s.session = Some(LiveSession::spawn(session));
                 s.session_started_at = Some(now);
+                if s.settings.overlay_enabled && s.overlay_permission && !s.overlay_visible {
+                    s.show_overlay_if_permitted(false);
+                }
                 CaptureState::Recording
             }
             Err(err) => CaptureState::Failed(format!("{err:#}")),
@@ -481,13 +727,7 @@ fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
     let messages: Vec<santhra_runtime::Message> = s
         .session
         .as_ref()
-        .map(|session| {
-            let mut messages = Vec::new();
-            while let Some(message) = session.try_recv() {
-                messages.push(message);
-            }
-            messages
-        })
+        .map(LiveSession::drain)
         .unwrap_or_default();
     for message in messages {
         changed = true;
@@ -509,6 +749,9 @@ fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
                 s.partial.clear();
                 s.partial_translation = None;
                 s.finals.clear();
+                if s.overlay_visible {
+                    overlay::update_text("", "", false);
+                }
                 if s.history_state == HistoryState::Loaded {
                     s.history_state = HistoryState::NotLoaded;
                 }
@@ -517,6 +760,9 @@ fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
                 s.session = None;
                 s.session_started_at = None;
                 s.capture = CaptureState::Failed(err);
+                if s.overlay_visible {
+                    overlay::update_text("", "", false);
+                }
             }
             santhra_runtime::Message::Fallback { label } => {
                 s.push_toast(&label, None, false);
@@ -742,8 +988,10 @@ fn bind(
 
     core::init(files.as_ref(), cache.as_ref())?;
     let activity_class = env.find_class(jni_str!("com/sankity/santhra/MainActivity"))?;
-    let loader = activity_class.get_class_loader(env)?;
-    santhra_runtime::audio::init_host(env, loader, activity)
+    let audio_loader = activity_class.get_class_loader(env)?;
+    let overlay_loader = activity_class.get_class_loader(env)?;
+    santhra_runtime::audio::init_host(env, audio_loader, activity)?;
+    overlay::init_host(env, overlay_loader, activity)
 }
 
 /// Called from `MainActivity.onDestroy`.
@@ -797,6 +1045,58 @@ pub extern "system" fn Java_com_sankity_santhra_audio_SystemAudio_nativeCaptureS
         .resolve::<ThrowRuntimeExAndDefault>();
 }
 
+/// Called by `CaptionOverlay` whenever `SYSTEM_ALERT_WINDOW` permission status is synced.
+///
+/// # Safety
+/// JNI entry point; ART passes valid references.
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+#[allow(improper_ctypes_definitions)]
+pub extern "system" fn Java_com_sankity_santhra_overlay_CaptionOverlay_nativeOverlayPermission<
+    'local,
+>(
+    mut unowned_env: jni::EnvUnowned<'local>,
+    _class: jni::objects::JObject<'local>,
+    granted: jni::sys::jboolean,
+) {
+    use jni::errors::ThrowRuntimeExAndDefault;
+
+    unowned_env
+        .with_env(|_| -> jni::errors::Result<()> {
+            let slot = OVERLAY_PERMISSION_EVENT.get_or_init(|| Mutex::new(None));
+            *slot.lock().unwrap() = Some(granted);
+            wake_ui();
+            Ok(())
+        })
+        .resolve::<ThrowRuntimeExAndDefault>();
+}
+
+/// Called by `CaptionOverlay` when the user taps Close or Lock on the floating overlay card.
+///
+/// # Safety
+/// JNI entry point; ART passes valid references.
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+#[allow(improper_ctypes_definitions)]
+pub extern "system" fn Java_com_sankity_santhra_overlay_CaptionOverlay_nativeOverlayEvent<
+    'local,
+>(
+    mut unowned_env: jni::EnvUnowned<'local>,
+    _class: jni::objects::JObject<'local>,
+    event: jni::sys::jint,
+) {
+    use jni::errors::ThrowRuntimeExAndDefault;
+
+    unowned_env
+        .with_env(|_| -> jni::errors::Result<()> {
+            let slot = OVERLAY_ACTION_EVENT.get_or_init(|| Mutex::new(None));
+            *slot.lock().unwrap() = Some(event);
+            wake_ui();
+            Ok(())
+        })
+        .resolve::<ThrowRuntimeExAndDefault>();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -824,6 +1124,7 @@ mod tests {
             fab.rect[3]
         );
         assert!(rt.find("top-app-bar").is_some());
+        assert!(rt.find("captions-overlay-btn").is_some());
         assert!(rt.find("bottom-nav-bar").is_some());
         assert!(rt.find("captions-scroll").is_some());
         assert!(rt.find("tab-captions").is_some());
@@ -873,6 +1174,9 @@ mod tests {
         );
         assert!(rt.find("settings-scroll").is_some());
         assert!(rt.find("set-theme").is_some());
+        assert!(rt.find("set-overlay-auto").is_some());
+        assert!(rt.find("set-overlay-touch-through").is_some());
+        assert!(rt.find("set-overlay-lines").is_some());
         assert!(rt.find("set-language").is_some());
         assert!(rt.find("run-engine-test").is_some());
     }
@@ -959,6 +1263,7 @@ mod tests {
         assert!(manifest.contains("Theme.DeviceDefault.NoActionBar"));
         assert!(manifest.contains("android.permission.RECORD_AUDIO"));
         assert!(manifest.contains("android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"));
+        assert!(manifest.contains("android.permission.SYSTEM_ALERT_WINDOW"));
         assert!(manifest.contains("com.sankity.santhra.audio.CaptureService"));
         assert!(manifest.contains(r#"android:foregroundServiceType="mediaProjection""#));
     }

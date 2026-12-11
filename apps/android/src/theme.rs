@@ -763,6 +763,12 @@ pub mod icons {
         body: r#"<path d="M6 3.5L10.5 8L6 12.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
     };
 
+    pub static OVERLAY_PIP: Icon = Icon {
+        name: "m3-overlay-pip",
+        view: 16.0,
+        body: r#"<rect x="2" y="3" width="12" height="10" rx="2" stroke="currentColor" stroke-width="1.35" fill="none"/><rect x="7.5" y="7.5" width="4.75" height="3.75" rx="1" fill="currentColor"/>"#,
+    };
+
     pub static SOUND_WAVE: Icon = Icon {
         name: "m3-sound-wave",
         view: 16.0,

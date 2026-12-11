@@ -45,6 +45,7 @@ pub fn settings_screen(s: &State, safe_area: [f32; 4], dark: bool, kit: &Kit) ->
             if let Err(err) = s.settings.save() {
                 s.push_toast(t(l, "error"), Some(format!("{err:#}")), true);
             }
+            s.sync_overlay_style();
         },
         dark,
         kit,
@@ -96,6 +97,7 @@ pub fn settings_screen(s: &State, safe_area: [f32; 4], dark: bool, kit: &Kit) ->
                 .hide_label()
                 .on_change(|s: &mut State, v: f32, settled: bool| {
                     s.settings.caption_font_size = v.round().clamp(14.0, 32.0);
+                    s.sync_overlay_style();
                     if settled {
                         let _ = s.settings.save();
                     }
@@ -140,7 +142,148 @@ pub fn settings_screen(s: &State, safe_area: [f32; 4], dark: bool, kit: &Kit) ->
         kit,
     );
 
-    // 2. Language & Recognition Card
+    // 2. Floating Overlay Card
+    let opacity_pct = (s.settings.overlay_opacity.clamp(0.40, 0.95) * 100.0).round() as u32;
+    let overlay_lines_idx = s.settings.overlay_max_lines.clamp(1, 5) - 1;
+    let mut overlay_body = col().w_full().gap(10.0);
+
+    if !s.overlay_permission {
+        overlay_body = overlay_body.child(
+            Callout::info()
+                .title(t(l, "overlay_permission_title"))
+                .description(t(l, "overlay_permission_desc"))
+                .action(
+                    Button::new(t(l, "grant_permission"))
+                        .variant(ButtonVariant::Neutral)
+                        .control_size(ControlSize::Regular)
+                        .on_press(|s: &mut State| s.request_overlay_permission())
+                        .build(kit)
+                        .key("overlay-grant-btn"),
+                )
+                .build(kit),
+        );
+    }
+
+    overlay_body = overlay_body
+        .child(theme::m3_toggle_row(
+            "set-overlay-visible",
+            t(l, "show_overlay"),
+            Some(t(l, "floating_overlay_desc")),
+            s.overlay_visible,
+            false,
+            |s: &mut State| s.toggle_overlay(),
+            kit,
+        ))
+        .child(el().w_full().h(1.0).fill(kit.c.border_muted))
+        .child(theme::m3_toggle_row(
+            "set-overlay-auto",
+            t(l, "overlay_auto_show"),
+            Some(t(l, "overlay_auto_show_desc")),
+            s.settings.overlay_enabled,
+            false,
+            |s: &mut State| {
+                s.settings.overlay_enabled = !s.settings.overlay_enabled;
+                let l = lang(s);
+                if let Err(err) = s.settings.save() {
+                    s.push_toast(t(l, "error"), Some(format!("{err:#}")), true);
+                }
+            },
+            kit,
+        ))
+        .child(el().w_full().h(1.0).fill(kit.c.border_muted))
+        .child(theme::m3_toggle_row(
+            "set-overlay-touch-through",
+            t(l, "overlay_touch_through"),
+            Some(t(l, "overlay_touch_through_desc")),
+            s.settings.overlay_touch_through,
+            false,
+            |s: &mut State| {
+                s.settings.overlay_touch_through = !s.settings.overlay_touch_through;
+                let l = lang(s);
+                if let Err(err) = s.settings.save() {
+                    s.push_toast(t(l, "error"), Some(format!("{err:#}")), true);
+                }
+                s.sync_overlay_style();
+            },
+            kit,
+        ))
+        .child(el().w_full().h(1.0).fill(kit.c.border_muted))
+        .child(
+            col()
+                .w_full()
+                .gap(8.0)
+                .child(
+                    row()
+                        .w_full()
+                        .center_y()
+                        .child(
+                            text(t(l, "overlay_opacity"))
+                                .font(kit.ty.ui_medium)
+                                .color(kit.c.text_base),
+                        )
+                        .child(spacer())
+                        .child(
+                            text(format!("{opacity_pct}%"))
+                                .font(kit.ty.mono)
+                                .color(kit.c.text_muted),
+                        ),
+                )
+                .child(
+                    Slider::new(
+                        "set-overlay-opacity",
+                        s.settings.overlay_opacity.clamp(0.40, 0.95),
+                    )
+                    .range(0.40..=0.95)
+                    .step(0.05)
+                    .fill()
+                    .label(t(l, "overlay_opacity"))
+                    .hide_label()
+                    .on_change(|s: &mut State, v: f32, settled: bool| {
+                        s.settings.overlay_opacity = v.clamp(0.40, 0.95);
+                        s.sync_overlay_style();
+                        if settled {
+                            let _ = s.settings.save();
+                        }
+                    })
+                    .build(kit),
+                ),
+        )
+        .child(el().w_full().h(1.0).fill(kit.c.border_muted))
+        .child(
+            col()
+                .w_full()
+                .gap(6.0)
+                .child(
+                    text(t(l, "overlay_lines"))
+                        .font(kit.ty.small)
+                        .color(kit.c.text_muted),
+                )
+                .child(theme::m3_segmented(
+                    "set-overlay-lines",
+                    &["1", "2", "3", "4", "5"],
+                    overlay_lines_idx,
+                    |s: &mut State, idx: usize| {
+                        s.settings.overlay_max_lines = (idx + 1).clamp(1, 5);
+                        let l = lang(s);
+                        if let Err(err) = s.settings.save() {
+                            s.push_toast(t(l, "error"), Some(format!("{err:#}")), true);
+                        }
+                        s.sync_overlay_style();
+                    },
+                    dark,
+                    kit,
+                )),
+        );
+
+    let overlay_card = theme::m3_card(
+        Some(t(l, "floating_overlay")),
+        None,
+        None,
+        overlay_body,
+        kit,
+    );
+
+    // 3. Language & Recognition Card
     let lang_index = if s.settings.language == "id" { 1 } else { 0 };
     let lang_seg = theme::m3_segmented(
         "set-language",
@@ -376,6 +519,7 @@ pub fn settings_screen(s: &State, safe_area: [f32; 4], dark: bool, kit: &Kit) ->
                 .pb(28.0)
                 .gap(14.0)
                 .child(appearance_card)
+                .child(overlay_card)
                 .child(recognition_card)
                 .child(diagnostics_card),
         );

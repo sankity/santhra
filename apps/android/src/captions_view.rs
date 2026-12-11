@@ -87,6 +87,25 @@ pub fn captions_screen(s: &State, safe_area: [f32; 4], dark: bool, kit: &Kit) ->
         );
     }
     trailing.push(
+        IconButton::new(&icons::OVERLAY_PIP)
+            .label(if s.overlay_visible {
+                t(l, "hide_overlay")
+            } else {
+                t(l, "show_overlay")
+            })
+            .variant(if s.overlay_visible {
+                IconButtonVariant::Neutral
+            } else {
+                IconButtonVariant::Ghost
+            })
+            .control_size(ControlSize::Large)
+            .on_press(|s: &mut State| {
+                s.toggle_overlay();
+            })
+            .build(kit)
+            .key("captions-overlay-btn"),
+    );
+    trailing.push(
         IconButton::new(&icons::SLIDERS)
             .label(t(l, "display_options"))
             .variant(IconButtonVariant::Ghost)
@@ -427,6 +446,7 @@ pub fn quick_display_sheet(
                 .hide_label()
                 .on_change(|s: &mut State, v: f32, settled: bool| {
                     s.settings.caption_font_size = v.round().clamp(14.0, 32.0);
+                    s.sync_overlay_style();
                     if settled {
                         let _ = s.settings.save();
                     }
@@ -436,9 +456,33 @@ pub fn quick_display_sheet(
 
     let body = col()
         .w_full()
-        .gap(12.0)
+        .gap(10.0)
         .child(size_control)
         .child(el().w_full().h(1.0).fill(kit.c.border_muted))
+        .child(theme::m3_toggle_row(
+            "quick-overlay",
+            t(l, "floating_overlay"),
+            Some(t(l, "floating_overlay_desc")),
+            s.overlay_visible,
+            false,
+            |s: &mut State| {
+                s.toggle_overlay();
+            },
+            kit,
+        ))
+        .child(theme::m3_toggle_row(
+            "quick-touch-through",
+            t(l, "overlay_touch_through"),
+            Some(t(l, "overlay_touch_through_desc")),
+            s.settings.overlay_touch_through,
+            false,
+            |s: &mut State| {
+                s.settings.overlay_touch_through = !s.settings.overlay_touch_through;
+                let _ = s.settings.save();
+                s.sync_overlay_style();
+            },
+            kit,
+        ))
         .child(theme::m3_toggle_row(
             "quick-timestamps",
             t(l, "show_timestamps"),

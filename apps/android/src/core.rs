@@ -203,6 +203,14 @@ fn default_caption_font_size() -> f32 {
     20.0
 }
 
+fn default_overlay_opacity() -> f32 {
+    0.80
+}
+
+fn default_overlay_max_lines() -> usize {
+    2
+}
+
 fn default_true() -> bool {
     true
 }
@@ -222,6 +230,14 @@ pub struct AndroidSettings {
     pub caption_font_size: f32,
     #[serde(default = "default_true")]
     pub show_timestamps: bool,
+    #[serde(default)]
+    pub overlay_enabled: bool,
+    #[serde(default = "default_overlay_opacity")]
+    pub overlay_opacity: f32,
+    #[serde(default = "default_overlay_max_lines")]
+    pub overlay_max_lines: usize,
+    #[serde(default)]
+    pub overlay_touch_through: bool,
 }
 
 impl Default for AndroidSettings {
@@ -235,6 +251,10 @@ impl Default for AndroidSettings {
             ui_theme: UiTheme::System,
             caption_font_size: default_caption_font_size(),
             show_timestamps: true,
+            overlay_enabled: false,
+            overlay_opacity: default_overlay_opacity(),
+            overlay_max_lines: default_overlay_max_lines(),
+            overlay_touch_through: false,
         }
     }
 }
@@ -559,6 +579,10 @@ translation_enabled = true
         assert_eq!(loaded.ui_theme, UiTheme::System);
         assert_eq!(loaded.caption_font_size, 20.0);
         assert!(loaded.show_timestamps);
+        assert!(!loaded.overlay_enabled);
+        assert_eq!(loaded.overlay_opacity, 0.80);
+        assert_eq!(loaded.overlay_max_lines, 2);
+        assert!(!loaded.overlay_touch_through);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

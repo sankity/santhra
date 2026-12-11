@@ -4,6 +4,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
 import com.sankity.santhra.audio.SystemAudio
+import com.sankity.santhra.overlay.CaptionOverlay
 import dev.rune.RuneActivity
 
 /**
@@ -33,14 +34,21 @@ class MainActivity : RuneActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        CaptionOverlay.syncPermission(this)
+    }
+
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == SystemAudio.REQ_CONSENT) {
-            SystemAudio.onConsentResult(resultCode, data, this)
+        when (requestCode) {
+            SystemAudio.REQ_CONSENT -> SystemAudio.onConsentResult(resultCode, data, this)
+            CaptionOverlay.REQ_OVERLAY_PERMISSION -> CaptionOverlay.onPermissionResult(this)
         }
     }
 
     override fun onDestroy() {
+        CaptionOverlay.hide()
         nativeActivityDestroyed()
         super.onDestroy()
     }

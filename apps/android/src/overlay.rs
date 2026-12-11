@@ -1,0 +1,336 @@
+//! Rust-to-Kotlin JNI bridge for Android's native `WindowManager` floating caption overlay
+//! (`com.sankity.santhra.overlay.CaptionOverlay`), plus pure text formatting helpers.
+
+use anyhow::Result;
+use santhra_transcript::CaptionLine;
+
+#[derive(Clone, Debug)]
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub struct OverlayStyle {
+    pub font_size_sp: f32,
+    pub max_lines: usize,
+    pub opacity: f32,
+    pub touch_through: bool,
+    pub dark: bool,
+    pub waiting_text: String,
+}
+
+/// Formats the newest finalized captions plus any active partial into `(primary, secondary, is_partial)`
+/// constrained to at most `max_lines` entries so the floating overlay stays compact and live.
+pub fn format_overlay_lines(
+    finals: &[CaptionLine],
+    partial: &str,
+    partial_translation: Option<&str>,
+    max_lines: usize,
+) -> (String, String, bool) {
+    let limit = max_lines.clamp(1, 5);
+    let partial_trimmed = partial.trim();
+    let has_partial = !partial_trimmed.is_empty();
+    let keep_finals = limit.saturating_sub(usize::from(has_partial));
+    let slice = &finals[finals.len().saturating_sub(keep_finals)..];
+
+    let mut primary_parts: Vec<&str> = Vec::with_capacity(limit);
+    let mut secondary_parts: Vec<&str> = Vec::with_capacity(limit);
+
+    for line in slice {
+        let text = line.text.trim();
+        if !text.is_empty() {
+            primary_parts.push(text);
+        }
+        if let Some(tr) = line.translated_text.as_deref().map(str::trim)
+            && !tr.is_empty()
+        {
+            secondary_parts.push(tr);
+        }
+    }
+
+    if has_partial {
+        primary_parts.push(partial_trimmed);
+        if let Some(tr) = partial_translation.map(str::trim)
+            && !tr.is_empty()
+        {
+            secondary_parts.push(tr);
+        }
+    }
+
+    (
+        primary_parts.join("\n"),
+        secondary_parts.join("\n"),
+        has_partial,
+    )
+}
+
+#[cfg(target_os = "android")]
+mod host {
+    use std::sync::OnceLock;
+
+    use anyhow::{Result, anyhow};
+    use jni::objects::{Global, JClass, JClassLoader, JObject};
+    use jni::refs::LoaderContext;
+    use jni::{Env, JValue, JavaVM, jni_sig, jni_str};
+
+    use super::OverlayStyle;
+
+    const OVERLAY_CLASS: &jni::strings::JNIStr =
+        jni_str!("com.sankity.santhra.overlay.CaptionOverlay");
+
+    struct Host {
+        vm: JavaVM,
+        loader: Global<JClassLoader<'static>>,
+        activity: Global<JObject<'static>>,
+    }
+
+    static HOST: OnceLock<Host> = OnceLock::new();
+
+    pub fn init_host(env: &mut Env, loader: JClassLoader, activity: &JObject) -> Result<()> {
+        let vm = env.get_java_vm()?;
+        let loader = env.new_global_ref(loader)?;
+        let activity = env.new_global_ref(activity)?;
+        let _ = HOST.set(Host {
+            vm,
+            loader,
+            activity,
+        });
+        Ok(())
+    }
+
+    impl Host {
+        fn class<'local>(&self, env: &mut Env<'local>) -> Result<JClass<'local>> {
+            LoaderContext::Loader(&self.loader)
+                .load_class(env, OVERLAY_CLASS, false)
+                .map_err(|err| anyhow!("load {OVERLAY_CLASS}: {err}"))
+        }
+
+        fn with_env<T>(&self, f: impl FnOnce(&mut Env, &Host) -> Result<T>) -> Result<T> {
+            self.vm.attach_current_thread(|env| f(env, self))
+        }
+    }
+
+    pub fn has_permission() -> bool {
+        let Some(host) = HOST.get() else {
+            return false;
+        };
+        host.with_env(|env, host| {
+            let class = host.class(env)?;
+            let granted = env
+                .call_static_method(
+                    class,
+                    jni_str!("hasPermission"),
+                    jni_sig!("(Landroid/content/Context;)Z"),
+                    &[JValue::Object(host.activity.as_obj())],
+                )?
+                .z()
+                .map_err(|err| anyhow!("CaptionOverlay.hasPermission: {err}"))?;
+            Ok(granted)
+        })
+        .unwrap_or(false)
+    }
+
+    pub fn request_permission() -> Result<()> {
+        let host = HOST
+            .get()
+            .ok_or_else(|| anyhow!("android overlay host is not initialized"))?;
+        host.with_env(|env, host| {
+            let class = host.class(env)?;
+            env.call_static_method(
+                class,
+                jni_str!("requestPermission"),
+                jni_sig!("(Landroid/app/Activity;)V"),
+                &[JValue::Object(host.activity.as_obj())],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn show(style: &OverlayStyle) -> Result<()> {
+        let host = HOST
+            .get()
+            .ok_or_else(|| anyhow!("android overlay host is not initialized"))?;
+        host.with_env(|env, host| {
+            let class = host.class(env)?;
+            let waiting = env.new_string(&style.waiting_text)?;
+            env.call_static_method(
+                class,
+                jni_str!("show"),
+                jni_sig!("(Landroid/content/Context;FIFZZLjava/lang/String;)V"),
+                &[
+                    JValue::Object(host.activity.as_obj()),
+                    JValue::Float(style.font_size_sp),
+                    JValue::Int(style.max_lines.clamp(1, 5) as i32),
+                    JValue::Float(style.opacity),
+                    JValue::Bool(style.touch_through),
+                    JValue::Bool(style.dark),
+                    JValue::Object(&waiting),
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn update_style(style: &OverlayStyle) -> Result<()> {
+        let host = HOST
+            .get()
+            .ok_or_else(|| anyhow!("android overlay host is not initialized"))?;
+        host.with_env(|env, host| {
+            let class = host.class(env)?;
+            let waiting = env.new_string(&style.waiting_text)?;
+            env.call_static_method(
+                class,
+                jni_str!("updateStyle"),
+                jni_sig!("(Landroid/content/Context;FIFZZLjava/lang/String;)V"),
+                &[
+                    JValue::Object(host.activity.as_obj()),
+                    JValue::Float(style.font_size_sp),
+                    JValue::Int(style.max_lines.clamp(1, 5) as i32),
+                    JValue::Float(style.opacity),
+                    JValue::Bool(style.touch_through),
+                    JValue::Bool(style.dark),
+                    JValue::Object(&waiting),
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn update_text(primary: &str, secondary: &str, is_partial: bool) {
+        let Some(host) = HOST.get() else {
+            return;
+        };
+        let _ = host.with_env(|env, host| {
+            let class = host.class(env)?;
+            let p = env.new_string(primary)?;
+            let s = env.new_string(secondary)?;
+            env.call_static_method(
+                class,
+                jni_str!("updateText"),
+                jni_sig!("(Ljava/lang/String;Ljava/lang/String;Z)V"),
+                &[
+                    JValue::Object(&p),
+                    JValue::Object(&s),
+                    JValue::Bool(is_partial),
+                ],
+            )?;
+            Ok(())
+        });
+    }
+
+    pub fn hide() {
+        let Some(host) = HOST.get() else {
+            return;
+        };
+        let _ = host.with_env(|env, host| {
+            let class = host.class(env)?;
+            env.call_static_method(class, jni_str!("hide"), jni_sig!("()V"), &[])?;
+            Ok(())
+        });
+    }
+}
+
+#[cfg(target_os = "android")]
+pub use host::{init_host, request_permission};
+
+pub fn has_permission() -> bool {
+    #[cfg(target_os = "android")]
+    {
+        host::has_permission()
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        false
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn request_permission() -> Result<()> {
+    Ok(())
+}
+
+pub fn show(style: &OverlayStyle) -> Result<()> {
+    #[cfg(target_os = "android")]
+    {
+        host::show(style)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = style;
+        Ok(())
+    }
+}
+
+pub fn update_style(style: &OverlayStyle) -> Result<()> {
+    #[cfg(target_os = "android")]
+    {
+        host::update_style(style)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = style;
+        Ok(())
+    }
+}
+
+pub fn update_text(primary: &str, secondary: &str, is_partial: bool) {
+    #[cfg(target_os = "android")]
+    {
+        host::update_text(primary, secondary, is_partial);
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (primary, secondary, is_partial);
+    }
+}
+
+pub fn hide() {
+    #[cfg(target_os = "android")]
+    {
+        host::hide();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use santhra_transcript::{SegmentStatus, TranslationStatus};
+
+    fn line(id: u64, text: &str, tr: Option<&str>) -> CaptionLine {
+        CaptionLine {
+            id,
+            text: text.into(),
+            translated_text: tr.map(str::to_owned),
+            start_ms: id * 1000,
+            end_ms: Some((id + 1) * 1000),
+            status: SegmentStatus::Final,
+            confidence: None,
+            translation_status: if tr.is_some() {
+                TranslationStatus::Completed
+            } else {
+                TranslationStatus::NotRequested
+            },
+        }
+    }
+
+    #[test]
+    fn format_overlay_lines_respects_max_lines_and_partial() {
+        let finals = vec![
+            line(1, "First line", Some("Baris pertama")),
+            line(2, "Second line", Some("Baris kedua")),
+            line(3, "Third line", Some("Baris ketiga")),
+        ];
+
+        let (p, s, is_partial) = format_overlay_lines(&finals, "", None, 2);
+        assert!(!is_partial);
+        assert_eq!(p, "Second line\nThird line");
+        assert_eq!(s, "Baris kedua\nBaris ketiga");
+
+        let (p, s, is_partial) =
+            format_overlay_lines(&finals, "Speaking now", Some("Berbicara"), 2);
+        assert!(is_partial);
+        assert_eq!(p, "Third line\nSpeaking now");
+        assert_eq!(s, "Baris ketiga\nBerbicara");
+
+        let (p, s, is_partial) = format_overlay_lines(&finals, "Only live", None, 1);
+        assert!(is_partial);
+        assert_eq!(p, "Only live");
+        assert_eq!(s, "");
+    }
+}
