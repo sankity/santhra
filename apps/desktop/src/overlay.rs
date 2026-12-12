@@ -422,10 +422,7 @@ pub(crate) fn highlight_metrics(font_size: f32) -> (f32, f32, f32) {
     (pad, vpad, radius)
 }
 
-pub(crate) fn caption_text_style(
-    base: rune::TextStyle,
-    style: OverlayStyle,
-) -> rune::TextStyle {
+pub(crate) fn caption_text_style(base: rune::TextStyle, style: OverlayStyle) -> rune::TextStyle {
     match style {
         OverlayStyle::Card => base,
         OverlayStyle::TextHighlight => {
@@ -727,7 +724,8 @@ mod tests {
             settings,
             |settings: &Settings, _| {
                 let sample = "Hello highlighted captions";
-                let font = caption_text_style(rune::TextStyle::new(12.0, 500.0), settings.overlay_style);
+                let font =
+                    caption_text_style(rune::TextStyle::new(12.0, 500.0), settings.overlay_style);
                 let caption_el = apply_text_highlight(
                     text(sample)
                         .wrap_anywhere()

@@ -241,7 +241,11 @@ pub fn settings_screen(s: &State, safe_area: [f32; 4], dark: bool, kit: &Kit) ->
 
     if is_highlight {
         let mut swatches = row().w_full().gap(8.0).flex_wrap().center_y();
-        let active_hex = s.settings.overlay_highlight_color.trim().to_ascii_uppercase();
+        let active_hex = s
+            .settings
+            .overlay_highlight_color
+            .trim()
+            .to_ascii_uppercase();
         for (name, hex) in OVERLAY_HIGHLIGHT_SWATCHES {
             let selected = active_hex == hex;
             let fill = rune::color::hex(hex).unwrap_or(Color::BLACK);

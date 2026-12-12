@@ -664,8 +664,14 @@ translation_enabled = true
         settings.save_to(&path).unwrap();
 
         let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.contains("overlay_style = \"text_highlight\""), "{text}");
-        assert!(text.contains("overlay_highlight_color = \"#0B1B33\""), "{text}");
+        assert!(
+            text.contains("overlay_style = \"text_highlight\""),
+            "{text}"
+        );
+        assert!(
+            text.contains("overlay_highlight_color = \"#0B1B33\""),
+            "{text}"
+        );
 
         let loaded = AndroidSettings::load_from(&path).unwrap();
         assert_eq!(loaded.overlay_style, OverlayBackdrop::TextHighlight);

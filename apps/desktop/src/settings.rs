@@ -1027,7 +1027,10 @@ model_id = "does-not-exist"
         assert_eq!(reloaded.highlight_color, "#0B1B33FF");
         assert!((reloaded.highlight_opacity - 0.9).abs() < 1e-6);
         let text = fs::read_to_string(&path).unwrap();
-        assert!(text.contains("overlay_style = \"text_highlight\""), "{text}");
+        assert!(
+            text.contains("overlay_style = \"text_highlight\""),
+            "{text}"
+        );
         assert!(text.contains("highlight_color = \"#0B1B33FF\""), "{text}");
         let _ = fs::remove_dir_all(dir);
     }
