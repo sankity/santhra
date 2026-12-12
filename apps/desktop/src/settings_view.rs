@@ -93,9 +93,7 @@ pub(crate) fn recognition_body(
     let target = pending
         .or(active)
         .unwrap_or_else(|| santhra_models::default_for(Language::English));
-    let installed = model_dir(target.id)
-        .map(|dir| santhra_models::files_present(target, &dir))
-        .unwrap_or(false);
+    let installed = shared.is_model_installed(target);
     let download = { shared.download.lock().unwrap().clone() };
     let (badge, variant, status, progress) = match &download {
         DownloadStatus::Running {
@@ -167,7 +165,7 @@ pub(crate) fn recognition_body(
         .map(|item| item.label)
         .unwrap_or(crate::i18n::t!("legacy_folder"));
     let needs_activate = pending.is_some_and(|item| Some(item.id) != active.map(|a| a.id));
-    let device = santhra_models::probe();
+    let device = shared.device_resources();
     let budget_mb = device.model_budget_mb().max(1);
     let ram_ratio = (target.ram_mb as f32 / budget_mb as f32).clamp(0.0, 1.0);
     let too_heavy = santhra_models::fit(target, &device) == santhra_models::Fit::TooHeavy;
@@ -453,7 +451,8 @@ pub(crate) fn recognition_body(
         None => crate::i18n::t!("preset_desc_custom"),
     };
     let preset_language = effective_language(s, settings);
-    let preset_installed = preset.and_then(|preset| preset.installed_model_for(preset_language));
+    let preset_installed =
+        preset.is_some_and(|preset| shared.is_preset_installed(preset, preset_language));
     let preset_model = preset.map(|preset| preset.model_for(preset_language));
 
     let mut choose_content = col()
@@ -508,7 +507,7 @@ pub(crate) fn recognition_body(
             kit,
         ));
     if let Some(model) = preset_model
-        && preset_installed.is_none()
+        && !preset_installed
         && target.id != model.id
     {
         choose_content = choose_content
@@ -576,8 +575,8 @@ pub(crate) fn recognition_body(
                 .build(kit),
             kit,
         ));
-        choose_content = match santhra_models::installed_lid_model() {
-            Some((lid, _)) => choose_content.child(
+        choose_content = match shared.installed_lid_model() {
+            Some(lid) => choose_content.child(
                 text(crate::i18n::tf!("lid_uses", &[("model", &lid.label)]))
                     .wrap()
                     .font(kit.ty.small)
@@ -619,7 +618,8 @@ pub(crate) fn recognition_body(
         kit,
     );
 
-    let vad_installed = santhra_models::installed_vad_model().is_some();
+    let vad_installed =
+        entry(santhra_models::VAD_MODEL_ID).is_some_and(|model| shared.is_model_installed(model));
     let streaming = target.kind.is_streaming();
     let mut vad_inner = col()
         .w_full()
@@ -730,9 +730,7 @@ pub(crate) fn recognition_body(
         .map(|item| ComboboxOption::new(item.id, item.label))
         .collect();
     let translation_entry = translation_model(s);
-    let translation_installed = model_dir(translation_entry.id)
-        .map(|dir| santhra_models::files_present(translation_entry, &dir))
-        .unwrap_or(false);
+    let translation_installed = shared.is_model_installed(translation_entry);
     let translation_picker = Combobox::new(
         "translation-model",
         &s.translation_combo,
@@ -1109,14 +1107,7 @@ pub(crate) fn appearance_body(
     })
     .build(kit, overlays);
 
-    let text_swatches: Vec<Hsv> = [
-        "#ffffff", "#e5e5e5", "#fde047", "#fb923c", "#f87171", "#4ade80",
-    ]
-    .iter()
-    .filter_map(|&c| Hsv::from_hex(c))
-    .collect();
-
-    let text_color_popover = Popover::new("text-color")
+    let mut text_color_popover = Popover::new("text-color")
         .trigger(color_trigger(s.text_hsv, kit, |s: &mut State| {
             s.text_picker_open = !s.text_picker_open;
             s.bg_picker_open = false;
@@ -1128,8 +1119,15 @@ pub(crate) fn appearance_body(
         .on_close(|s: &mut State| {
             s.text_picker_open = false;
             Shared::get().save_settings();
-        })
-        .child(
+        });
+    if s.text_picker_open {
+        let text_swatches: Vec<Hsv> = [
+            "#ffffff", "#e5e5e5", "#fde047", "#fb923c", "#f87171", "#4ade80",
+        ]
+        .iter()
+        .filter_map(|&c| Hsv::from_hex(c))
+        .collect();
+        text_color_popover = text_color_popover.child(
             ColorPicker::new(s.text_hsv)
                 .label(crate::i18n::t!("text_colour"))
                 .swatches(text_swatches)
@@ -1141,18 +1139,11 @@ pub(crate) fn appearance_body(
                     shared.publish();
                 })
                 .build(kit),
-        )
-        .build(kit, overlays);
+        );
+    }
+    let text_color_popover = text_color_popover.build(kit, overlays);
 
-    let bg_swatches: Vec<Hsv> = BACKGROUND_PRESETS
-        .iter()
-        .filter_map(|(_, hex)| {
-            let raw = hex.trim_start_matches('#');
-            Hsv::from_hex(&format!("#{}", &raw[..raw.len().min(6)]))
-        })
-        .collect();
-
-    let bg_color_popover = Popover::new("bg-color")
+    let mut bg_color_popover = Popover::new("bg-color")
         .trigger(color_trigger(s.bg_hsv, kit, |s: &mut State| {
             s.bg_picker_open = !s.bg_picker_open;
             s.text_picker_open = false;
@@ -1164,8 +1155,16 @@ pub(crate) fn appearance_body(
         .on_close(|s: &mut State| {
             s.bg_picker_open = false;
             Shared::get().save_settings();
-        })
-        .child(
+        });
+    if s.bg_picker_open {
+        let bg_swatches: Vec<Hsv> = BACKGROUND_PRESETS
+            .iter()
+            .filter_map(|(_, hex)| {
+                let raw = hex.trim_start_matches('#');
+                Hsv::from_hex(&format!("#{}", &raw[..raw.len().min(6)]))
+            })
+            .collect();
+        bg_color_popover = bg_color_popover.child(
             ColorPicker::new(s.bg_hsv)
                 .label(crate::i18n::t!("background_colour"))
                 .swatches(bg_swatches)
@@ -1177,18 +1176,11 @@ pub(crate) fn appearance_body(
                     shared.publish();
                 })
                 .build(kit),
-        )
-        .build(kit, overlays);
+        );
+    }
+    let bg_color_popover = bg_color_popover.build(kit, overlays);
 
-    let highlight_swatches: Vec<Hsv> = HIGHLIGHT_PRESETS
-        .iter()
-        .filter_map(|(_, hex)| {
-            let raw = hex.trim_start_matches('#');
-            Hsv::from_hex(&format!("#{}", &raw[..raw.len().min(6)]))
-        })
-        .collect();
-
-    let highlight_color_popover = Popover::new("highlight-color")
+    let mut highlight_color_popover = Popover::new("highlight-color")
         .trigger(color_trigger(s.highlight_hsv, kit, |s: &mut State| {
             s.highlight_picker_open = !s.highlight_picker_open;
             s.text_picker_open = false;
@@ -1200,8 +1192,16 @@ pub(crate) fn appearance_body(
         .on_close(|s: &mut State| {
             s.highlight_picker_open = false;
             Shared::get().save_settings();
-        })
-        .child(
+        });
+    if s.highlight_picker_open {
+        let highlight_swatches: Vec<Hsv> = HIGHLIGHT_PRESETS
+            .iter()
+            .filter_map(|(_, hex)| {
+                let raw = hex.trim_start_matches('#');
+                Hsv::from_hex(&format!("#{}", &raw[..raw.len().min(6)]))
+            })
+            .collect();
+        highlight_color_popover = highlight_color_popover.child(
             ColorPicker::new(s.highlight_hsv)
                 .label(crate::i18n::t!("highlight_colour"))
                 .swatches(highlight_swatches)
@@ -1213,8 +1213,9 @@ pub(crate) fn appearance_body(
                     shared.publish();
                 })
                 .build(kit),
-        )
-        .build(kit, overlays);
+        );
+    }
+    let highlight_color_popover = highlight_color_popover.build(kit, overlays);
 
     let interface_card = theme::surface_card(
         Some(crate::i18n::t!("interface_title")),
@@ -2136,12 +2137,12 @@ fn download_translation(s: &mut State) {
 
 fn uninstall_translation(s: &mut State) {
     let id = translation_model(s).id;
+    let shared = Shared::get();
     if let Err(err) = santhra_models::uninstall_model(id) {
-        let shared = Shared::get();
         *shared.download.lock().unwrap() = DownloadStatus::Failed(format!("{err:#}"));
-        shared.publish();
     }
-    let _ = s;
+    shared.invalidate_model_presence();
+    shared.publish();
 }
 
 fn cancel_download_clicked(_s: &mut State) {

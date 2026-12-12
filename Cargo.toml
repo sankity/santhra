@@ -15,6 +15,11 @@ edition = "2024"
 license = "GPL-3.0-or-later"
 version = "0.1.0"
 
+# Optimize external rendering/UI/text/audio dependencies in dev builds while keeping
+# workspace crates unoptimized for fast incremental rebuilds.
+[profile.dev.package."*"]
+opt-level = 2
+
 # Rune is pre-release: pin one rev for the crate and every patch it needs.
 # Cargo does not inherit a dependency's [patch] table. Mirror upstream's patch set
 # at 89c91cd: accesskit patches were dropped upstream (vendored as rune-accesskit-*).

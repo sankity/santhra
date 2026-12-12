@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -47,17 +48,28 @@ pub struct AdvancedDisclosure {
     pub licences: bool,
 }
 
+#[derive(Default)]
+pub struct ModelPresenceCache {
+    files: HashMap<&'static str, bool>,
+    lid: Option<Option<&'static santhra_models::ModelEntry>>,
+    preset_installed: HashMap<(&'static str, String), bool>,
+}
+
 pub struct Shared {
     pub settings: Mutex<Settings>,
     pub download: Mutex<DownloadStatus>,
     pub download_cancel: Arc<AtomicBool>,
     pub snapshot: Mutex<CaptionSnapshot>,
     pub revision: AtomicUsize,
+    pub overlay_revision: AtomicUsize,
     pub wakers: Mutex<Vec<(&'static str, Waker)>>,
     pub overlay: Mutex<Option<rune::OverlayHandle<State>>>,
     pub overlay_status: Mutex<crate::overlay::Status>,
     pub displays: Mutex<Vec<rune::Display>>,
+    pub displays_refreshed_at: Mutex<Option<Instant>>,
     pub overlay_area: Mutex<Option<(f32, f32)>>,
+    pub model_presence: Mutex<ModelPresenceCache>,
+    pub device_resources: OnceLock<santhra_models::DeviceResources>,
     pub targets: Mutex<Option<Vec<santhra_runtime::AudioSourceInfo>>>,
     pub source_notices: Mutex<Vec<String>>,
     pub sources_loading: AtomicBool,
@@ -94,11 +106,15 @@ impl Shared {
                 download_cancel: Arc::new(AtomicBool::new(false)),
                 snapshot: Mutex::new(CaptionSnapshot::default()),
                 revision: AtomicUsize::new(0),
+                overlay_revision: AtomicUsize::new(0),
                 wakers: Mutex::new(Vec::new()),
                 overlay: Mutex::new(None),
                 overlay_status: Mutex::new(crate::overlay::Status::default()),
                 displays: Mutex::new(Vec::new()),
+                displays_refreshed_at: Mutex::new(None),
                 overlay_area: Mutex::new(None),
+                model_presence: Mutex::new(ModelPresenceCache::default()),
+                device_resources: OnceLock::new(),
                 targets: Mutex::new(None),
                 source_notices: Mutex::new(Vec::new()),
                 sources_loading: AtomicBool::new(false),
@@ -146,10 +162,24 @@ impl Shared {
         }
     }
 
+    pub fn wake_overlay(&self) {
+        for (id, waker) in self.wakers.lock().unwrap().iter() {
+            if *id == "overlay" {
+                waker();
+            }
+        }
+    }
+
     pub fn publish(&self) {
         self.revision.fetch_add(1, Ordering::Release);
         *self.repaint_until.lock().unwrap() = Some(Instant::now() + REPAINT_BURST);
         self.wake();
+    }
+
+    /// Repaints only the floating overlay without waking or rebuilding the main window.
+    pub fn publish_overlay(&self) {
+        self.overlay_revision.fetch_add(1, Ordering::Release);
+        self.wake_overlay();
     }
 
     pub fn settings(&self) -> Settings {
@@ -159,6 +189,7 @@ impl Shared {
     pub fn set_displays(&self, displays: Vec<rune::Display>) {
         if !displays.is_empty() {
             *self.displays.lock().unwrap() = displays;
+            *self.displays_refreshed_at.lock().unwrap() = Some(Instant::now());
         }
     }
 
@@ -171,6 +202,7 @@ impl Shared {
         let queried = rune::displays();
         if !queried.is_empty() {
             *self.displays.lock().unwrap() = queried.clone();
+            *self.displays_refreshed_at.lock().unwrap() = Some(Instant::now());
         }
         queried
     }
@@ -181,9 +213,91 @@ impl Shared {
         let queried = rune::displays();
         if !queried.is_empty() {
             *self.displays.lock().unwrap() = queried.clone();
+            *self.displays_refreshed_at.lock().unwrap() = Some(Instant::now());
             return queried;
         }
         self.displays.lock().unwrap().clone()
+    }
+
+    /// Returns cached displays when freshly queried within `max_age`, avoiding repeated Wayland
+    /// `wl_output` roundtrips when dragging the overlay repeatedly.
+    pub fn refresh_displays_if_stale(&self, max_age: Duration) -> Vec<rune::Display> {
+        let fresh = self
+            .displays_refreshed_at
+            .lock()
+            .unwrap()
+            .is_some_and(|at| at.elapsed() < max_age);
+        if fresh {
+            let cached = self.displays.lock().unwrap().clone();
+            if !cached.is_empty() {
+                return cached;
+            }
+        }
+        self.refresh_displays()
+    }
+
+    /// Cached device RAM/CPU probe (read once per process instead of every UI frame).
+    pub fn device_resources(&self) -> santhra_models::DeviceResources {
+        *self.device_resources.get_or_init(santhra_models::probe)
+    }
+
+    /// Cached `files_present` check for a model entry, invalidated on downloads, uninstalls,
+    /// refreshes, or entering Recognition settings.
+    pub fn is_model_installed(&self, entry: &'static santhra_models::ModelEntry) -> bool {
+        if let Some(&installed) = self.model_presence.lock().unwrap().files.get(entry.id) {
+            return installed;
+        }
+        let installed = santhra_models::model_dir(entry.id)
+            .map(|dir| santhra_models::files_present(entry, &dir))
+            .unwrap_or(false);
+        self.model_presence
+            .lock()
+            .unwrap()
+            .files
+            .insert(entry.id, installed);
+        installed
+    }
+
+    /// Cached installed LID model check.
+    pub fn installed_lid_model(&self) -> Option<&'static santhra_models::ModelEntry> {
+        if let Some(cached) = self.model_presence.lock().unwrap().lid {
+            return cached;
+        }
+        let found = santhra_models::installed_lid_model().map(|(model, _)| model);
+        self.model_presence.lock().unwrap().lid = Some(found);
+        found
+    }
+
+    /// Cached check for whether a recognition preset has an installed model for `language`.
+    pub fn is_preset_installed(
+        &self,
+        preset: santhra_runtime::RecognitionPreset,
+        language: &str,
+    ) -> bool {
+        let key = (preset.as_str(), language.to_owned());
+        if let Some(&installed) = self
+            .model_presence
+            .lock()
+            .unwrap()
+            .preset_installed
+            .get(&key)
+        {
+            return installed;
+        }
+        let installed = preset.installed_model_for(language).is_some();
+        self.model_presence
+            .lock()
+            .unwrap()
+            .preset_installed
+            .insert(key, installed);
+        installed
+    }
+
+    pub fn invalidate_model_presence(&self) {
+        let mut cache = self.model_presence.lock().unwrap();
+        cache.files.clear();
+        cache.lid = None;
+        cache.preset_installed.clear();
     }
 
     pub fn overlay_area(&self) -> Option<(f32, f32)> {
@@ -269,6 +383,7 @@ pub fn section_from_name(name: Option<&str>) -> Section {
 /// Switches section, refreshing the data that section loads on open.
 pub fn go_to_section(s: &mut State, section: Section) {
     if section == Section::Recognition {
+        Shared::get().invalidate_model_presence();
         refresh_sources();
     }
     if section == Section::History {
@@ -282,6 +397,7 @@ pub struct State {
     pub section: Section,
     pub pending_model: Option<&'static str>,
     pub seen: usize,
+    pub seen_overlay: usize,
     pub session: Option<Session>,
     pub session_started_at: Option<Instant>,
     pub status: String,
@@ -356,6 +472,7 @@ impl State {
             section: section_from_name(settings.last_section.as_deref()),
             pending_model: None,
             seen: 0,
+            seen_overlay: 0,
             session: None,
             session_started_at: None,
             status: crate::i18n::t!("idle").into(),
@@ -445,6 +562,16 @@ fn seen_revision(s: &mut State) -> bool {
     let revision = Shared::get().revision.load(Ordering::Acquire);
     let changed = revision != s.seen;
     s.seen = revision;
+    changed
+}
+
+fn seen_overlay_revision(s: &mut State) -> bool {
+    let shared = Shared::get();
+    let revision = shared.revision.load(Ordering::Acquire);
+    let overlay_rev = shared.overlay_revision.load(Ordering::Acquire);
+    let changed = revision != s.seen || overlay_rev != s.seen_overlay;
+    s.seen = revision;
+    s.seen_overlay = overlay_rev;
     changed
 }
 
@@ -603,7 +730,7 @@ pub fn poll_readonly(s: &mut State, _: f64, tx: &mut rune::Tx) -> bool {
     if repainting || shared.running.load(Ordering::Relaxed) {
         tx.wake_after(Duration::from_millis(100));
     }
-    let changed = seen_revision(s);
+    let changed = seen_overlay_revision(s);
     if changed {
         tx.instant();
     }
@@ -707,6 +834,7 @@ pub fn refresh_sources() {
 
 pub fn refresh_model(s: &mut State) {
     let shared = Shared::get();
+    shared.invalidate_model_presence();
     let settings = shared.settings();
     let ok = model_ready(&settings);
     shared.model_ok.store(ok, Ordering::Relaxed);
@@ -734,34 +862,34 @@ pub fn view_main(s: &State, cx: &mut Cx<State>) -> El {
             s,
             shared,
             &settings,
-            &kit,
+            kit,
             &mut overlays,
             narrow,
             compact_stage,
             dark,
         ),
-        Section::History => crate::history_view::history_body(s, &kit, &mut overlays, narrow),
+        Section::History => crate::history_view::history_body(s, kit, &mut overlays, narrow),
         Section::Recognition => {
-            crate::settings_view::recognition_body(s, &settings, &kit, &mut overlays, narrow, dark)
+            crate::settings_view::recognition_body(s, &settings, kit, &mut overlays, narrow, dark)
         }
         Section::Appearance => {
-            crate::settings_view::appearance_body(s, &settings, &kit, &mut overlays, narrow, dark)
+            crate::settings_view::appearance_body(s, &settings, kit, &mut overlays, narrow, dark)
         }
-        Section::About => crate::settings_view::about_body(s, &kit, dark),
+        Section::About => crate::settings_view::about_body(s, kit, dark),
     };
 
     let has_inspector = matches!(s.section, Section::Captions | Section::History);
     let toolbar = header(
         s,
         &settings,
-        &kit,
+        kit,
         running,
         failed,
         has_inspector,
         narrow,
         dark,
     );
-    let sidebar_el = sidebar(s, &kit, &settings, running, model_ok, dark);
+    let sidebar_el = sidebar(s, kit, &settings, running, model_ok, dark);
 
     let mut split = SplitView::new(content)
         .sidebar(
@@ -778,15 +906,10 @@ pub fn view_main(s: &State, cx: &mut Cx<State>) -> El {
 
     if has_inspector {
         let inspector_el = match s.section {
-            Section::Captions => crate::captions_view::live_inspector(
-                s,
-                shared,
-                &settings,
-                &kit,
-                &mut overlays,
-                dark,
-            ),
-            Section::History => crate::history_view::history_inspector(s, &kit),
+            Section::Captions => {
+                crate::captions_view::live_inspector(s, shared, &settings, kit, &mut overlays, dark)
+            }
+            Section::History => crate::history_view::history_inspector(s, kit),
             _ => el(),
         };
         split = split.inspector(
@@ -803,13 +926,13 @@ pub fn view_main(s: &State, cx: &mut Cx<State>) -> El {
                     Toast::new(format!("app-toast-{id}"), title.clone())
                         .description(desc.clone())
                         .on_close(|s: &mut State| s.toast = None)
-                        .build(&kit),
+                        .build(kit),
                 )
-                .build(&kit),
+                .build(kit),
         );
     }
 
-    root(split.build(&kit), overlays).on_layout_tx(|s: &mut State, r, _tx| {
+    root(split.build(kit), overlays).on_layout_tx(|s: &mut State, r, _tx| {
         if r.len() > 3 {
             s.last_window_size = [r[2], r[3]];
         }
@@ -1218,6 +1341,7 @@ pub fn start_download(id: &str) {
         });
         let status = match result {
             Ok(()) => {
+                shared.invalidate_model_presence();
                 let settings = shared.settings();
                 let ok = model_ready(&settings);
                 shared.model_ok.store(ok, Ordering::Relaxed);

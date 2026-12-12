@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use rune::{
     Align, Availability, Cx, DisplayTarget, Drag, El, KeyPolicy, OverlayCapabilities, OverlayInput,
     OverlayOptions, OverlayPlacement, OverlaySpec, OverlaySupport, Phase, ScreenEdge, ScrollSpec,
@@ -554,7 +556,7 @@ fn on_move_drag(_: &mut State, d: &mut Drag, _: &mut Tx) {
     let size = (settings.overlay_width, settings.overlay_height);
     match d.phase {
         Phase::Down => {
-            let displays = shared.refresh_displays();
+            let displays = shared.refresh_displays_if_stale(Duration::from_secs(5));
             let Some(current_idx) =
                 active_display_index(&settings, &displays, shared.overlay_area())
             else {
@@ -599,8 +601,17 @@ fn on_move_drag(_: &mut State, d: &mut Drag, _: &mut Tx) {
                 return;
             }
             let (x, y) = moved_origin((start_x, start_y), (d.dx, d.dy), size, area);
-            shared.settings.lock().unwrap().overlay_pos = Some([x, y]);
-            shared.publish();
+            let became_custom = {
+                let mut lock = shared.settings.lock().unwrap();
+                let was_none = lock.overlay_pos.is_none();
+                lock.overlay_pos = Some([x, y]);
+                was_none
+            };
+            if became_custom {
+                shared.publish();
+            } else {
+                shared.publish_overlay();
+            }
         }
         Phase::Up => {
             if d.data > 0.5 {
@@ -652,7 +663,7 @@ fn on_resize_drag(_: &mut State, d: &mut Drag, _: &mut Tx) {
                 settings.overlay_height = height;
                 settings.overlay_pos = Some([x, y]);
             }
-            shared.publish();
+            shared.publish_overlay();
         }
         Phase::Up => {
             if d.cancelled() {

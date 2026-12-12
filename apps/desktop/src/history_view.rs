@@ -1352,7 +1352,7 @@ fn transcript_body(s: &State, kit: &Kit, overlays: &mut Vec<El>, narrow: bool) -
                         .control_size(ControlSize::Small)
                         .label("Bookmark")
                         .on_press(move |s: &mut State| toggle_bookmark(s, id))
-                        .build(&kit)
+                        .build(kit)
                 };
                 let edit_text = seg.source_text.clone();
                 let edit_button = IconButton::new(&icons::PENCIL)
@@ -1362,7 +1362,7 @@ fn transcript_body(s: &State, kit: &Kit, overlays: &mut Vec<El>, narrow: bool) -
                     .on_press(move |s: &mut State| {
                         s.history.editing = Some((id, TextEdit::new(edit_text.clone())));
                     })
-                    .build(&kit);
+                    .build(kit);
                 let copy_text = seg.source_text.clone();
                 let copy_button = IconButton::new(&glyphs::COPY)
                     .variant(IconButtonVariant::GhostMuted)
@@ -1371,7 +1371,7 @@ fn transcript_body(s: &State, kit: &Kit, overlays: &mut Vec<El>, narrow: bool) -
                     .on_press(move |_: &mut State, tx: &mut Tx| {
                         tx.copy(copy_text.clone());
                     })
-                    .build(&kit);
+                    .build(kit);
 
                 let editor = if editing {
                     col()
@@ -1391,7 +1391,7 @@ fn transcript_body(s: &State, kit: &Kit, overlays: &mut Vec<El>, narrow: bool) -
                                 .on_edit(|s: &mut State| {
                                     &mut s.history.editing.as_mut().expect("editing").1
                                 })
-                                .build(&kit),
+                                .build(kit),
                         )
                 } else {
                     text(seg.source_text.clone())
@@ -1422,7 +1422,7 @@ fn transcript_body(s: &State, kit: &Kit, overlays: &mut Vec<El>, narrow: bool) -
                         .label("Select segment")
                         .hide_label()
                         .on_toggle(move |s: &mut State| toggle_selection(s, id))
-                        .build(&kit);
+                        .build(kit);
                     seg_row = seg_row.child(checkbox);
                 }
 

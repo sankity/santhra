@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 use rune::{Color, ColorScheme, El, Icon, col, el, row, spacer, text};
 use rune_kit::{Kit, PopupBackdrop, Switch};
 use serde::{Deserialize, Serialize};
@@ -48,12 +50,18 @@ pub fn resolve_dark(theme: UiTheme, system_dark: bool) -> bool {
     }
 }
 
-/// Builds Santhra's Modern Minimalist `Kit` for the resolved appearance, anchored on
+/// Returns Santhra's cached Modern Minimalist `Kit` for the resolved appearance, anchored on
 /// `rune-theme-opencode`'s WCAG-calibrated tokens with frosted popups and crisp spacing.
-pub fn kit(dark: bool) -> Kit {
-    let mut k = rune_theme_opencode::kit(dark).clone();
-    k.metrics.popup_backdrop = Some(PopupBackdrop::frosted(18.0, if dark { 0.86 } else { 0.92 }));
-    k
+pub fn kit(dark: bool) -> &'static Kit {
+    static DARK: OnceLock<Kit> = OnceLock::new();
+    static LIGHT: OnceLock<Kit> = OnceLock::new();
+    let slot = if dark { &DARK } else { &LIGHT };
+    slot.get_or_init(|| {
+        let mut k = rune_theme_opencode::kit(dark).clone();
+        k.metrics.popup_backdrop =
+            Some(PopupBackdrop::frosted(18.0, if dark { 0.86 } else { 0.92 }));
+        k
+    })
 }
 
 /// Semantic accent for live recording indicator dots and active partial-caption accents.
