@@ -13,8 +13,10 @@ pub enum Kind {
 /// linear resampler is enough; the phase is carried across packets to avoid
 /// clicks at buffer boundaries.
 pub struct Converter {
+    #[cfg_attr(target_os = "android", allow(dead_code))]
     channels: usize,
     ratio: f64,
+    #[cfg_attr(target_os = "android", allow(dead_code))]
     kind: Kind,
     pos: f64,
     prev: f32,
@@ -44,6 +46,7 @@ impl Converter {
         self.push_mono(&vec![0.0; frames])
     }
 
+    #[cfg_attr(target_os = "android", allow(dead_code))]
     pub fn push(&mut self, bytes: &[u8]) -> Vec<f32> {
         let mono: Vec<f32> = match self.kind {
             Kind::F32 => bytes

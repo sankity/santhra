@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod app;
 mod captions_view;
 mod history_view;
@@ -17,8 +19,11 @@ use rune_kit::shell::is_sidebar_toggle;
 use app::{Shared, State};
 
 fn main() {
-    rune::set_app_id("santhra");
-    let _ = rune_notify::register(&rune_notify::Identity::new("santhra", "Santhra"));
+    rune::set_app_id("com.sankity.santhra");
+    let _ = rune_notify::register(&rune_notify::Identity::new(
+        "com.sankity.santhra",
+        "Santhra",
+    ));
     rune_notify::on_click(|_| {
         let window = Shared::get().main_window.lock().unwrap().clone();
         if let Some(window) = window {

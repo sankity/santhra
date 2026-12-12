@@ -9,9 +9,13 @@ use crate::domain::{
 };
 use anyhow::{Context, Result, bail};
 use rusqlite::types::Value;
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params, params_from_iter};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, TransactionBehavior, params, params_from_iter,
+};
 
 const SCHEMA_VERSION: i64 = 3;
+/// Permanent SQLite `PRAGMA application_id` ("SNTH" in ASCII).
+const APPLICATION_ID: i32 = 0x534E_5448;
 
 const SCHEMA_V1: &str = "
 CREATE TABLE sessions (
@@ -193,19 +197,18 @@ impl Storage {
             .truncate(false)
             .open(path)?;
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
-        }
+        enforce_private_permissions(path)?;
 
-        let conn = Connection::open(path)?;
+        let mut conn = Connection::open(path)?;
         conn.execute_batch(
             "PRAGMA busy_timeout=5000;
              PRAGMA journal_mode=WAL;
              PRAGMA synchronous=NORMAL;
              PRAGMA foreign_keys=ON;",
         )?;
-        migrate(&conn)?;
+        migrate(&mut conn)?;
+        #[cfg(unix)]
+        enforce_private_sidecar_permissions(path);
 
         let (tx, rx) = mpsc::channel();
         let writer = thread::Builder::new()
@@ -450,28 +453,57 @@ impl Drop for Storage {
     }
 }
 
-fn migrate(conn: &Connection) -> Result<()> {
-    let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    match version {
-        0 => {
-            conn.execute_batch(SCHEMA_V1).context("create schema v1")?;
-            conn.execute_batch(SCHEMA_V2).context("create schema v2")?;
-            conn.execute_batch(SCHEMA_V3).context("create schema v3")?;
+#[cfg(unix)]
+fn enforce_private_permissions(path: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+        .with_context(|| format!("set 0600 permissions on {}", path.display()))
+}
+
+#[cfg(unix)]
+fn enforce_private_sidecar_permissions(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    for suffix in ["-wal", "-shm"] {
+        let mut os = path.as_os_str().to_os_string();
+        os.push(suffix);
+        let sidecar = PathBuf::from(os);
+        if sidecar.exists() {
+            let _ = fs::set_permissions(&sidecar, fs::Permissions::from_mode(0o600));
         }
-        1 => {
-            conn.execute_batch(SCHEMA_V2)
+    }
+}
+
+fn migrate(conn: &mut Connection) -> Result<()> {
+    let app_id: i32 = conn.pragma_query_value(None, "application_id", |row| row.get(0))?;
+    if app_id != 0 && app_id != APPLICATION_ID {
+        bail!(
+            "database application_id 0x{app_id:08X} does not belong to Santhra (expected 0x{APPLICATION_ID:08X})"
+        );
+    }
+
+    let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if version > SCHEMA_VERSION {
+        bail!("database schema v{version} is newer than this build (v{SCHEMA_VERSION})");
+    }
+
+    if version < SCHEMA_VERSION || app_id == 0 {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if version < 1 {
+            tx.execute_batch(SCHEMA_V1).context("create schema v1")?;
+        }
+        if version < 2 {
+            tx.execute_batch(SCHEMA_V2)
                 .context("upgrade to schema v2")?;
-            conn.execute_batch(SCHEMA_V3)
+        }
+        if version < 3 {
+            tx.execute_batch(SCHEMA_V3)
                 .context("upgrade to schema v3")?;
         }
-        2 => conn
-            .execute_batch(SCHEMA_V3)
-            .context("upgrade to schema v3")?,
-        SCHEMA_VERSION => {}
-        newer => bail!("database schema v{newer} is newer than this build (v{SCHEMA_VERSION})"),
-    }
-    if version < SCHEMA_VERSION {
-        conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        tx.pragma_update(None, "application_id", APPLICATION_ID)?;
+        if version < SCHEMA_VERSION {
+            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        }
+        tx.commit()?;
     }
     Ok(())
 }
@@ -855,7 +887,22 @@ mod tests {
         let version: i64 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
+        let app_id: i32 = conn
+            .pragma_query_value(None, "application_id", |row| row.get(0))
+            .unwrap();
         assert_eq!(version, SCHEMA_VERSION);
+        assert_eq!(app_id, APPLICATION_ID);
+    }
+
+    #[test]
+    fn rejects_foreign_application_id() {
+        let (_dir, path) = temp_db();
+        let conn = Connection::open(&path).unwrap();
+        conn.pragma_update(None, "application_id", 0x1234_5678_i32)
+            .unwrap();
+        drop(conn);
+        let err = Storage::open(&path).err().expect("foreign db must fail");
+        assert!(err.to_string().contains("application_id"));
     }
 
     #[cfg(unix)]

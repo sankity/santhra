@@ -1,6 +1,6 @@
 # Architecture
 
-Status: current implementation (Phase 3.1–3.5). User-facing
+Status: `v1.0.0` stable implementation (Linux, Windows, Android). User-facing
 documentation is in `README.md`. This is the only developer document.
 
 ## 1. Current structure
@@ -98,7 +98,7 @@ santhra-desktop ──> santhra-runtime ──> santhra-transcript ──> santh
        │                  └──> sherpa-onnx     └──> serde/serde_json
        ├──> santhra-transcript
        ├──> santhra-models
-       └──> rune + rune-kit (git rev dd91cc3)
+       └──> rune + rune-kit (git rev 89c91cd)
 
 santhra-cli ──> santhra-runtime, santhra-transcript, santhra-models,
                 sherpa-onnx, clap
@@ -147,8 +147,8 @@ Verified against `Cargo.lock` and `apps/desktop/Cargo.toml`; later phases reuse 
 | Floating overlay | `rune::Overlay`, `OverlaySpec`, `OverlayOptions`, `OverlayHandle` | yes (Phase 5.2) | 5 |
 | Overlay placement/level/resize | `OverlayHandle::{set_placement, resize, show, hide}`, `OverlayPlacement`, `WaylandLayer` | yes | 5 |
 | Overlay capability reporting | `OverlaySupport`, `Availability`, `OverlayCapabilities` | yes | 5 |
-| Tray | `rune::Tray`, `TraySpec`, `TrayEvent` | no | 5 |
-| Global shortcuts | `El::global_shortcut`, `global_shortcut_named` | no | 5 |
+| Tray | `rune::Tray`, `TraySpec`, `TrayEvent` | yes | 5 |
+| Global shortcuts | `El::global_shortcut`, `global_shortcut_named` | yes | 5 |
 | Notifications / i18n | `rune-notify`, `rune-i18n` (separate crates, same rev) | yes (notify 5.1, i18n 5.3) | 5 |
 | List virtualization | `El::virtualize`, `El::virtual_rows`, `El::virtual_items` | yes (transcript segments) | 1.3 |
 | Android host | `rune::android_main!`, `dev.rune.RuneActivity`/`RuneView`, `LayerHost` over `ANativeWindow` | yes (`apps/android`) | 6 |
@@ -169,8 +169,8 @@ uses it since 6.1.
 |---|---|---|---|
 | Streaming/offline ASR | `OnlineRecognizer`, `OfflineRecognizer`, `RecognizerResult` | yes | 0 |
 | Segment timestamps | `RecognizerResult::{timestamps, start_time, is_final, segment}`, `enable_token_timestamps` | yes (Phase 0.5) | 0.5 |
-| VAD | `VoiceActivityDetector`, `VadModelConfig` (Silero, TEN-VAD) | no | 3.2 |
-| Language ID | `SpokenLanguageIdentification` (result: `lang` only, **no confidence**) | no | 3.1 |
+| VAD | `VoiceActivityDetector`, `VadModelConfig` (Silero, TEN-VAD) | yes | 3.2 |
+| Language ID | `SpokenLanguageIdentification` (result: `lang` only, **no confidence**) | yes | 3.1 |
 | Punctuation / resampling | `OfflinePunctuation`, `LinearResampler` | no | 3 |
 | Diarization | `OfflineSpeakerDiarization` (offline only) | no | 3 (P2) |
 
@@ -680,7 +680,7 @@ live in `santhra-runtime`; `catalog`, `download` live in `santhra-models`.
     saved setting; changing the chord applies after restart, which avoids opening a
     GlobalShortcuts portal session from the event thread. Registration conflicts are drained
     from `AppHandle::take_shortcut_errors` and shown in the status line. The portal only accepts
-    shortcuts from apps it can identify, so the shipped `santhra.desktop` must be installed and
+    shortcuts from apps it can identify, so the shipped `com.sankity.santhra.desktop` must be installed and
     its `Exec=` name must resolve on `PATH`; otherwise `set_app_id` registration fails, the
     portal answers `NotAllowed`, and no approval dialog ever opens (the app id check happens
     before the compositor is called). Notifications go through `rune-notify` on a background

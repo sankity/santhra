@@ -1,5 +1,6 @@
 package com.sankity.santhra
 
+import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
@@ -51,8 +52,12 @@ class MainActivity : RuneActivity() {
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == SystemAudio.REQ_PERMISSIONS) {
-            val granted = grantResults.isNotEmpty() &&
-                grantResults[0] == PackageManager.PERMISSION_GRANTED
+            val audioIndex = permissions.indexOf(Manifest.permission.RECORD_AUDIO)
+            val granted = if (audioIndex >= 0 && audioIndex < grantResults.size) {
+                grantResults[audioIndex] == PackageManager.PERMISSION_GRANTED
+            } else {
+                checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            }
             SystemAudio.onPermissionResult(granted, this)
             ControlNotification.refresh(this)
         }
@@ -72,14 +77,17 @@ class MainActivity : RuneActivity() {
     }
 
     override fun onDestroy() {
-        CaptionOverlay.hide()
-        ControlNotification.cancel(this)
-        nativeActivityDestroyed()
+        val finishing = isFinishing
+        if (finishing) {
+            CaptionOverlay.hide()
+            ControlNotification.cancel(this)
+        }
+        nativeActivityDestroyed(finishing)
         super.onDestroy()
     }
 
     private external fun initCore(filesDir: String, cacheDir: String)
 
-    /** Stops an active session; the process is going away anyway. */
-    private external fun nativeActivityDestroyed()
+    /** Releases the current Activity reference and stops an active session when finishing. */
+    private external fun nativeActivityDestroyed(isFinishing: Boolean)
 }

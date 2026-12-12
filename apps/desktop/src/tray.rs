@@ -9,7 +9,7 @@ use crate::app::{Shared, State, toggle_listening, toggle_overlay};
 pub fn install(app: AppHandle<State>) {
     let shared = Shared::get();
     let settings = shared.settings();
-    let spec = TraySpec::new("santhra", "Santhra", icon())
+    let spec = TraySpec::new("com.sankity.santhra", "Santhra", icon())
         .tooltip("Santhra")
         .menu(menu(
             shared.running.load(Ordering::Relaxed),
@@ -67,19 +67,19 @@ fn show_main(app: &AppHandle<State>, token: Option<String>) {
 
 fn menu(running: bool, overlay: bool) -> Vec<TrayItem> {
     vec![
-        TrayItem::action("open", "Open Santhra"),
+        TrayItem::action("open", crate::i18n::t!("tray_open")),
         TrayItem::Separator,
         TrayItem::action(
             "toggle",
             if running {
-                "Stop listening"
+                crate::i18n::t!("tray_stop")
             } else {
-                "Start listening"
+                crate::i18n::t!("tray_start")
             },
         ),
-        TrayItem::check("overlay", "Show overlay", overlay),
+        TrayItem::check("overlay", crate::i18n::t!("tray_overlay"), overlay),
         TrayItem::Separator,
-        TrayItem::action("quit", "Quit"),
+        TrayItem::action("quit", crate::i18n::t!("tray_quit")),
     ]
 }
 

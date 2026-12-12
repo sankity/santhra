@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.sankity.santhra</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Santhra</name>
+  <summary>Offline live captions for system audio</summary>
+  <description>
+    <p>
+      Santhra captures system audio locally using PipeWire on Linux or WASAPI loopback on
+      Windows and produces real-time streaming captions with sherpa-onnx. No virtual
+      microphone and no cloud service are required.
+    </p>
+    <p>
+      Features include a floating caption overlay, optional Silero VAD endpointing,
+      start-of-session automatic language detection, searchable SQLite transcript history
+      with five export formats, and optional local neural translation.
+    </p>
+  </description>
+  <launchable type="desktop-id">com.sankity.santhra.desktop</launchable>
+  <url type="homepage">https://github.com/sankity/santhra</url>
+  <url type="bugtracker">https://github.com/sankity/santhra/issues</url>
+  <url type="vcs-browser">https://github.com/sankity/santhra</url>
+  <developer id="com.sankity">
+    <name>sankity</name>
+  </developer>
+  <content_rating type="oars-1.1" />
+  <provides>
+    <binary>santhra-desktop</binary>
+    <binary>santhra-cli</binary>
+    <binary>santhra-translate</binary>
+  </provides>
+  <releases>
+    <release version="1.0.0" date="2026-12-12">
+      <description>
+        <p>Initial stable release for Linux, Windows, and Android.</p>
+      </description>
+    </release>
+  </releases>
+</component>

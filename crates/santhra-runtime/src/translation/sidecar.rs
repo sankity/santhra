@@ -25,16 +25,18 @@ impl SidecarProvider {
         source: &str,
         target: &str,
     ) -> Result<Self> {
+        let bin_name = format!("santhra-translate{}", env::consts::EXE_SUFFIX);
         let binary = env::var_os("SANTHRA_TRANSLATE_BIN")
             .map(PathBuf::from)
             .unwrap_or_else(|| {
                 env::current_exe()
                     .ok()
-                    .and_then(|path| path.parent().map(|parent| parent.join("santhra-translate")))
-                    .unwrap_or_else(|| PathBuf::from("santhra-translate"))
+                    .and_then(|path| path.parent().map(|parent| parent.join(&bin_name)))
+                    .filter(|candidate| candidate.is_file())
+                    .unwrap_or_else(|| PathBuf::from(&bin_name))
             });
-        let mut child = Command::new(&binary)
-            .arg("--model-dir")
+        let mut cmd = Command::new(&binary);
+        cmd.arg("--model-dir")
             .arg(dir)
             .arg("--model-id")
             .arg(&metadata.id)
@@ -44,9 +46,19 @@ impl SidecarProvider {
             .arg(target)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .with_context(|| format!("start {}", binary.display()))?;
+            .stderr(Stdio::inherit());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let mut child = cmd.spawn().with_context(|| {
+            format!(
+                "start {} (ensure {bin_name} is installed beside Santhra or set SANTHRA_TRANSLATE_BIN)",
+                binary.display()
+            )
+        })?;
         let stdin = child
             .stdin
             .take()

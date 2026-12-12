@@ -1,0 +1,300 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Version tag to verify (e.g. v1.0.0; defaults to Cargo.toml version)'
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  KOTLIN_VERSION: '2.4.21'
+  SANTHRA_PLATFORM: 'android-36'
+  SANTHRA_BUILD_TOOLS: '37.0.0'
+  SANTHRA_ANDROID_NDK: '28.2.13676358'
+  SANTHRA_JAVA_MAJOR: '21'
+
+jobs:
+  verify:
+    name: Verify tag & test suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Validate version matches git tag
+        id: meta
+        run: |
+          set -euo pipefail
+          VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+            if [ "$TAG" != "v${VERSION}" ]; then
+              echo "error: tag ${TAG} does not match Cargo.toml version v${VERSION}" >&2
+              exit 1
+            fi
+          else
+            TAG="${{ inputs.tag }}"
+            TAG="${TAG:-v${VERSION}}"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.99.1'
+          components: rustfmt, clippy
+
+      - name: Format & script lint
+        run: |
+          cargo fmt --all --check
+          shellcheck scripts/*.sh
+
+      - name: Offline Python evaluator unit tests
+        run: python3 -m unittest scripts/test_asr_eval.py
+
+      - name: Install Linux build deps
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            cmake libpipewire-0.3-dev libspa-0.2-dev libclang-dev libxkbcommon-dev pkg-config
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-directories: |
+            target/sherpa-onnx-prebuilt
+
+      - name: Clippy & tests
+        run: |
+          cargo clippy --locked --all-targets --all-features -- -D warnings
+          cargo test --locked --all
+
+  linux:
+    name: Release Linux (x86_64)
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.99.1'
+
+      - name: Install Linux build deps
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            cmake libpipewire-0.3-dev libspa-0.2-dev libclang-dev libxkbcommon-dev pkg-config
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-linux-x86_64
+          cache-directories: |
+            target/sherpa-onnx-prebuilt
+
+      - name: Package Linux release
+        run: ./scripts/package-linux.sh
+
+      - name: Upload Linux release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-x86_64
+          path: |
+            target/dist/santhra-*-linux-*.tar.gz
+            target/dist/santhra-*-linux-*.tar.gz.sha256
+            target/dist/santhra-*-linux-*-build-info.txt
+
+  windows:
+    name: Release Windows (x86_64)
+    needs: verify
+    runs-on: windows-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.99.1'
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-windows-x86_64
+          cache-directories: |
+            target/sherpa-onnx-prebuilt
+
+      - name: Package Windows release
+        shell: pwsh
+        run: ./scripts/package-windows.ps1
+
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-x86_64
+          path: |
+            target/dist/santhra-*-windows-x86_64.zip
+            target/dist/santhra-*-windows-x86_64.zip.sha256
+            target/dist/santhra-*-windows-x86_64-build-info.txt
+
+  android:
+    name: Release Android (${{ matrix.abi }})
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: arm64-v8a
+            target: aarch64-linux-android
+          - abi: x86_64
+            target: x86_64-linux-android
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install JDK 21 LTS (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Install Rust (${{ matrix.target }})
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.99.1'
+          targets: ${{ matrix.target }}
+
+      - name: Cache Rust & sherpa-onnx prebuilt
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-android-${{ matrix.abi }}-ndk28
+          env-vars: SANTHRA_PLATFORM SANTHRA_BUILD_TOOLS SANTHRA_ANDROID_NDK
+          cache-directories: |
+            target/sherpa-onnx-prebuilt
+
+      - name: Cache Kotlin compiler
+        id: kotlinc-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/kotlinc-${{ env.KOTLIN_VERSION }}
+          key: ${{ runner.os }}-kotlinc-${{ env.KOTLIN_VERSION }}
+
+      - name: Install Kotlin compiler
+        if: steps.kotlinc-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          dest="$HOME/.local/kotlinc-${KOTLIN_VERSION}"
+          mkdir -p "$HOME/.local"
+          curl -fsSL "https://github.com/JetBrains/kotlin/releases/download/v${KOTLIN_VERSION}/kotlin-compiler-${KOTLIN_VERSION}.zip" -o /tmp/kotlinc.zip
+          unzip -q /tmp/kotlinc.zip -d /tmp/kotlinc-extract
+          mv /tmp/kotlinc-extract/kotlinc "$dest"
+          rm -rf /tmp/kotlinc.zip /tmp/kotlinc-extract
+
+      - name: Add Kotlin compiler to PATH
+        run: echo "$HOME/.local/kotlinc-${KOTLIN_VERSION}/bin" >> "$GITHUB_PATH"
+
+      - name: Ensure Android SDK platform, build-tools & NDK
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:?ANDROID_HOME is not set}"
+          PACKAGES=()
+          [ -d "$SDK/platforms/$SANTHRA_PLATFORM" ] || PACKAGES+=("platforms;$SANTHRA_PLATFORM")
+          [ -d "$SDK/build-tools/$SANTHRA_BUILD_TOOLS" ] || PACKAGES+=("build-tools;$SANTHRA_BUILD_TOOLS")
+          [ -d "$SDK/ndk/$SANTHRA_ANDROID_NDK" ] || PACKAGES+=("ndk;$SANTHRA_ANDROID_NDK")
+          if [ "${#PACKAGES[@]}" -gt 0 ]; then
+            SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+            yes | "$SDKMANAGER" --licenses >/dev/null || true
+            "$SDKMANAGER" "${PACKAGES[@]}"
+          fi
+          echo "ANDROID_NDK_HOME=$SDK/ndk/$SANTHRA_ANDROID_NDK" >> "$GITHUB_ENV"
+
+      - name: Build signed Android release APK (${{ matrix.abi }})
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          SANTHRA_KEY_ALIAS: ${{ secrets.SANTHRA_KEY_ALIAS }}
+          SANTHRA_KEYSTORE_PASS: ${{ secrets.SANTHRA_KEYSTORE_PASS }}
+          SANTHRA_KEY_PASS: ${{ secrets.SANTHRA_KEY_PASS }}
+          SANTHRA_EXPECTED_CERT_SHA256: ${{ secrets.SANTHRA_EXPECTED_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          if [ -z "${ANDROID_KEYSTORE_B64:-}" ]; then
+            echo "error: secrets.ANDROID_KEYSTORE_B64 is not configured (see README \"Android release\")" >&2
+            exit 1
+          fi
+          KS="$(mktemp /tmp/santhra-ks.XXXXXX.jks)"
+          trap 'shred -u "$KS" 2>/dev/null || rm -f "$KS"' EXIT
+          chmod 600 "$KS"
+          printf '%s' "$ANDROID_KEYSTORE_B64" | base64 -d > "$KS"
+          export SANTHRA_KEYSTORE="$KS"
+          ./scripts/android.sh --abi "${{ matrix.abi }}" --release --build-only
+          cp "target/android/${{ matrix.abi }}/build-info.txt" \
+            "target/android/${{ matrix.abi }}/santhra-${{ needs.verify.outputs.version }}-${{ matrix.abi }}-build-info.txt"
+
+      - name: Upload Android release artifacts (${{ matrix.abi }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-android-${{ matrix.abi }}
+          path: |
+            target/android/${{ matrix.abi }}/santhra-*-${{ matrix.abi }}.apk
+            target/android/${{ matrix.abi }}/santhra-*-${{ matrix.abi }}.apk.sha256
+            target/android/${{ matrix.abi }}/santhra-*-${{ matrix.abi }}-build-info.txt
+
+  publish:
+    name: Publish GitHub Release
+    needs: [verify, linux, windows, android]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate unified SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          cd release-assets
+          sha256sum santhra-*.tar.gz santhra-*.zip santhra-*.apk > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${{ needs.verify.outputs.tag }}"
+          gh release create "$TAG" release-assets/* \
+            --title "Santhra ${TAG}" \
+            --generate-notes

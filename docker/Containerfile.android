@@ -1,0 +1,67 @@
+# Deterministic Android release builder for Santhra (Linux x86_64 host).
+# Usage: scripts/android-container.sh --abi arm64-v8a --release --build-only
+FROM docker.io/library/debian:bookworm-slim
+
+ARG RUST_VERSION=1.99.1
+ARG KOTLIN_VERSION=2.4.21
+ARG ANDROID_CMDLINE_REV=11076708
+ARG ANDROID_PLATFORM=android-36
+ARG ANDROID_BUILD_TOOLS=37.0.0
+ARG ANDROID_NDK=28.2.13676358
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    LANG=C.UTF-8 \
+    LC_ALL=C.UTF-8 \
+    TZ=UTC \
+    JAVA_HOME=/opt/java/openjdk \
+    ANDROID_HOME=/opt/android-sdk \
+    ANDROID_NDK_HOME=/opt/android-sdk/ndk/${ANDROID_NDK} \
+    RUSTUP_HOME=/opt/rustup \
+    CARGO_HOME=/opt/cargo \
+    PATH="/opt/cargo/bin:/opt/kotlinc/bin:/opt/java/openjdk/bin:/opt/android-sdk/cmdline-tools/latest/bin:${PATH}"
+
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
+    ca-certificates \
+    cmake \
+    curl \
+    git \
+    make \
+    ninja-build \
+    pkg-config \
+    python3 \
+    unzip \
+    xz-utils \
+    && rm -rf /var/lib/apt/lists/*
+
+# Eclipse Temurin JDK 21 LTS (x64 Linux)
+RUN mkdir -p "${JAVA_HOME}" \
+    && curl -fsSL "https://api.adoptium.net/v3/binary/latest/21/ga/linux/x64/jdk/hotspot/normal/eclipse" -o /tmp/jdk.tar.gz \
+    && tar -xzf /tmp/jdk.tar.gz --strip-components=1 -C "${JAVA_HOME}" \
+    && rm -f /tmp/jdk.tar.gz \
+    && java -version
+
+# Kotlin compiler 2.4.21
+RUN curl -fsSL "https://github.com/JetBrains/kotlin/releases/download/v${KOTLIN_VERSION}/kotlin-compiler-${KOTLIN_VERSION}.zip" -o /tmp/kotlinc.zip \
+    && unzip -q /tmp/kotlinc.zip -d /opt \
+    && rm -f /tmp/kotlinc.zip \
+    && kotlinc -version
+
+# Android SDK cmdline-tools + pinned platform, build-tools, NDK LTS
+RUN mkdir -p "${ANDROID_HOME}/cmdline-tools" \
+    && curl -fsSL "https://dl.google.com/android/repository/commandlinetools-linux-${ANDROID_CMDLINE_REV}_latest.zip" -o /tmp/cmdline.zip \
+    && unzip -q /tmp/cmdline.zip -d /tmp/cmdline-extract \
+    && mv /tmp/cmdline-extract/cmdline-tools "${ANDROID_HOME}/cmdline-tools/latest" \
+    && rm -rf /tmp/cmdline.zip /tmp/cmdline-extract \
+    && yes | sdkmanager --sdk_root="${ANDROID_HOME}" --licenses >/dev/null || true \
+    && sdkmanager --sdk_root="${ANDROID_HOME}" \
+        "platforms;${ANDROID_PLATFORM}" \
+        "build-tools;${ANDROID_BUILD_TOOLS}" \
+        "ndk;${ANDROID_NDK}"
+
+# Rust toolchain pinned to rust-toolchain.toml + Android targets
+RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "${RUST_VERSION}" \
+    && rustup target add aarch64-linux-android x86_64-linux-android \
+    && rustc --version
+
+WORKDIR /workspace
+ENTRYPOINT ["/workspace/scripts/android.sh"]

@@ -76,7 +76,7 @@ pub fn format_overlay_buffer(
 
 #[cfg(target_os = "android")]
 mod host {
-    use std::sync::OnceLock;
+    use std::sync::{Mutex, OnceLock};
 
     use anyhow::{Result, anyhow};
     use jni::objects::{Global, JClass, JClassLoader, JObject};
@@ -93,21 +93,31 @@ mod host {
     struct Host {
         vm: JavaVM,
         loader: Global<JClassLoader<'static>>,
-        activity: Global<JObject<'static>>,
     }
 
     static HOST: OnceLock<Host> = OnceLock::new();
+    static ACTIVITY: Mutex<Option<Global<JObject<'static>>>> = Mutex::new(None);
 
     pub fn init_host(env: &mut Env, loader: JClassLoader, activity: &JObject) -> Result<()> {
-        let vm = env.get_java_vm()?;
-        let loader = env.new_global_ref(loader)?;
-        let activity = env.new_global_ref(activity)?;
-        let _ = HOST.set(Host {
-            vm,
-            loader,
-            activity,
-        });
+        if HOST.get().is_none() {
+            let vm = env.get_java_vm()?;
+            let loader = env.new_global_ref(loader)?;
+            let _ = HOST.set(Host { vm, loader });
+        }
+        let activity_ref = env.new_global_ref(activity)?;
+        *ACTIVITY.lock().unwrap_or_else(|e| e.into_inner()) = Some(activity_ref);
         Ok(())
+    }
+
+    pub fn clear_host_activity(env: &mut Env, activity: &JObject) {
+        let mut guard = ACTIVITY.lock().unwrap_or_else(|e| e.into_inner());
+        let matches = guard.as_ref().is_some_and(|stored| {
+            env.is_same_object(stored.as_obj(), activity)
+                .unwrap_or(false)
+        });
+        if matches {
+            *guard = None;
+        }
     }
 
     impl Host {
@@ -123,6 +133,14 @@ mod host {
                 .map_err(|err| anyhow!("load {CONTROL_NOTIF_CLASS}: {err}"))
         }
 
+        fn active_activity<'local>(&self, env: &mut Env<'local>) -> Result<JObject<'local>> {
+            let guard = ACTIVITY.lock().unwrap_or_else(|e| e.into_inner());
+            let activity = guard
+                .as_ref()
+                .ok_or_else(|| anyhow!("android activity is not attached"))?;
+            Ok(env.new_local_ref(activity.as_obj())?)
+        }
+
         fn with_env<T>(&self, f: impl FnOnce(&mut Env, &Host) -> Result<T>) -> Result<T> {
             self.vm.attach_current_thread(|env| f(env, self))
         }
@@ -134,12 +152,13 @@ mod host {
         };
         host.with_env(|env, host| {
             let class = host.class(env)?;
+            let activity = host.active_activity(env)?;
             let granted = env
                 .call_static_method(
                     class,
                     jni_str!("hasPermission"),
                     jni_sig!("(Landroid/content/Context;)Z"),
-                    &[JValue::Object(host.activity.as_obj())],
+                    &[JValue::Object(&activity)],
                 )?
                 .z()
                 .map_err(|err| anyhow!("CaptionOverlay.hasPermission: {err}"))?;
@@ -154,11 +173,12 @@ mod host {
             .ok_or_else(|| anyhow!("android overlay host is not initialized"))?;
         host.with_env(|env, host| {
             let class = host.class(env)?;
+            let activity = host.active_activity(env)?;
             env.call_static_method(
                 class,
                 jni_str!("requestPermission"),
                 jni_sig!("(Landroid/app/Activity;)V"),
-                &[JValue::Object(host.activity.as_obj())],
+                &[JValue::Object(&activity)],
             )?;
             Ok(())
         })
@@ -170,13 +190,14 @@ mod host {
             .ok_or_else(|| anyhow!("android overlay host is not initialized"))?;
         host.with_env(|env, host| {
             let class = host.class(env)?;
+            let activity = host.active_activity(env)?;
             let waiting = env.new_string(&style.waiting_text)?;
             env.call_static_method(
                 class,
                 jni_str!("show"),
                 jni_sig!("(Landroid/content/Context;FIFZZIILjava/lang/String;)V"),
                 &[
-                    JValue::Object(host.activity.as_obj()),
+                    JValue::Object(&activity),
                     JValue::Float(style.font_size_sp),
                     JValue::Int(style.max_lines.clamp(1, 5) as i32),
                     JValue::Float(style.opacity),
@@ -219,13 +240,14 @@ mod host {
         };
         let _ = host.with_env(|env, host| {
             let class = host.class(env)?;
+            let activity = host.active_activity(env)?;
             let waiting = env.new_string(&style.waiting_text)?;
             env.call_static_method(
                 class,
                 jni_str!("syncStyle"),
                 jni_sig!("(Landroid/content/Context;FIFZZIILjava/lang/String;)V"),
                 &[
-                    JValue::Object(host.activity.as_obj()),
+                    JValue::Object(&activity),
                     JValue::Float(style.font_size_sp),
                     JValue::Int(style.max_lines.clamp(1, 5) as i32),
                     JValue::Float(style.opacity),
@@ -246,14 +268,12 @@ mod host {
         };
         let _ = host.with_env(|env, host| {
             let class = host.notif_class(env)?;
+            let activity = host.active_activity(env)?;
             env.call_static_method(
                 class,
                 jni_str!("syncState"),
                 jni_sig!("(Landroid/content/Context;Z)V"),
-                &[
-                    JValue::Object(host.activity.as_obj()),
-                    JValue::Bool(recording),
-                ],
+                &[JValue::Object(&activity), JValue::Bool(recording)],
             )?;
             Ok(())
         });
@@ -272,7 +292,7 @@ mod host {
 }
 
 #[cfg(target_os = "android")]
-pub use host::{init_host, request_permission};
+pub use host::{clear_host_activity, init_host, request_permission};
 
 pub fn has_permission() -> bool {
     #[cfg(target_os = "android")]

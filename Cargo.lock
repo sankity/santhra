@@ -4149,7 +4149,7 @@ dependencies = [
 
 [[package]]
 name = "santhra-android"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "jni 0.22.4",
@@ -4165,7 +4165,7 @@ dependencies = [
 
 [[package]]
 name = "santhra-cli"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -4178,7 +4178,7 @@ dependencies = [
 
 [[package]]
 name = "santhra-desktop"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "rune",
@@ -4195,7 +4195,7 @@ dependencies = [
 
 [[package]]
 name = "santhra-models"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "sha2 0.10.9",
@@ -4204,7 +4204,7 @@ dependencies = [
 
 [[package]]
 name = "santhra-runtime"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "ct2rs",
@@ -4220,7 +4220,7 @@ dependencies = [
 
 [[package]]
 name = "santhra-transcript"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "rusqlite",
@@ -4232,7 +4232,7 @@ dependencies = [
 
 [[package]]
 name = "santhra-translate"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "ct2rs",

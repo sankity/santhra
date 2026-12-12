@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Santhra
+GenericName=Live Captions
+Comment=Offline live captions for system audio
+Exec=santhra-desktop
+Icon=com.sankity.santhra
+Terminal=false
+StartupWMClass=com.sankity.santhra
+Categories=AudioVideo;Audio;Utility;
+Keywords=captions;subtitles;transcription;speech;offline;asr;

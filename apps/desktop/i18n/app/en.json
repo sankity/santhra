@@ -121,7 +121,7 @@
   "global_shortcut": "Global shortcut",
   "apply_shortcut": "Apply shortcut",
   "shortcut_hint": "{{shortcut}} · start/stop listening, applies after restart",
-  "shortcut_error": "Shortcut: {{error}} · install apps/desktop/santhra.desktop (see README), then restart",
+  "shortcut_error": "Shortcut: {{error}} · install apps/desktop/com.sankity.santhra.desktop (see README), then restart",
   "system_default": "System default",
   "font": "Font",
   "search_fonts": "Search fonts",
@@ -242,5 +242,16 @@
   "version_label": "Version",
   "config_label": "Config file",
   "audio_backend_label": "Audio backend",
-  "notes_placeholder": "Write notes for this session…"
+  "notes_placeholder": "Write notes for this session…",
+  "tray_open": "Open Santhra",
+  "tray_start": "Start listening",
+  "tray_stop": "Stop listening",
+  "tray_overlay": "Show overlay",
+  "tray_quit": "Quit",
+  "notify_model_ready": "Model ready",
+  "notify_model_ready_body": "{{model}} finished downloading",
+  "notify_download_failed": "Model download failed",
+  "notify_capture_stopped": "Audio capture stopped",
+  "notify_source_lost": "Audio source lost",
+  "notify_source_lost_body": "Continuing on {{label}}"
 }

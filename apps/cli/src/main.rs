@@ -26,7 +26,7 @@ const DEFAULT_MODEL_DIR: &str = "models/sherpa-onnx-streaming-zipformer-en-20M-2
 #[command(
     name = "santhra-cli",
     version,
-    about = "Santhra live caption PoC: offline system audio transcription"
+    about = "Offline live captions for system audio"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -136,8 +136,11 @@ enum ModelsCommand {
 
 #[derive(Args)]
 struct Common {
-    #[arg(long, default_value = DEFAULT_MODEL_DIR)]
-    model_dir: PathBuf,
+    #[arg(
+        long,
+        help = "Path to a local ASR model directory (defaults to the installed zipformer-en-20m model)"
+    )]
+    model_dir: Option<PathBuf>,
 
     #[arg(
         long,
@@ -235,9 +238,24 @@ impl Common {
     }
 
     fn model_dir(&self) -> Result<PathBuf> {
+        if let Some(dir) = &self.model_dir {
+            return Ok(dir.clone());
+        }
         match self.selected()? {
             Some(item) => model_dir(item.id),
-            None => Ok(self.model_dir.clone()),
+            None => {
+                let installed = model_dir("zipformer-en-20m")?;
+                if installed.is_dir() {
+                    Ok(installed)
+                } else {
+                    let legacy = PathBuf::from(DEFAULT_MODEL_DIR);
+                    if legacy.is_dir() {
+                        Ok(legacy)
+                    } else {
+                        Ok(installed)
+                    }
+                }
+            }
         }
     }
 

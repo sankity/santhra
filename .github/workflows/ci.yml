@@ -12,6 +12,7 @@ on:
       - 'apps/android/res/**'
       - 'apps/android/AndroidManifest.xml'
       - 'scripts/android*.sh'
+      - 'docker/**'
   pull_request:
     paths-ignore:
       - '**.md'
@@ -22,6 +23,7 @@ on:
       - 'apps/android/res/**'
       - 'apps/android/AndroidManifest.xml'
       - 'scripts/android*.sh'
+      - 'docker/**'
   workflow_dispatch:
 
 permissions:
@@ -35,7 +37,7 @@ jobs:
   linux:
     name: Linux
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -47,6 +49,9 @@ jobs:
 
       - name: Format
         run: cargo fmt --all --check
+
+      - name: Shell script lint
+        run: shellcheck scripts/*.sh
 
       - name: Evaluator unit tests (offline)
         run: python3 -m unittest scripts/test_asr_eval.py
@@ -60,6 +65,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
+            cmake \
             libpipewire-0.3-dev \
             libspa-0.2-dev \
             libclang-dev \
@@ -74,17 +80,15 @@ jobs:
             target/sherpa-onnx-prebuilt
 
       - name: Clippy
-        run: cargo clippy --all-targets --all-features -- -D warnings
+        run: cargo clippy --locked --all-targets --all-features -- -D warnings
 
       - name: Test
-        run: cargo test --all
+        run: cargo test --locked --all
 
-  # The audio backends are platform-specific: PipeWire on Linux, WASAPI on Windows.
-  # Only the runtime crate is in scope here; desktop/CLI Windows support is not yet verified.
   windows:
     name: Windows
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
@@ -101,8 +105,8 @@ jobs:
           cache-directories: |
             target/sherpa-onnx-prebuilt
 
-      - name: Clippy
-        run: cargo clippy -p santhra-runtime --all-targets -- -D warnings
+      - name: Clippy (full non-Android workspace)
+        run: cargo clippy --locked --workspace --exclude santhra-android --all-targets -- -D warnings
 
-      - name: Test
-        run: cargo test -p santhra-runtime
+      - name: Test (full non-Android workspace)
+        run: cargo test --locked --workspace --exclude santhra-android

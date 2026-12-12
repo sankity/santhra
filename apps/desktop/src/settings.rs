@@ -1,4 +1,5 @@
-use std::fs;
+use std::fs::{self, File};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -6,6 +7,13 @@ use santhra_runtime::Target;
 use serde::{Deserialize, Serialize};
 
 use crate::theme::UiTheme;
+
+/// Permanent config schema version for forward-compatible migrations.
+pub const CONFIG_SCHEMA_VERSION: u32 = 1;
+
+fn default_schema_version() -> u32 {
+    CONFIG_SCHEMA_VERSION
+}
 
 /// Fallback only; the default model is resolved against the data dir so the app works when
 /// launched from a `.desktop` file (CWD = `$HOME`).
@@ -92,6 +100,8 @@ pub enum OverlayShadow {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
     pub model_dir: String,
@@ -168,6 +178,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            schema_version: CONFIG_SCHEMA_VERSION,
             target: None,
             model_dir: default_model_dir(),
             language: Some("english".into()),
@@ -227,6 +238,29 @@ impl Default for Settings {
 
 impl Settings {
     pub fn path() -> PathBuf {
+        #[cfg(windows)]
+        {
+            if let Some(base) = std::env::var_os("APPDATA")
+                .or_else(|| std::env::var_os("LOCALAPPDATA"))
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+            {
+                return base.join("Santhra").join("config.toml");
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            if let Some(home) = std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+            {
+                return home
+                    .join("Library")
+                    .join("Application Support")
+                    .join("Santhra")
+                    .join("config.toml");
+            }
+        }
         let base = std::env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
             .filter(|path| path.is_absolute())
@@ -240,10 +274,23 @@ impl Settings {
     }
 
     pub fn load_from(path: &Path) -> Self {
-        let mut settings: Self = fs::read_to_string(path)
-            .ok()
-            .and_then(|text| toml::from_str(&text).ok())
-            .unwrap_or_default();
+        let mut settings: Self = match fs::read_to_string(path) {
+            Ok(text) => match toml::from_str(&text) {
+                Ok(parsed) => parsed,
+                Err(err) => {
+                    let backup = path.with_extension("toml.bak");
+                    let _ = fs::copy(path, &backup);
+                    eprintln!(
+                        "warning: failed to parse {} ({err}); backed up to {} and reset to defaults",
+                        path.display(),
+                        backup.display()
+                    );
+                    Self::default()
+                }
+            },
+            Err(_) => Self::default(),
+        };
+        settings.schema_version = CONFIG_SCHEMA_VERSION;
         settings.normalize();
         settings
     }
@@ -391,7 +438,21 @@ impl Settings {
             fs::create_dir_all(dir)?;
         }
         let text = toml::to_string_pretty(self)?;
-        fs::write(path, text).with_context(|| format!("cannot write {}", path.display()))
+        let tmp = path.with_extension("toml.tmp");
+        {
+            let mut file =
+                File::create(&tmp).with_context(|| format!("cannot create {}", tmp.display()))?;
+            file.write_all(text.as_bytes())
+                .with_context(|| format!("cannot write {}", tmp.display()))?;
+            file.sync_all()
+                .with_context(|| format!("cannot sync {}", tmp.display()))?;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+        }
+        fs::rename(&tmp, path).with_context(|| format!("cannot replace {}", path.display()))
     }
 
     pub fn session_options(&self) -> santhra_runtime::SessionOptions {

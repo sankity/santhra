@@ -1053,14 +1053,19 @@ fn bind(
 #[allow(improper_ctypes_definitions)]
 pub extern "system" fn Java_com_sankity_santhra_MainActivity_nativeActivityDestroyed<'local>(
     mut unowned_env: jni::EnvUnowned<'local>,
-    _this: jni::objects::JObject<'local>,
+    this: jni::objects::JObject<'local>,
+    is_finishing: jni::sys::jboolean,
 ) {
     use jni::errors::ThrowRuntimeExAndDefault;
 
     unowned_env
-        .with_env(|_| -> jni::errors::Result<()> {
-            DESTROYED.store(true, Ordering::Relaxed);
-            wake_ui();
+        .with_env(|env| -> jni::errors::Result<()> {
+            santhra_runtime::audio::clear_host_activity(env, &this);
+            overlay::clear_host_activity(env, &this);
+            if is_finishing {
+                DESTROYED.store(true, Ordering::Relaxed);
+                wake_ui();
+            }
             Ok(())
         })
         .resolve::<ThrowRuntimeExAndDefault>();
@@ -1337,6 +1342,7 @@ mod tests {
     fn manifest_declares_capture_host() {
         let manifest = include_str!("../AndroidManifest.xml");
         assert!(manifest.contains(r#"package="com.sankity.santhra""#));
+        assert!(manifest.contains(r#"android:minSdkVersion="29""#));
         assert!(manifest.contains(r#"android:name="com.sankity.santhra.MainActivity""#));
         assert!(manifest.contains(r#"android:value="santhra_android""#));
         assert!(manifest.contains("Theme.DeviceDefault.NoActionBar"));

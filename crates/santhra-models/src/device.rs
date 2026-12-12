@@ -3,6 +3,7 @@
 //! RAM estimates come from the catalog (`ModelEntry::ram_mb`); this module only reads how much
 //! memory the machine (or cgroup) can spare and decides whether a model fits.
 
+#[cfg(not(windows))]
 use std::fs;
 
 use crate::{ModelCategory, ModelEntry};
@@ -43,15 +44,7 @@ impl DeviceResources {
 
 /// Read total/available memory and CPU count. Best effort: unknown values stay zero.
 pub fn probe() -> DeviceResources {
-    let meminfo = fs::read_to_string("/proc/meminfo").unwrap_or_default();
-    let (mut total, mut available) = parse_meminfo(&meminfo);
-    if let Some(limit) = cgroup_limit_mb() {
-        total = total.min(limit);
-        available = match cgroup_used_mb() {
-            Some(used) => available.min(limit.saturating_sub(used)),
-            None => available.min(limit),
-        };
-    }
+    let (total, available) = probe_memory_mb();
     let logical_cores = std::thread::available_parallelism()
         .map(usize::from)
         .unwrap_or(0);
@@ -62,6 +55,60 @@ pub fn probe() -> DeviceResources {
     }
 }
 
+#[cfg(windows)]
+fn probe_memory_mb() -> (u64, u64) {
+    #[repr(C)]
+    struct MemoryStatusEx {
+        dw_length: u32,
+        dw_memory_load: u32,
+        ull_total_phys: u64,
+        ull_avail_phys: u64,
+        ull_total_page_file: u64,
+        ull_avail_page_file: u64,
+        ull_total_virtual: u64,
+        ull_avail_virtual: u64,
+        ull_avail_extended_virtual: u64,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GlobalMemoryStatusEx(lp_buffer: *mut MemoryStatusEx) -> i32;
+    }
+    let mut status = MemoryStatusEx {
+        dw_length: std::mem::size_of::<MemoryStatusEx>() as u32,
+        dw_memory_load: 0,
+        ull_total_phys: 0,
+        ull_avail_phys: 0,
+        ull_total_page_file: 0,
+        ull_avail_page_file: 0,
+        ull_total_virtual: 0,
+        ull_avail_virtual: 0,
+        ull_avail_extended_virtual: 0,
+    };
+    let ok = unsafe { GlobalMemoryStatusEx(&mut status) };
+    if ok == 0 {
+        return (0, 0);
+    }
+    (
+        status.ull_total_phys / (1024 * 1024),
+        status.ull_avail_phys / (1024 * 1024),
+    )
+}
+
+#[cfg(not(windows))]
+fn probe_memory_mb() -> (u64, u64) {
+    let meminfo = fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    let (mut total, mut available) = parse_meminfo(&meminfo);
+    if let Some(limit) = cgroup_limit_mb() {
+        total = total.min(limit);
+        available = match cgroup_used_mb() {
+            Some(used) => available.min(limit.saturating_sub(used)),
+            None => available.min(limit),
+        };
+    }
+    (total, available)
+}
+
+#[cfg(any(not(windows), test))]
 fn parse_meminfo(text: &str) -> (u64, u64) {
     let mut total = 0;
     let mut available = 0;
@@ -75,6 +122,7 @@ fn parse_meminfo(text: &str) -> (u64, u64) {
     (total, available)
 }
 
+#[cfg(any(not(windows), test))]
 fn kb_to_mb(value: &str) -> u64 {
     value
         .split_whitespace()
@@ -84,6 +132,7 @@ fn kb_to_mb(value: &str) -> u64 {
         .unwrap_or(0)
 }
 
+#[cfg(not(windows))]
 fn read_limit_mb(path: &str) -> Option<u64> {
     let text = fs::read_to_string(path).ok()?;
     let text = text.trim();
@@ -93,11 +142,13 @@ fn read_limit_mb(path: &str) -> Option<u64> {
     text.parse::<u64>().ok().map(|bytes| bytes / 1024 / 1024)
 }
 
+#[cfg(not(windows))]
 fn cgroup_limit_mb() -> Option<u64> {
     read_limit_mb("/sys/fs/cgroup/memory.max")
         .or_else(|| read_limit_mb("/sys/fs/cgroup/memory/memory.limit_in_bytes"))
 }
 
+#[cfg(not(windows))]
 fn cgroup_used_mb() -> Option<u64> {
     read_limit_mb("/sys/fs/cgroup/memory.current")
         .or_else(|| read_limit_mb("/sys/fs/cgroup/memory/memory.usage_in_bytes"))

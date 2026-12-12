@@ -174,10 +174,15 @@ object ControlNotification {
             else -> "Overlay Off"
         }
 
+        val smallIcon = context.resources
+            .getIdentifier("ic_stat_santhra", "drawable", context.packageName)
+            .takeIf { it != 0 }
+            ?: android.R.drawable.ic_media_play
+
         return Notification.Builder(context, CHANNEL_ID)
             .setContentTitle(title)
             .setContentText(subtitle)
-            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setSmallIcon(smallIcon)
             .setContentIntent(openAppIntent)
             .setOnlyAlertOnce(true)
             .setOngoing(recording)

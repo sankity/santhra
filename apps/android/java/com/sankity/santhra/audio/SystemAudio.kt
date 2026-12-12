@@ -74,10 +74,12 @@ object SystemAudio {
         if (granted) {
             requestConsent(activity)
         } else {
-            activity.requestPermissions(
-                arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS),
-                REQ_PERMISSIONS,
-            )
+            val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS)
+            } else {
+                arrayOf(Manifest.permission.RECORD_AUDIO)
+            }
+            activity.requestPermissions(perms, REQ_PERMISSIONS)
         }
     }
 

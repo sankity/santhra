@@ -272,28 +272,28 @@ static CATALOG: &[ModelEntry] = &[
         files: &[
             RemoteFile {
                 name: "encoder-epoch-99-avg-1.int8.onnx",
-                url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17/resolve/main/encoder-epoch-99-avg-1.int8.onnx",
+                url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17/resolve/d42f2d9f7ca24806fb667456a18a9f1b60f70d16/encoder-epoch-99-avg-1.int8.onnx",
                 sha256: "3810755ce7c3ab26b42a8bcf39d191308fa27fb0f53358823ba46141d03b7eb3",
                 kind: FileKind::Weights,
                 bytes: 42_845_182,
             },
             RemoteFile {
                 name: "decoder-epoch-99-avg-1.int8.onnx",
-                url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17/resolve/main/decoder-epoch-99-avg-1.int8.onnx",
+                url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17/resolve/d42f2d9f7ca24806fb667456a18a9f1b60f70d16/decoder-epoch-99-avg-1.int8.onnx",
                 sha256: "21e2a2acd961b3ac72f55be2f10f1a285e1b0b0ba010d7c0b6eab141411b163c",
                 kind: FileKind::Weights,
                 bytes: 539_499,
             },
             RemoteFile {
                 name: "joiner-epoch-99-avg-1.int8.onnx",
-                url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17/resolve/main/joiner-epoch-99-avg-1.int8.onnx",
+                url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17/resolve/d42f2d9f7ca24806fb667456a18a9f1b60f70d16/joiner-epoch-99-avg-1.int8.onnx",
                 sha256: "e085d73b593cf9b0707f370dbd656d58327d3fe36d80d849202ef81df02cb01e",
                 kind: FileKind::Weights,
                 bytes: 259_572,
             },
             RemoteFile {
                 name: "tokens.txt",
-                url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17/resolve/main/tokens.txt",
+                url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17/resolve/d42f2d9f7ca24806fb667456a18a9f1b60f70d16/tokens.txt",
                 sha256: "49e3c2646595fd907228b3c6787069658f67b17377c60aeb8619c4551b2316fb",
                 kind: FileKind::Tokenizer,
                 bytes: 5_048,
@@ -315,14 +315,14 @@ static CATALOG: &[ModelEntry] = &[
         files: &[
             RemoteFile {
                 name: "model.int8.onnx",
-                url: "https://huggingface.co/csukuangfj/sherpa-onnx-paraformer-zh-2023-03-28/resolve/main/model.int8.onnx",
+                url: "https://huggingface.co/csukuangfj/sherpa-onnx-paraformer-zh-2023-03-28/resolve/fe3e2bbfa0a0d3789b653c4b6cf3f87a5dbf2b94/model.int8.onnx",
                 sha256: "9ada9127ca5b82320385ac12340eb8b05dee64fd45cf8cf593ec693826ec2fd7",
                 kind: FileKind::Weights,
                 bytes: 223_385_835,
             },
             RemoteFile {
                 name: "tokens.txt",
-                url: "https://huggingface.co/csukuangfj/sherpa-onnx-paraformer-zh-2023-03-28/resolve/main/tokens.txt",
+                url: "https://huggingface.co/csukuangfj/sherpa-onnx-paraformer-zh-2023-03-28/resolve/fe3e2bbfa0a0d3789b653c4b6cf3f87a5dbf2b94/tokens.txt",
                 sha256: "59aba8873a2ed1e122c25fee421e25f283b63290efbde85c1f01a853d83cb6e6",
                 kind: FileKind::Tokenizer,
                 bytes: 75_756,
@@ -344,21 +344,21 @@ static CATALOG: &[ModelEntry] = &[
         files: &[
             RemoteFile {
                 name: "encoder.int8.onnx",
-                url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-paraformer-zh/resolve/main/encoder.int8.onnx",
+                url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-paraformer-zh/resolve/2a7f71bb58885c1b522ed4e683abd397355d9fc4/encoder.int8.onnx",
                 sha256: "81a70226a8934e6ed92aa1d4fc486b428b5398e2f2619ed4897b7294cab90e9a",
                 kind: FileKind::Weights,
                 bytes: 165_462_184,
             },
             RemoteFile {
                 name: "decoder.int8.onnx",
-                url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-paraformer-zh/resolve/main/decoder.int8.onnx",
+                url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-paraformer-zh/resolve/2a7f71bb58885c1b522ed4e683abd397355d9fc4/decoder.int8.onnx",
                 sha256: "f3cca9f77bb9d93c8fcbfb63ae617b6b1ee96818df3aa3b151c40658fe38594f",
                 kind: FileKind::Weights,
                 bytes: 71_664_561,
             },
             RemoteFile {
                 name: "tokens.txt",
-                url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-paraformer-zh/resolve/main/tokens.txt",
+                url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-paraformer-zh/resolve/2a7f71bb58885c1b522ed4e683abd397355d9fc4/tokens.txt",
                 sha256: "59aba8873a2ed1e122c25fee421e25f283b63290efbde85c1f01a853d83cb6e6",
                 kind: FileKind::Tokenizer,
                 bytes: 75_756,
@@ -380,21 +380,21 @@ static CATALOG: &[ModelEntry] = &[
         files: &[
             RemoteFile {
                 name: "tiny-encoder.int8.onnx",
-                url: "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-tiny/resolve/main/tiny-encoder.int8.onnx",
+                url: "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-tiny/resolve/65176e2deb88badc814a94058666cadccc29b61c/tiny-encoder.int8.onnx",
                 sha256: "d24fb083ae3b1041fc24e97971d60e280c9342201fbb67b0ab428a8b4a51a434",
                 kind: FileKind::Weights,
                 bytes: 12_937_772,
             },
             RemoteFile {
                 name: "tiny-decoder.int8.onnx",
-                url: "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-tiny/resolve/main/tiny-decoder.int8.onnx",
+                url: "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-tiny/resolve/65176e2deb88badc814a94058666cadccc29b61c/tiny-decoder.int8.onnx",
                 sha256: "d2fece8dd42771f1df975c6c0445770d0c292bf7547c2cae04a6c0cc57540925",
                 kind: FileKind::Weights,
                 bytes: 89_855_401,
             },
             RemoteFile {
                 name: "tiny-tokens.txt",
-                url: "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-tiny/resolve/main/tiny-tokens.txt",
+                url: "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-tiny/resolve/65176e2deb88badc814a94058666cadccc29b61c/tiny-tokens.txt",
                 sha256: "b34b360dbb493e781e479794586d661700670d65564001f23024971d1f2fa126",
                 kind: FileKind::Tokenizer,
                 bytes: 816_730,
@@ -416,21 +416,21 @@ static CATALOG: &[ModelEntry] = &[
         files: &[
             RemoteFile {
                 name: "base-encoder.int8.onnx",
-                url: "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-base/resolve/main/base-encoder.int8.onnx",
+                url: "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-base/resolve/bb53ee204431c90d314c1cc08d28d23e5b7927cc/base-encoder.int8.onnx",
                 sha256: "0b8fb1304b6109976038efff5ace81720e00386f3ff6b54ee8c75291ca0a1e11",
                 kind: FileKind::Weights,
                 bytes: 29_120_534,
             },
             RemoteFile {
                 name: "base-decoder.int8.onnx",
-                url: "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-base/resolve/main/base-decoder.int8.onnx",
+                url: "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-base/resolve/bb53ee204431c90d314c1cc08d28d23e5b7927cc/base-decoder.int8.onnx",
                 sha256: "9759d217388a01b3a4c7c15533201067b48ae819c4daafc8624e64b9409dc02d",
                 kind: FileKind::Weights,
                 bytes: 130_672_026,
             },
             RemoteFile {
                 name: "base-tokens.txt",
-                url: "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-base/resolve/main/base-tokens.txt",
+                url: "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-base/resolve/bb53ee204431c90d314c1cc08d28d23e5b7927cc/base-tokens.txt",
                 sha256: "b34b360dbb493e781e479794586d661700670d65564001f23024971d1f2fa126",
                 kind: FileKind::Tokenizer,
                 bytes: 816_730,
@@ -452,21 +452,21 @@ static CATALOG: &[ModelEntry] = &[
         files: &[
             RemoteFile {
                 name: "small-encoder.int8.onnx",
-                url: "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-small/resolve/main/small-encoder.int8.onnx",
+                url: "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-small/resolve/8f3c18b358db4d1f2fc1eae49d75cd20989e4309/small-encoder.int8.onnx",
                 sha256: "4cbe7b22fa9026b843b60a68640c747de05bafb1a11b57edc0e66c232d9f33a9",
                 kind: FileKind::Weights,
                 bytes: 112_442_483,
             },
             RemoteFile {
                 name: "small-decoder.int8.onnx",
-                url: "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-small/resolve/main/small-decoder.int8.onnx",
+                url: "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-small/resolve/8f3c18b358db4d1f2fc1eae49d75cd20989e4309/small-decoder.int8.onnx",
                 sha256: "acad50b5c782696e91b55914cc5ab4f756f1532f76e22aa6fc615f39fb69a8ee",
                 kind: FileKind::Weights,
                 bytes: 262_226_114,
             },
             RemoteFile {
                 name: "small-tokens.txt",
-                url: "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-small/resolve/main/small-tokens.txt",
+                url: "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-small/resolve/8f3c18b358db4d1f2fc1eae49d75cd20989e4309/small-tokens.txt",
                 sha256: "b34b360dbb493e781e479794586d661700670d65564001f23024971d1f2fa126",
                 kind: FileKind::Tokenizer,
                 bytes: 816_730,
@@ -491,21 +491,21 @@ static CATALOG: &[ModelEntry] = &[
         files: &[
             RemoteFile {
                 name: "tiny-id-encoder.onnx",
-                url: "https://huggingface.co/sankity/sherpa-onnx-whisper-tiny-id/resolve/main/tiny-id-encoder.onnx",
+                url: "https://huggingface.co/sankity/sherpa-onnx-whisper-tiny-id/resolve/33981a643a46d75039a6929d7f0da930f204cdba/tiny-id-encoder.onnx",
                 sha256: "6f26efab2fbe9d88bb00f8a72e8fd9b57baf4209c0b2662d35169a59e907bcdc",
                 kind: FileKind::Weights,
                 bytes: 37_634_686,
             },
             RemoteFile {
                 name: "tiny-id-decoder.onnx",
-                url: "https://huggingface.co/sankity/sherpa-onnx-whisper-tiny-id/resolve/main/tiny-id-decoder.onnx",
+                url: "https://huggingface.co/sankity/sherpa-onnx-whisper-tiny-id/resolve/33981a643a46d75039a6929d7f0da930f204cdba/tiny-id-decoder.onnx",
                 sha256: "2a445dae36318dc462091acf540a117e950ea9c7cfb6ee5731dfd99ac42f06ef",
                 kind: FileKind::Weights,
                 bytes: 114_492_417,
             },
             RemoteFile {
                 name: "tiny-id-tokens.txt",
-                url: "https://huggingface.co/sankity/sherpa-onnx-whisper-tiny-id/resolve/main/tiny-id-tokens.txt",
+                url: "https://huggingface.co/sankity/sherpa-onnx-whisper-tiny-id/resolve/33981a643a46d75039a6929d7f0da930f204cdba/tiny-id-tokens.txt",
                 sha256: "b34b360dbb493e781e479794586d661700670d65564001f23024971d1f2fa126",
                 kind: FileKind::Tokenizer,
                 bytes: 816_730,
@@ -535,28 +535,28 @@ static CATALOG: &[ModelEntry] = &[
         files: &[
             RemoteFile {
                 name: "encoder-epoch-75-avg-11-chunk-16-left-128.int8.onnx",
-                url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-ar_en_id_ja_ru_th_vi_zh-2025-02-10/resolve/main/encoder-epoch-75-avg-11-chunk-16-left-128.int8.onnx",
+                url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-ar_en_id_ja_ru_th_vi_zh-2025-02-10/resolve/c6726c1147387ad2a11148b33973135d92a55e6c/encoder-epoch-75-avg-11-chunk-16-left-128.int8.onnx",
                 sha256: "f9001ed7a9e46d0294438c1a30cd7c72d1cc4bdd4e7880edbcda36f67081e32e",
                 kind: FileKind::Weights,
                 bytes: 296_583_597,
             },
             RemoteFile {
                 name: "decoder-epoch-75-avg-11-chunk-16-left-128.onnx",
-                url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-ar_en_id_ja_ru_th_vi_zh-2025-02-10/resolve/main/decoder-epoch-75-avg-11-chunk-16-left-128.onnx",
+                url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-ar_en_id_ja_ru_th_vi_zh-2025-02-10/resolve/c6726c1147387ad2a11148b33973135d92a55e6c/decoder-epoch-75-avg-11-chunk-16-left-128.onnx",
                 sha256: "7ebc63f34b21c8efb4a41a5a2eee7fe1448829ce0230ecc5369e67fc14d90d48",
                 kind: FileKind::Weights,
                 bytes: 33_837_085,
             },
             RemoteFile {
                 name: "joiner-epoch-75-avg-11-chunk-16-left-128.int8.onnx",
-                url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-ar_en_id_ja_ru_th_vi_zh-2025-02-10/resolve/main/joiner-epoch-75-avg-11-chunk-16-left-128.int8.onnx",
+                url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-ar_en_id_ja_ru_th_vi_zh-2025-02-10/resolve/c6726c1147387ad2a11148b33973135d92a55e6c/joiner-epoch-75-avg-11-chunk-16-left-128.int8.onnx",
                 sha256: "db88e3172323551abaa99b91b18fb422a27ea4a834fd0db10389f9478816f917",
                 kind: FileKind::Weights,
                 bytes: 8_257_421,
             },
             RemoteFile {
                 name: "tokens.txt",
-                url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-ar_en_id_ja_ru_th_vi_zh-2025-02-10/resolve/main/tokens.txt",
+                url: "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-ar_en_id_ja_ru_th_vi_zh-2025-02-10/resolve/c6726c1147387ad2a11148b33973135d92a55e6c/tokens.txt",
                 sha256: "784f24950f6bcce1b0021035632dd60fd4617ecd8ca0581ab57d7b39d77ba5ab",
                 kind: FileKind::Tokenizer,
                 bytes: 195_244,
@@ -592,28 +592,28 @@ static CATALOG: &[ModelEntry] = &[
         files: &[
             RemoteFile {
                 name: "encoder.int8.onnx",
-                url: "https://huggingface.co/csukuangfj2/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11/resolve/main/encoder.int8.onnx",
+                url: "https://huggingface.co/csukuangfj2/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11/resolve/ab43d895f5985b1bbab8b6eac8607fcdc05343f3/encoder.int8.onnx",
                 sha256: "012e9321373af99021415e0b0eb3ec827b4be3153be6f30d9b448fe65e896e68",
                 kind: FileKind::Weights,
                 bytes: 657_601_403,
             },
             RemoteFile {
                 name: "decoder.int8.onnx",
-                url: "https://huggingface.co/csukuangfj2/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11/resolve/main/decoder.int8.onnx",
+                url: "https://huggingface.co/csukuangfj2/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11/resolve/ab43d895f5985b1bbab8b6eac8607fcdc05343f3/decoder.int8.onnx",
                 sha256: "19f9c98fc6d0a2c33a65a43b36fdb2e914c26c0aa9764be3aebc502a1e982fb0",
                 kind: FileKind::Weights,
                 bytes: 14_978_075,
             },
             RemoteFile {
                 name: "joiner.int8.onnx",
-                url: "https://huggingface.co/csukuangfj2/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11/resolve/main/joiner.int8.onnx",
+                url: "https://huggingface.co/csukuangfj2/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11/resolve/ab43d895f5985b1bbab8b6eac8607fcdc05343f3/joiner.int8.onnx",
                 sha256: "4101c7c679a0bc30483794b27a059e34e79232aa2068d78d51231a22c8b0d7ce",
                 kind: FileKind::Weights,
                 bytes: 9_504_438,
             },
             RemoteFile {
                 name: "tokens.txt",
-                url: "https://huggingface.co/csukuangfj2/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11/resolve/main/tokens.txt",
+                url: "https://huggingface.co/csukuangfj2/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11/resolve/ab43d895f5985b1bbab8b6eac8607fcdc05343f3/tokens.txt",
                 sha256: "729cc103155bafa785f9cd45746cd41cabe97eab7182fc04d594129587958f8a",
                 kind: FileKind::Tokenizer,
                 bytes: 131_440,
@@ -657,42 +657,42 @@ static CATALOG: &[ModelEntry] = &[
         files: &[
             RemoteFile {
                 name: "model.bin",
-                url: "https://huggingface.co/sankity/opus-mt-en-id-ct2-int8/resolve/main/model.bin",
+                url: "https://huggingface.co/sankity/opus-mt-en-id-ct2-int8/resolve/4b29d6dfdee6bb89d533908b1dc0bfb2d9d6acf4/model.bin",
                 sha256: "2b9dc8ce6b00b40a9f1b08457fe0c8abe83b116eb88be5049d26242a41624a1b",
                 kind: FileKind::Weights,
                 bytes: 74_261_035,
             },
             RemoteFile {
                 name: "source.spm",
-                url: "https://huggingface.co/sankity/opus-mt-en-id-ct2-int8/resolve/main/source.spm",
+                url: "https://huggingface.co/sankity/opus-mt-en-id-ct2-int8/resolve/4b29d6dfdee6bb89d533908b1dc0bfb2d9d6acf4/source.spm",
                 sha256: "e88300911c2c573ec5526777a1e84bae698d20925b82dcef9c7248bb0e537ed0",
                 kind: FileKind::Tokenizer,
                 bytes: 795_925,
             },
             RemoteFile {
                 name: "target.spm",
-                url: "https://huggingface.co/sankity/opus-mt-en-id-ct2-int8/resolve/main/target.spm",
+                url: "https://huggingface.co/sankity/opus-mt-en-id-ct2-int8/resolve/4b29d6dfdee6bb89d533908b1dc0bfb2d9d6acf4/target.spm",
                 sha256: "2a8fefe71c7f26cb0c6aa1b9f0cc0f8d18006b20fe41c547af7f25b9c8333465",
                 kind: FileKind::Tokenizer,
                 bytes: 800_687,
             },
             RemoteFile {
                 name: "shared_vocabulary.json",
-                url: "https://huggingface.co/sankity/opus-mt-en-id-ct2-int8/resolve/main/shared_vocabulary.json",
+                url: "https://huggingface.co/sankity/opus-mt-en-id-ct2-int8/resolve/4b29d6dfdee6bb89d533908b1dc0bfb2d9d6acf4/shared_vocabulary.json",
                 sha256: "847ee565009741a6334e25486f5d17606505d387ab8f631a2c3752e165433c96",
                 kind: FileKind::Config,
                 bytes: 994_511,
             },
             RemoteFile {
                 name: "vocab.json",
-                url: "https://huggingface.co/sankity/opus-mt-en-id-ct2-int8/resolve/main/vocab.json",
+                url: "https://huggingface.co/sankity/opus-mt-en-id-ct2-int8/resolve/4b29d6dfdee6bb89d533908b1dc0bfb2d9d6acf4/vocab.json",
                 sha256: "efb902a7e49901c3dcdd4b2e079419a0b6ccead3fa2cabfc90820ce1ba66e157",
                 kind: FileKind::Config,
                 bytes: 1_257_390,
             },
             RemoteFile {
                 name: "config.json",
-                url: "https://huggingface.co/sankity/opus-mt-en-id-ct2-int8/resolve/main/config.json",
+                url: "https://huggingface.co/sankity/opus-mt-en-id-ct2-int8/resolve/4b29d6dfdee6bb89d533908b1dc0bfb2d9d6acf4/config.json",
                 sha256: "8f6496adfc930cbfecbe8281112197705c488fab47d34b4829b06d7f478909af",
                 kind: FileKind::Config,
                 bytes: 223,
@@ -714,42 +714,42 @@ static CATALOG: &[ModelEntry] = &[
         files: &[
             RemoteFile {
                 name: "model.bin",
-                url: "https://huggingface.co/sankity/opus-mt-id-en-ct2-int8/resolve/main/model.bin",
+                url: "https://huggingface.co/sankity/opus-mt-id-en-ct2-int8/resolve/ff748a8648ab95dcb635a50639c95c3e5ec144cc/model.bin",
                 sha256: "0ccbb875f6544b2b17d76646902cf0e84915a0ecd7b3de0e115f63de19205c44",
                 kind: FileKind::Weights,
                 bytes: 74_261_035,
             },
             RemoteFile {
                 name: "source.spm",
-                url: "https://huggingface.co/sankity/opus-mt-id-en-ct2-int8/resolve/main/source.spm",
+                url: "https://huggingface.co/sankity/opus-mt-id-en-ct2-int8/resolve/ff748a8648ab95dcb635a50639c95c3e5ec144cc/source.spm",
                 sha256: "2a8fefe71c7f26cb0c6aa1b9f0cc0f8d18006b20fe41c547af7f25b9c8333465",
                 kind: FileKind::Tokenizer,
                 bytes: 800_687,
             },
             RemoteFile {
                 name: "target.spm",
-                url: "https://huggingface.co/sankity/opus-mt-id-en-ct2-int8/resolve/main/target.spm",
+                url: "https://huggingface.co/sankity/opus-mt-id-en-ct2-int8/resolve/ff748a8648ab95dcb635a50639c95c3e5ec144cc/target.spm",
                 sha256: "e88300911c2c573ec5526777a1e84bae698d20925b82dcef9c7248bb0e537ed0",
                 kind: FileKind::Tokenizer,
                 bytes: 795_925,
             },
             RemoteFile {
                 name: "shared_vocabulary.json",
-                url: "https://huggingface.co/sankity/opus-mt-id-en-ct2-int8/resolve/main/shared_vocabulary.json",
+                url: "https://huggingface.co/sankity/opus-mt-id-en-ct2-int8/resolve/ff748a8648ab95dcb635a50639c95c3e5ec144cc/shared_vocabulary.json",
                 sha256: "847ee565009741a6334e25486f5d17606505d387ab8f631a2c3752e165433c96",
                 kind: FileKind::Config,
                 bytes: 994_511,
             },
             RemoteFile {
                 name: "vocab.json",
-                url: "https://huggingface.co/sankity/opus-mt-id-en-ct2-int8/resolve/main/vocab.json",
+                url: "https://huggingface.co/sankity/opus-mt-id-en-ct2-int8/resolve/ff748a8648ab95dcb635a50639c95c3e5ec144cc/vocab.json",
                 sha256: "efb902a7e49901c3dcdd4b2e079419a0b6ccead3fa2cabfc90820ce1ba66e157",
                 kind: FileKind::Config,
                 bytes: 1_257_390,
             },
             RemoteFile {
                 name: "config.json",
-                url: "https://huggingface.co/sankity/opus-mt-id-en-ct2-int8/resolve/main/config.json",
+                url: "https://huggingface.co/sankity/opus-mt-id-en-ct2-int8/resolve/ff748a8648ab95dcb635a50639c95c3e5ec144cc/config.json",
                 sha256: "8f6496adfc930cbfecbe8281112197705c488fab47d34b4829b06d7f478909af",
                 kind: FileKind::Config,
                 bytes: 223,
@@ -887,6 +887,28 @@ pub fn data_root() -> PathBuf {
     if let Some(root) = DATA_ROOT.get() {
         return root.clone();
     }
+    #[cfg(windows)]
+    {
+        if let Some(base) = std::env::var_os("LOCALAPPDATA")
+            .or_else(|| std::env::var_os("APPDATA"))
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+        {
+            return base.join("Santhra");
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(home) = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+        {
+            return home
+                .join("Library")
+                .join("Application Support")
+                .join("Santhra");
+        }
+    }
     let base = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
@@ -1001,6 +1023,24 @@ mod tests {
                             "https://github.com/k2-fsa/sherpa-onnx/releases/download/",
                         ));
                 assert!(hosted, "unexpected URL for {}: {}", item.id, file.url);
+                if let Some(rest) = file.url.strip_prefix("https://huggingface.co/") {
+                    assert!(
+                        !rest.contains("/resolve/main/"),
+                        "Hugging Face URL for {} must pin a 40-char commit SHA, not main: {}",
+                        item.id,
+                        file.url
+                    );
+                    let rev = rest
+                        .split("/resolve/")
+                        .nth(1)
+                        .and_then(|tail| tail.split('/').next())
+                        .unwrap_or("");
+                    assert!(
+                        rev.len() == 40 && rev.bytes().all(|b| b.is_ascii_hexdigit()),
+                        "Hugging Face URL for {} must use a 40-char hex commit SHA (got {rev:?})",
+                        item.id
+                    );
+                }
                 assert_eq!(file.sha256.len(), 64);
                 assert!(file.bytes > 0);
             }

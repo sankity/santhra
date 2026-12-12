@@ -1,12 +1,12 @@
 # Santhra
 
-Offline live captions for system audio on Linux and Windows, built with PipeWire, WASAPI and
-sherpa-onnx. Santhra captures what your speakers play — no virtual microphone, no cloud service
-— and turns it into streaming captions in a terminal or a desktop window.
+Offline live captions for system audio on **Linux**, **Windows**, and **Android**, built with
+PipeWire, WASAPI, Android `AudioPlaybackCapture`, and `sherpa-onnx`. Santhra captures what your
+speakers play — no virtual microphone, no cloud service — and turns it into streaming captions in
+a terminal, desktop window, or floating overlay.
 
-Linux and Windows system audio are supported; macOS is planned. Android has a Rust/Rune app
-shell in `apps/android` that currently runs a core self-test; playback capture and the caption
-UI land in Phase 6.2. Microphone capture is not implemented yet.
+Linux (`x86_64`), Windows (`x86_64`), and Android 10+ (`arm64-v8a` / `x86_64`) are supported in
+`v1.0.0`; macOS and microphone capture are planned for later releases.
 
 ## Features
 
@@ -36,12 +36,11 @@ UI land in Phase 6.2. Microphone capture is not implemented yet.
   sandbox the app needs `--socket=pulseaudio` to reach PipeWire/PulseAudio.
 - Windows needs no extra packages: system audio is captured with WASAPI loopback from an output
   device. There is no per-application capture and no microphone capture yet.
-- Android: Android SDK (`ANDROID_HOME`) with build-tools, Android NDK, `cmake`, `kotlinc` 2.4 (Kotlin 2.5
-  trips `d8` 9.2), and the Rust targets `aarch64-linux-android` + `x86_64-linux-android`.
-  `scripts/android.sh` finds all of it and the sherpa-onnx JNI libs. The AudioPlaybackCapture host still
-  needs `RECORD_AUDIO`, the MediaProjection consent prompt, a `mediaProjection` foreground
-  service and the `AudioRecord` (Phase 6.2, see `docs/ARCHITECTURE.md`). Only media/game
-  playback that allows capture can be recorded.
+- Android: Android 10+ (`minSdk 29`, `targetSdk 36`), Android SDK (`ANDROID_HOME`) with
+  `android-36` + `build-tools 37.0.0`, NDK `28.2.13676358`, `cmake`, `kotlinc` `2.4.21`, JDK 21 LTS,
+  and Rust targets `aarch64-linux-android` + `x86_64-linux-android` (or use
+  `scripts/android-container.sh` with `podman`/`docker` for a turnkey reproducible environment).
+  Only media/game playback that allows capture can be recorded.
 - Internet on the first build only: `sherpa-onnx-sys` downloads prebuilt native libraries and
   the speech model is fetched separately.
 
@@ -208,9 +207,10 @@ global shortcuts need an app identity before they can be registered. From the re
 the binary on `PATH` and the shipped desktop entry once:
 
 ```bash
-cargo build -p santhra-desktop
+cargo build --locked -p santhra-desktop
 ln -sf "$PWD/target/debug/santhra-desktop" ~/.local/bin/santhra-desktop
-install -Dm644 apps/desktop/santhra.desktop ~/.local/share/applications/santhra.desktop
+install -Dm644 apps/desktop/com.sankity.santhra.desktop ~/.local/share/applications/com.sankity.santhra.desktop
+install -Dm644 apps/desktop/assets/com.sankity.santhra.svg ~/.local/share/icons/hicolor/scalable/apps/com.sankity.santhra.svg
 ```
 
 The desktop entry's `Exec=` name must resolve on `PATH`, otherwise the desktop treats the entry as
@@ -220,9 +220,11 @@ once: the compositor shows a review dialog and only a physical keyboard can appr
 any other key or a click cancels). After approval they are remembered and can be managed with
 `umbriel global-shortcuts --json` or `umbriel global-shortcuts-configure`.
 
-Settings live in `~/.config/santhra/config.toml`; delete it to reset. An unsupported saved
-language falls back to English and an incompatible/stale model id is repaired to the default
-for the selected language. Fonts come from fontconfig (`~/.local/share/fonts` after `fc-cache -f`).
+Settings live in `~/.config/santhra/config.toml` on Linux (`%APPDATA%\Santhra\config.toml` on
+Windows); delete it to reset. Data and models live in `~/.local/share/santhra/` on Linux
+(`%LOCALAPPDATA%\Santhra\` on Windows). An unsupported saved language falls back to English and an
+incompatible/stale model id is repaired to the default for the selected language. Fonts come from
+fontconfig (`~/.local/share/fonts` after `fc-cache -f`).
 
 Recognition → **Caption display** switches between Original, Translated, and Both. In Both mode the
 original line is shown muted above the translation; a small badge marks Pending, Translated, or
@@ -287,7 +289,7 @@ desktop path: `MainActivity` bootstraps core before `super.onCreate`, because Ru
 first view (and reads the data root) from `RuneView`'s constructor. Settings live in
 `filesDir/santhra/config.toml`; exports land in `filesDir/santhra/exports/`. Rune's Kotlin
 host is compiled from the pinned cargo checkout, so no Gradle project is required.
-Package `com.sankity.santhra`, minSdk 26, target 36.
+Package `com.sankity.santhra`, minSdk 29 (Android 10), target 36.
 
 The script builds without Gradle: `cargo`, `kotlinc`, `d8`, `aapt2`, `zipalign`, `apksigner` and
 Python's `zipfile` (plus `cmake`, which builds CTranslate2 for the translation provider).
@@ -322,20 +324,19 @@ from source, while sherpa-onnx ships prebuilt and CTranslate2 is built locally.
 
 Versioning has one source of truth: `[workspace.package] version` in `Cargo.toml`,
 the same version the desktop shows (`vX.Y.Z` in About and in Android Settings →
-Diagnostics). `versionName` is that version; `versionCode = major*1_000_000 +
-minor*1_000 + patch` (0.1.0 → 1000) is injected by `aapt2 link`. Bump the version
-in `Cargo.toml`, then tag.
+Diagnostics). `versionName` is that version; `versionCode = major*10_000_000 +
+minor*100_000 + patch*1_000 + slot` (`999` for final releases, lower slots for prereleases; e.g.
+`1.0.0` → `10_000_999`) is injected by `aapt2 link`. Bump the version in `Cargo.toml`, then tag.
 
-Release builds are pinned so the same commit rebuilds byte-identically (verified by
-building twice and comparing SHA-256 of the aligned-unsigned and the signed APK):
-Rust 1.99.1 (`rust-toolchain.toml`), build-tools 37.0.0, platform `android-36`,
-NDK 30.0.14904198, kotlinc 2.4.21, JDK 27.0.1.1. `--release` fails on a mismatch;
-override with `SANTHRA_BUILD_TOOLS`, `SANTHRA_PLATFORM`, `SANTHRA_ANDROID_NDK`, or
-downgrade to a warning with `SANTHRA_SKIP_PIN_CHECK=1`. Zip entries get fixed
-timestamps from `SOURCE_DATE_EPOCH` (the commit time), `.so` files are stored
-uncompressed, Rust/C++ build paths are remapped, and every build writes
-`target/android/<abi>/build-info.txt` with all versions and hashes. Cross-machine
-reproduction is not guaranteed (NDK/CMake builds are not fully portable yet).
+Release builds are pinned so the same commit rebuilds byte-identically across machines and CI
+(verified by building twice and comparing SHA-256 of the aligned-unsigned and the signed APK):
+Rust 1.99.1 (`rust-toolchain.toml`, `--locked`), build-tools 37.0.0, platform `android-36`,
+NDK 28.2.13676358, kotlinc 2.4.21, JDK 21 LTS — or run `scripts/android-container.sh` via
+`podman`/`docker` (`docker/Containerfile.android`). `--release` fails on a mismatch;
+override with `SANTHRA_BUILD_TOOLS`, `SANTHRA_PLATFORM`, `SANTHRA_ANDROID_NDK`, `SANTHRA_JAVA_MAJOR`,
+or downgrade to a warning with `SANTHRA_SKIP_PIN_CHECK=1`. Zip entries get fixed timestamps from
+`SOURCE_DATE_EPOCH` (the commit time), `.so` files are stored uncompressed, Rust/C++ build paths
+are remapped, and every build writes `target/android/<abi>/build-info.txt` with all versions and hashes.
 
 Signing: debug builds keep using the auto-generated debug keystore. Release builds
 sign with the keystore outside the repo (`~/.config/santhra/android-release.jks`,
@@ -397,8 +398,10 @@ bash scripts/test-eval.sh                          # level 0 + 1 ASR checks, no 
 bash scripts/live-smoke.sh                         # plays a sample WAV through the default sink
 ```
 
-GitHub Actions runs the Rust checks plus the Python unit tests on `ubuntu-latest`
-(Linux only — see `docs/ARCHITECTURE.md`, Decisions).
+GitHub Actions runs the Rust checks (`--locked`), `shellcheck`, and Python unit tests on
+`ubuntu-latest`, full non-Android workspace clippy & tests on `windows-latest`, and Android
+`arm64-v8a` builds on `ubuntu-latest`. Tagged releases (`vX.Y.Z`) run `.github/workflows/release.yml`
+to build and publish Linux, Windows, and signed Android packages with `SHA256SUMS.txt`.
 
 ## ASR evaluation
 
@@ -477,9 +480,11 @@ source recorded in `summary.json`.
 
 ## Documentation
 
-- `README.md` — this file: usage, models, evaluation, licenses.
+- `README.md` — usage, models, evaluation, licenses.
 - `docs/ARCHITECTURE.md` — crate boundaries, dependencies, contracts, decisions.
+- `CHANGELOG.md` — release history.
+- `THIRD_PARTY_LICENSES.md` — bundled library licenses and downloadable model attributions.
 
 ## License
 
-GPL-3.0-or-later. Model licences are listed above; sherpa-onnx is Apache-2.0.
+GPL-3.0-or-later. See `LICENSE` and `THIRD_PARTY_LICENSES.md`.

@@ -32,6 +32,7 @@ class CaptureService : Service() {
         val data = intent?.getParcelableExtra<Intent>(EXTRA_DATA)
         if (data == null) {
             SystemAudio.onServiceFailed("missing media projection data")
+            stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
         }
@@ -40,6 +41,7 @@ class CaptureService : Service() {
             val projection = manager.getMediaProjection(resultCode, data)
             if (projection == null) {
                 SystemAudio.onServiceFailed("media projection unavailable")
+                stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -76,6 +78,7 @@ class CaptureService : Service() {
                 record.release()
                 projection.stop()
                 SystemAudio.onServiceFailed("AudioRecord not initialized (state $state)")
+                stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -83,9 +86,17 @@ class CaptureService : Service() {
             SystemAudio.onRecordReady(record, projection)
         } catch (err: Exception) {
             SystemAudio.onServiceFailed("capture setup failed: ${err.message}")
+            stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
         }
         return START_NOT_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        SystemAudio.release()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {

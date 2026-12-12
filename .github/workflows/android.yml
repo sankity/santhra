@@ -6,7 +6,8 @@ on:
     paths:
       - 'apps/android/**'
       - 'crates/**'
-      - 'scripts/android.sh'
+      - 'scripts/android*.sh'
+      - 'docker/Containerfile.android'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
@@ -15,7 +16,8 @@ on:
     paths:
       - 'apps/android/**'
       - 'crates/**'
-      - 'scripts/android.sh'
+      - 'scripts/android*.sh'
+      - 'docker/Containerfile.android'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'rust-toolchain.toml'
@@ -33,14 +35,22 @@ env:
   KOTLIN_VERSION: '2.4.21'
   SANTHRA_PLATFORM: 'android-36'
   SANTHRA_BUILD_TOOLS: '37.0.0'
+  SANTHRA_ANDROID_NDK: '28.2.13676358'
+  SANTHRA_JAVA_MAJOR: '21'
 
 jobs:
   android:
     name: Android (arm64-v8a)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
+
+      - name: Install JDK 21 LTS (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
 
       - name: Install Rust (aarch64-linux-android)
         uses: dtolnay/rust-toolchain@master
@@ -48,14 +58,30 @@ jobs:
           toolchain: '1.99.1'
           targets: aarch64-linux-android
 
+      - name: Install Linux host build deps for host tests
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            cmake \
+            libpipewire-0.3-dev \
+            libspa-0.2-dev \
+            libclang-dev \
+            libxkbcommon-dev \
+            pkg-config
+
       - name: Cache Rust & sherpa-onnx prebuilt
         uses: Swatinem/rust-cache@v2
         with:
-          key: android-arm64-v8a
+          key: android-arm64-v8a-ndk28
           cache-on-failure: true
-          env-vars: SANTHRA_PLATFORM SANTHRA_BUILD_TOOLS
+          env-vars: SANTHRA_PLATFORM SANTHRA_BUILD_TOOLS SANTHRA_ANDROID_NDK
           cache-directories: |
             target/sherpa-onnx-prebuilt
+
+      - name: Host unit tests (santhra-android)
+        run: cargo test --locked -p santhra-android
 
       - name: Cache Kotlin compiler
         id: kotlinc-cache
@@ -82,27 +108,30 @@ jobs:
         id: android-sdk-path
         run: echo "sdk=${ANDROID_HOME:?ANDROID_HOME is not set}" >> "$GITHUB_OUTPUT"
 
-      - name: Cache Android SDK platform & build-tools
+      - name: Cache Android SDK platform, build-tools & NDK
         id: android-sdk-cache
         uses: actions/cache@v4
         with:
           path: |
             ${{ steps.android-sdk-path.outputs.sdk }}/platforms/${{ env.SANTHRA_PLATFORM }}
             ${{ steps.android-sdk-path.outputs.sdk }}/build-tools/${{ env.SANTHRA_BUILD_TOOLS }}
-          key: ${{ runner.os }}-android-sdk-${{ env.SANTHRA_PLATFORM }}-${{ env.SANTHRA_BUILD_TOOLS }}
+            ${{ steps.android-sdk-path.outputs.sdk }}/ndk/${{ env.SANTHRA_ANDROID_NDK }}
+          key: ${{ runner.os }}-android-sdk-${{ env.SANTHRA_PLATFORM }}-${{ env.SANTHRA_BUILD_TOOLS }}-${{ env.SANTHRA_ANDROID_NDK }}
 
-      - name: Ensure Android SDK platform & build-tools
+      - name: Ensure Android SDK platform, build-tools & NDK
         run: |
           set -euo pipefail
           SDK="${ANDROID_HOME:?ANDROID_HOME is not set}"
           PACKAGES=()
           [ -d "$SDK/platforms/$SANTHRA_PLATFORM" ] || PACKAGES+=("platforms;$SANTHRA_PLATFORM")
           [ -d "$SDK/build-tools/$SANTHRA_BUILD_TOOLS" ] || PACKAGES+=("build-tools;$SANTHRA_BUILD_TOOLS")
+          [ -d "$SDK/ndk/$SANTHRA_ANDROID_NDK" ] || PACKAGES+=("ndk;$SANTHRA_ANDROID_NDK")
           if [ "${#PACKAGES[@]}" -gt 0 ]; then
             SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
             yes | "$SDKMANAGER" --licenses >/dev/null || true
             "$SDKMANAGER" "${PACKAGES[@]}"
           fi
+          echo "ANDROID_NDK_HOME=$SDK/ndk/$SANTHRA_ANDROID_NDK" >> "$GITHUB_ENV"
 
       - name: Build & verify Android APK (arm64-v8a)
         run: ./scripts/android.sh --abi arm64-v8a --build-only

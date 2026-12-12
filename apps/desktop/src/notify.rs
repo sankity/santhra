@@ -1,9 +1,13 @@
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use rune_notify::Notification;
 
 use crate::app::DownloadStatus;
+
+/// Suppress identical notifications within this window while allowing later retries to surface.
+const DEDUP_COOLDOWN: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
@@ -27,16 +31,24 @@ impl Event {
         let id = self.id();
         match self {
             Event::DownloadDone(model) => {
-                Notification::new(id, "Model ready").body(format!("{model} finished downloading"))
+                Notification::new(id, crate::i18n::t!("notify_model_ready")).body(crate::i18n::tf!(
+                    "notify_model_ready_body",
+                    &[("model", model)]
+                ))
             }
             Event::DownloadFailed(reason) => {
-                Notification::new(id, "Model download failed").body(reason.clone())
+                Notification::new(id, crate::i18n::t!("notify_download_failed"))
+                    .body(reason.clone())
             }
             Event::CaptureFailed(reason) => {
-                Notification::new(id, "Audio capture stopped").body(reason.clone())
+                Notification::new(id, crate::i18n::t!("notify_capture_stopped"))
+                    .body(reason.clone())
             }
             Event::SourceLost(label) => {
-                Notification::new(id, "Audio source lost").body(format!("Continuing on {label}"))
+                Notification::new(id, crate::i18n::t!("notify_source_lost")).body(crate::i18n::tf!(
+                    "notify_source_lost_body",
+                    &[("label", label)]
+                ))
             }
         }
     }
@@ -50,16 +62,27 @@ pub fn event_for_download(status: &DownloadStatus) -> Option<Event> {
     }
 }
 
-fn claim(posted: &mut HashSet<String>, event: &Event) -> bool {
-    posted.insert(event.id())
+fn claim_at(posted: &mut HashMap<String, Instant>, event: &Event, now: Instant) -> bool {
+    let key = event.id();
+    if let Some(last) = posted.get(&key)
+        && now.saturating_duration_since(*last) < DEDUP_COOLDOWN
+    {
+        return false;
+    }
+    posted.retain(|_, ts| now.saturating_duration_since(*ts) < DEDUP_COOLDOWN);
+    posted.insert(key, now);
+    true
 }
 
 /// Posts on a background thread: the first notification on Linux may wait ~2.5 s
 /// for the notification server, and errors here must never touch the UI thread.
 pub fn post(event: Event) {
-    static POSTED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-    let mut posted = POSTED.get_or_init(Default::default).lock().unwrap();
-    if !claim(&mut posted, &event) {
+    static POSTED: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+    let mut posted = POSTED
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if !claim_at(&mut posted, &event, Instant::now()) {
         return;
     }
     drop(posted);
@@ -98,11 +121,17 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_events_are_claimed_once() {
-        let mut posted = HashSet::new();
+    fn duplicate_events_are_deduplicated_within_cooldown() {
+        let mut posted = HashMap::new();
         let event = Event::DownloadDone("m".into());
-        assert!(claim(&mut posted, &event));
-        assert!(!claim(&mut posted, &event));
-        assert!(claim(&mut posted, &Event::DownloadDone("other".into())));
+        let t0 = Instant::now();
+        assert!(claim_at(&mut posted, &event, t0));
+        assert!(!claim_at(&mut posted, &event, t0 + Duration::from_secs(5)));
+        assert!(claim_at(
+            &mut posted,
+            &Event::DownloadDone("other".into()),
+            t0 + Duration::from_secs(5)
+        ));
+        assert!(claim_at(&mut posted, &event, t0 + DEDUP_COOLDOWN));
     }
 }

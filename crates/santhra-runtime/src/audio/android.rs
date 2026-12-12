@@ -1,5 +1,5 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
@@ -20,29 +20,41 @@ const HOST_CLASS: &jni::strings::JNIStr = jni_str!("com.sankity.santhra.audio.Sy
 const READY_TIMEOUT: Duration = Duration::from_secs(5);
 const RECORD_STATE_INITIALIZED: jint = 1;
 
-/// JVM plus the Activity class loader. Rune's host library never initializes
-/// `ndk_context`, and `FindClass` from a Rust thread uses the system loader and
-/// cannot see app classes, so the shell registers its loader explicitly.
+/// Process-wide JVM and app ClassLoader. Stored once; the active `Activity`
+/// reference lives separately so Activity recreation updates it instead of leaking
+/// a destroyed Activity handle.
 struct Host {
     vm: JavaVM,
     loader: Global<JClassLoader<'static>>,
-    activity: Global<JObject<'static>>,
 }
 
 static HOST: OnceLock<Host> = OnceLock::new();
+static ACTIVITY: Mutex<Option<Global<JObject<'static>>>> = Mutex::new(None);
 
-/// Called once by the app shell, from a native method so the Activity class
-/// loader and the Activity instance are available.
+/// Called by the app shell on `MainActivity.onCreate`, storing the JVM/ClassLoader
+/// once and refreshing the live Activity reference on every recreation.
 pub fn init_host(env: &mut Env, loader: JClassLoader, activity: &JObject) -> Result<()> {
-    let vm = env.get_java_vm()?;
-    let loader = env.new_global_ref(loader)?;
-    let activity = env.new_global_ref(activity)?;
-    let _ = HOST.set(Host {
-        vm,
-        loader,
-        activity,
-    });
+    if HOST.get().is_none() {
+        let vm = env.get_java_vm()?;
+        let loader = env.new_global_ref(loader)?;
+        let _ = HOST.set(Host { vm, loader });
+    }
+    let activity_ref = env.new_global_ref(activity)?;
+    *ACTIVITY.lock().unwrap_or_else(|e| e.into_inner()) = Some(activity_ref);
     Ok(())
+}
+
+/// Clears the cached Activity reference from `MainActivity.onDestroy` only if it
+/// still points to the destroyed instance (preserving a newly recreated Activity).
+pub fn clear_host_activity(env: &mut Env, activity: &JObject) {
+    let mut guard = ACTIVITY.lock().unwrap_or_else(|e| e.into_inner());
+    let matches = guard.as_ref().is_some_and(|stored| {
+        env.is_same_object(stored.as_obj(), activity)
+            .unwrap_or(false)
+    });
+    if matches {
+        *guard = None;
+    }
 }
 
 impl Host {
@@ -50,6 +62,14 @@ impl Host {
         LoaderContext::Loader(&self.loader)
             .load_class(env, HOST_CLASS, false)
             .map_err(|err| anyhow!("load {HOST_CLASS}: {err}"))
+    }
+
+    fn active_activity<'local>(&self, env: &mut Env<'local>) -> Result<JObject<'local>> {
+        let guard = ACTIVITY.lock().unwrap_or_else(|e| e.into_inner());
+        let activity = guard
+            .as_ref()
+            .ok_or_else(|| anyhow!("android activity is not attached"))?;
+        Ok(env.new_local_ref(activity.as_obj())?)
     }
 
     fn with_env<T>(&self, f: impl FnOnce(&mut Env, &Host) -> Result<T>) -> Result<T> {
@@ -77,11 +97,12 @@ pub fn prepare_capture() -> Result<()> {
         .ok_or_else(|| anyhow!("android audio host is not initialized"))?;
     host.with_env(|env, host| {
         let class = host.class(env)?;
+        let activity = host.active_activity(env)?;
         env.call_static_method(
             class,
             jni_str!("prepareCapture"),
             jni_sig!("(Landroid/app/Activity;)V"),
-            &[JValue::Object(host.activity.as_obj())],
+            &[JValue::Object(&activity)],
         )?;
         Ok(())
     })

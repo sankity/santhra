@@ -242,6 +242,12 @@ pub const OVERLAY_HIGHLIGHT_SWATCHES: [(&str, &str); 8] = [
     ("Amber", "#92400E"),
 ];
 
+pub const ANDROID_CONFIG_SCHEMA_VERSION: u32 = 1;
+
+fn default_schema_version() -> u32 {
+    ANDROID_CONFIG_SCHEMA_VERSION
+}
+
 fn default_overlay_highlight_color() -> String {
     "#000000".into()
 }
@@ -265,6 +271,8 @@ fn default_true() -> bool {
 /// Settings subset for the Android shell, persisted as TOML under the data root.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct AndroidSettings {
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u32,
     /// UI/spoken language: "en" or "id".
     pub language: String,
     pub model_id: String,
@@ -294,6 +302,7 @@ pub struct AndroidSettings {
 impl Default for AndroidSettings {
     fn default() -> Self {
         Self {
+            schema_version: ANDROID_CONFIG_SCHEMA_VERSION,
             language: "en".into(),
             model_id: "zipformer-en-20m".into(),
             vad_enabled: true,
@@ -319,7 +328,22 @@ impl AndroidSettings {
 
     pub fn load_from(path: &Path) -> Option<Self> {
         let text = std::fs::read_to_string(path).ok()?;
-        toml::from_str(&text).ok()
+        match toml::from_str::<Self>(&text) {
+            Ok(mut parsed) => {
+                parsed.schema_version = ANDROID_CONFIG_SCHEMA_VERSION;
+                Some(parsed)
+            }
+            Err(err) => {
+                let backup = path.with_extension("toml.bak");
+                let _ = std::fs::copy(path, &backup);
+                eprintln!(
+                    "warning: failed to parse {} ({err}); backed up to {}",
+                    path.display(),
+                    backup.display()
+                );
+                None
+            }
+        }
     }
 
     pub fn save(&self) -> Result<()> {
@@ -327,11 +351,23 @@ impl AndroidSettings {
     }
 
     pub fn save_to(&self, path: &Path) -> Result<()> {
+        use std::io::Write;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
         let text = toml::to_string_pretty(self)?;
-        std::fs::write(path, text)?;
+        let tmp = path.with_extension("toml.tmp");
+        {
+            let mut file = std::fs::File::create(&tmp)?;
+            file.write_all(text.as_bytes())?;
+            file.sync_all()?;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+        }
+        std::fs::rename(&tmp, path)?;
         Ok(())
     }
 
