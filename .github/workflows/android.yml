@@ -1,0 +1,118 @@
+name: Android CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/android/**'
+      - 'crates/**'
+      - 'scripts/android.sh'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - '.github/workflows/android.yml'
+  pull_request:
+    paths:
+      - 'apps/android/**'
+      - 'crates/**'
+      - 'scripts/android.sh'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - '.github/workflows/android.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  KOTLIN_VERSION: '2.4.21'
+  SANTHRA_PLATFORM: 'android-36'
+  SANTHRA_BUILD_TOOLS: '37.0.0'
+
+jobs:
+  android:
+    name: Android (arm64-v8a)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (aarch64-linux-android)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          targets: aarch64-linux-android
+
+      - name: Cache Rust & sherpa-onnx prebuilt
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: android-arm64-v8a
+          cache-on-failure: true
+          env-vars: SANTHRA_PLATFORM SANTHRA_BUILD_TOOLS
+          cache-directories: |
+            target/sherpa-onnx-prebuilt
+
+      - name: Cache Kotlin compiler
+        id: kotlinc-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/kotlinc-${{ env.KOTLIN_VERSION }}
+          key: ${{ runner.os }}-kotlinc-${{ env.KOTLIN_VERSION }}
+
+      - name: Install Kotlin compiler ${{ env.KOTLIN_VERSION }}
+        if: steps.kotlinc-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          dest="$HOME/.local/kotlinc-${KOTLIN_VERSION}"
+          mkdir -p "$HOME/.local"
+          curl -fsSL "https://github.com/JetBrains/kotlin/releases/download/v${KOTLIN_VERSION}/kotlin-compiler-${KOTLIN_VERSION}.zip" -o /tmp/kotlinc.zip
+          unzip -q /tmp/kotlinc.zip -d /tmp/kotlinc-extract
+          mv /tmp/kotlinc-extract/kotlinc "$dest"
+          rm -rf /tmp/kotlinc.zip /tmp/kotlinc-extract
+
+      - name: Add Kotlin compiler to PATH
+        run: echo "$HOME/.local/kotlinc-${KOTLIN_VERSION}/bin" >> "$GITHUB_PATH"
+
+      - name: Cache Android SDK platform & build-tools
+        id: android-sdk-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.ANDROID_HOME }}/platforms/${{ env.SANTHRA_PLATFORM }}
+            ${{ env.ANDROID_HOME }}/build-tools/${{ env.SANTHRA_BUILD_TOOLS }}
+          key: ${{ runner.os }}-android-sdk-${{ env.SANTHRA_PLATFORM }}-${{ env.SANTHRA_BUILD_TOOLS }}
+
+      - name: Ensure Android SDK platform & build-tools
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:?ANDROID_HOME is not set}"
+          PACKAGES=()
+          [ -d "$SDK/platforms/$SANTHRA_PLATFORM" ] || PACKAGES+=("platforms;$SANTHRA_PLATFORM")
+          [ -d "$SDK/build-tools/$SANTHRA_BUILD_TOOLS" ] || PACKAGES+=("build-tools;$SANTHRA_BUILD_TOOLS")
+          if [ "${#PACKAGES[@]}" -gt 0 ]; then
+            SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+            yes | "$SDKMANAGER" --licenses >/dev/null || true
+            "$SDKMANAGER" "${PACKAGES[@]}"
+          fi
+
+      - name: Build & verify Android APK (arm64-v8a)
+        run: ./scripts/android.sh --abi arm64-v8a --build-only
+
+      - name: Upload build metadata
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-arm64-v8a-build-info
+          path: target/android/arm64-v8a/build-info.txt
+          retention-days: 7
+
+      - name: Upload debug APK (manual dispatch only)
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: santhra-arm64-v8a-debug-apk
+          path: target/android/arm64-v8a/santhra-arm64-v8a.apk
+          retention-days: 3

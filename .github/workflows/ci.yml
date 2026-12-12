@@ -3,7 +3,29 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'LICENSE'
+      - 'evaluation/**'
+      - 'apps/android/java/**'
+      - 'apps/android/res/**'
+      - 'apps/android/AndroidManifest.xml'
+      - 'scripts/android*.sh'
   pull_request:
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'LICENSE'
+      - 'evaluation/**'
+      - 'apps/android/java/**'
+      - 'apps/android/res/**'
+      - 'apps/android/AndroidManifest.xml'
+      - 'scripts/android*.sh'
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -13,35 +35,40 @@ jobs:
   linux:
     name: Linux
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Evaluator unit tests (offline)
+        run: python3 -m unittest scripts/test_asr_eval.py
 
       # pipewire-sys runs bindgen (libclang). The desktop binary links -lxkbcommon even
       # though it uses xkbcommon-dl, so its development package is required at link time.
       # Wayland is dlopen-based and needs no development headers.
       - name: Install system dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
             libpipewire-0.3-dev \
             libspa-0.2-dev \
             libclang-dev \
             libxkbcommon-dev \
             pkg-config
 
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: "1.99.1"
-          components: rustfmt, clippy
-
       - name: Cache cargo and target
         uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-
-      - name: Format
-        run: cargo fmt --all --check
+          cache-directories: |
+            target/sherpa-onnx-prebuilt
 
       - name: Clippy
         run: cargo clippy --all-targets --all-features -- -D warnings
@@ -49,27 +76,26 @@ jobs:
       - name: Test
         run: cargo test --all
 
-      - name: Evaluator unit tests (offline)
-        run: python3 -m unittest scripts/test_asr_eval.py
-
   # The audio backends are platform-specific: PipeWire on Linux, WASAPI on Windows.
   # Only the runtime crate is in scope here; desktop/CLI Windows support is not yet verified.
   windows:
     name: Windows
     runs-on: windows-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.99.1"
-          components: rustfmt, clippy
+          components: clippy
 
       - name: Cache cargo and target
         uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
+          cache-directories: |
+            target/sherpa-onnx-prebuilt
 
       - name: Clippy
         run: cargo clippy -p santhra-runtime --all-targets -- -D warnings
