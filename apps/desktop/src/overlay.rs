@@ -1,11 +1,13 @@
 use rune::{
     Align, Availability, Cx, DisplayTarget, Drag, El, KeyPolicy, OverlayCapabilities, OverlayInput,
     OverlayOptions, OverlayPlacement, OverlaySpec, OverlaySupport, Phase, ScreenEdge, ScrollSpec,
-    Tx, col, el, text,
+    TextHighlight, Tx, col, el, text,
 };
 
 use crate::app::{Shared, State};
-use crate::settings::{CaptionMode, OverlayAnchor, OverlayLayout, OverlayShadow, Settings};
+use crate::settings::{
+    CaptionMode, OverlayAnchor, OverlayLayout, OverlayShadow, OverlayStyle, Settings,
+};
 
 /// Caption block size limits, shared by the drag, the grip and the Settings sliders.
 pub const MIN_SIZE: (f32, f32) = (240.0, 80.0);
@@ -299,15 +301,22 @@ pub fn view_overlay(_: &State, _: &mut Cx<State>) -> El {
         settings.max_lines,
     )];
     if finals.is_empty() && !partial_shown {
-        body = body.child(
-            text(crate::i18n::t!("no_captions_yet"))
-                .wrap_anywhere()
-                .shrink()
-                .grow(1.0)
-                .min_w(0.0)
-                .font(shared.caption_style(false))
-                .color(settings.text_color_value().alpha(0.72)),
-        );
+        let placeholder = crate::i18n::t!("no_captions_yet");
+        let font = caption_text_style(shared.caption_style(false), settings.overlay_style);
+        let placeholder_el = text(placeholder)
+            .wrap_anywhere()
+            .shrink()
+            .grow(1.0)
+            .min_w(0.0)
+            .font(font)
+            .color(settings.text_color_value().alpha(0.72));
+        body = body.child(apply_text_highlight(
+            placeholder_el,
+            placeholder,
+            font.size,
+            &settings,
+            true,
+        ));
     } else {
         for line in finals {
             let content = if translated_mode {
@@ -336,10 +345,11 @@ pub fn view_overlay(_: &State, _: &mut Cx<State>) -> El {
         .or_else(|| settings.overlay_pos.map(|[x, y]| (x, y)))
         .unwrap_or((0.0, 0.0));
 
+    let highlight_mode = settings.overlay_style == OverlayStyle::TextHighlight;
     let grip = if settings.overlay_click_through {
         el()
     } else {
-        rune::row()
+        let mut grip_el = rune::row()
             .key("overlay-grip")
             .size(GRIP, GRIP)
             .pin(None, None, Some(4.0), Some(4.0))
@@ -350,39 +360,103 @@ pub fn view_overlay(_: &State, _: &mut Cx<State>) -> El {
             .child(
                 rune::icon(&rune_kit::glyphs::RESIZE_GRIP, 12.0)
                     .color(settings.text_color_value().alpha(0.32)),
-            )
+            );
+        if highlight_mode {
+            grip_el = grip_el.group_opacity(0.0, 1.0);
+        }
+        grip_el
     };
+
+    let scroll_viewport = col()
+        .key("overlay-scroll")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .min_w(0.0)
+        .scroll(ScrollSpec::stick_bottom())
+        .clip_rounded(14.0)
+        // The focusable scroll viewport can be the press target instead of the block.
+        .on_drag(on_move_drag)
+        .child(body);
 
     let mut block = col()
         .key("overlay-caption")
         .absolute(origin.0, origin.1)
         .w(size.0)
         .h(size.1)
-        .radius(14.0)
-        .fill(settings.background_color_value())
-        .border(1.0, settings.text_color_value().alpha(0.14))
-        .hit()
-        .on_drag(on_move_drag)
-        .child(
-            col()
-                .key("overlay-scroll")
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .min_w(0.0)
-                .scroll(ScrollSpec::stick_bottom())
-                .clip_rounded(14.0)
-                // The focusable scroll viewport can be the press target instead of the block.
-                .on_drag(on_move_drag)
-                .child(body),
-        )
-        .child(grip);
+        .radius(14.0);
 
-    if settings.overlay_frosted && settings.overlay_opacity < 0.99 {
-        block = block.backdrop_blur(12.0);
+    match settings.overlay_style {
+        OverlayStyle::Card => {
+            block = block
+                .fill(settings.background_color_value())
+                .border(1.0, settings.text_color_value().alpha(0.14));
+            if settings.overlay_frosted && settings.overlay_opacity < 0.99 {
+                block = block.backdrop_blur(12.0);
+            }
+        }
+        OverlayStyle::TextHighlight => {
+            if !settings.overlay_click_through {
+                block = block
+                    .hover_group_pointer()
+                    .border(1.0, rune::Color::TRANSPARENT)
+                    .hover_border(settings.text_color_value().alpha(0.24))
+                    .press_border(settings.text_color_value().alpha(0.35));
+            }
+        }
     }
 
+    let block = block
+        .hit()
+        .on_drag(on_move_drag)
+        .child(scroll_viewport)
+        .child(grip);
+
     col().key("overlay").w_full().h_full().child(block)
+}
+
+pub(crate) fn highlight_metrics(font_size: f32) -> (f32, f32, f32) {
+    let pad = (font_size * 0.18).clamp(3.5, 5.0);
+    let vpad = (font_size * 0.16).clamp(2.5, 5.0);
+    let radius = (font_size * 0.22).clamp(4.0, 8.0);
+    (pad, vpad, radius)
+}
+
+pub(crate) fn caption_text_style(
+    base: rune::TextStyle,
+    style: OverlayStyle,
+) -> rune::TextStyle {
+    match style {
+        OverlayStyle::Card => base,
+        OverlayStyle::TextHighlight => {
+            let (_, vpad, _) = highlight_metrics(base.size);
+            let lh = (base.size * 1.56).max(base.size + 2.0 * vpad + 4.0).round();
+            base.lh(lh)
+        }
+    }
+}
+
+pub(crate) fn apply_text_highlight(
+    el: El,
+    content: &str,
+    font_size: f32,
+    settings: &Settings,
+    italic: bool,
+) -> El {
+    if settings.overlay_style != OverlayStyle::TextHighlight || content.trim().is_empty() {
+        return el;
+    }
+    let mut bg = settings.highlight_color_value();
+    if italic {
+        bg = bg.alpha(bg.a * 0.90);
+    }
+    let (pad, vpad, radius) = highlight_metrics(font_size);
+    el.text_highlight(
+        TextHighlight::new(0..content.len(), bg)
+            .pad(pad)
+            .vpad(vpad)
+            .radius(radius),
+    )
 }
 
 fn caption(content: &str, shared: &Shared, settings: &Settings, italic: bool) -> El {
@@ -391,6 +465,7 @@ fn caption(content: &str, shared: &Shared, settings: &Settings, italic: bool) ->
     } else {
         settings.text_color_value()
     };
+    let font = caption_text_style(shared.caption_style(italic), settings.overlay_style);
     let el = text(content.to_owned())
         .wrap_anywhere()
         .max_lines(settings.max_lines.max(1))
@@ -398,12 +473,13 @@ fn caption(content: &str, shared: &Shared, settings: &Settings, italic: bool) ->
         .shrink()
         .grow(1.0)
         .min_w(0.0)
-        .font(shared.caption_style(italic))
+        .font(font)
         .color(ink);
-    match shadow_spec(settings.overlay_shadow) {
+    let el = match shadow_spec(settings.overlay_shadow) {
         Some((dx, dy, blur)) => el.text_shadow(dx, dy, blur, shadow_color()),
         None => el,
-    }
+    };
+    apply_text_highlight(el, content, font.size, settings, italic)
 }
 
 pub(crate) fn shadow_spec(shadow: OverlayShadow) -> Option<(f32, f32, f32)> {
@@ -613,5 +689,98 @@ mod tests {
         status.availability = Some(Availability::Unavailable);
         status.failure = Some("no layer-shell".into());
         assert_eq!(status_text(&status), "Overlay unavailable: no layer-shell");
+    }
+
+    #[test]
+    fn highlight_metrics_and_line_height_prevent_line_overlap() {
+        for size in [12.0_f32, 32.0, 72.0] {
+            let (pad, vpad, radius) = highlight_metrics(size);
+            assert!((3.5..=5.0).contains(&pad), "size={size} pad={pad}");
+            assert!((2.5..=5.0).contains(&vpad), "size={size} vpad={vpad}");
+            assert!((4.0..=8.0).contains(&radius), "size={size} radius={radius}");
+
+            let base = rune::TextStyle::new(size, 500.0);
+            let card_style = caption_text_style(base, OverlayStyle::Card);
+            assert_eq!(card_style, base);
+
+            let hl_style = caption_text_style(base, OverlayStyle::TextHighlight);
+            assert!(
+                hl_style.line_height > size + 2.0 * vpad,
+                "size={size} lh={} vpad={vpad}",
+                hl_style.line_height
+            );
+        }
+    }
+
+    #[test]
+    fn text_highlight_paints_visible_rect_independent_of_card_opacity_and_has_no_resting_border() {
+        let settings = Settings {
+            overlay_style: OverlayStyle::TextHighlight,
+            overlay_opacity: 0.1,
+            highlight_color: "#0B1B33FF".into(),
+            highlight_opacity: 0.85,
+            overlay_click_through: false,
+            font_size: 12.0,
+            ..Default::default()
+        };
+        let mut rt = rune::Runtime::new(
+            settings,
+            |settings: &Settings, _| {
+                let sample = "Hello highlighted captions";
+                let font = caption_text_style(rune::TextStyle::new(12.0, 500.0), settings.overlay_style);
+                let caption_el = apply_text_highlight(
+                    text(sample)
+                        .wrap_anywhere()
+                        .max_lines(2)
+                        .elide_head()
+                        .shrink()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .font(font)
+                        .color(settings.text_color_value()),
+                    sample,
+                    font.size,
+                    settings,
+                    false,
+                );
+                let block = col()
+                    .w(420.0)
+                    .h(120.0)
+                    .radius(14.0)
+                    .hover_group_pointer()
+                    .border(1.0, rune::Color::TRANSPARENT)
+                    .hover_border(settings.text_color_value().alpha(0.24))
+                    .hit()
+                    .child(col().w_full().px(18.0).py(14.0).child(caption_el));
+                col().w_full().h_full().child(block)
+            },
+            (460.0, 160.0),
+            rune::Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+
+        let visible_highlights = rt
+            .instances
+            .iter()
+            .filter(|inst| inst.params[1] == 0.0 && inst.fill[3] >= 0.80)
+            .count();
+        assert!(
+            visible_highlights >= 1,
+            "expected at least one visible highlight rect (>=0.80 alpha), got instances: {:?}",
+            rt.instances
+                .iter()
+                .map(|i| (i.params[1], i.rect, i.fill, i.border))
+                .collect::<Vec<_>>()
+        );
+
+        let visible_borders = rt
+            .instances
+            .iter()
+            .filter(|inst| inst.border[3] > 0.0)
+            .count();
+        assert_eq!(
+            visible_borders, 0,
+            "text highlight overlay must not paint a border while not hovered"
+        );
     }
 }

@@ -7,7 +7,7 @@ use rune_kit::{
     IconButtonVariant, Kit, RollingText, Sheet, Slider, Spinner,
 };
 
-use crate::core;
+use crate::core::{self, OverlayBackdrop};
 use crate::strings::t;
 use crate::theme::{self, icons};
 use crate::{CaptureState, Screen, State, format_mmss, lang};
@@ -483,6 +483,29 @@ pub fn quick_display_sheet(
             },
             kit,
         ))
+        .child(
+            col()
+                .w_full()
+                .gap(6.0)
+                .pt(2.0)
+                .child(
+                    text(t(l, "overlay_style"))
+                        .font(kit.ty.small)
+                        .color(kit.c.text_muted),
+                )
+                .child(theme::m3_segmented(
+                    "quick-overlay-style",
+                    &[t(l, "overlay_style_card"), t(l, "overlay_style_highlight")],
+                    s.settings.overlay_style.index(),
+                    |s: &mut State, idx: usize| {
+                        s.settings.overlay_style = OverlayBackdrop::from_index(idx);
+                        let _ = s.settings.save();
+                        s.sync_overlay_style();
+                    },
+                    dark,
+                    kit,
+                )),
+        )
         .child(theme::m3_toggle_row(
             "quick-timestamps",
             t(l, "show_timestamps"),

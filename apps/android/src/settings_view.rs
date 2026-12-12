@@ -1,13 +1,13 @@
 //! Settings tab: grouped Material 3 cards for Appearance, Language & Recognition,
 //! and a Collapsible System & Diagnostics panel with DescriptionList and Engine Test.
 
-use rune::{El, ScrollSpec, TextStyle, col, el, icon, row, spacer, text};
+use rune::{Color, El, ScrollSpec, TextHighlight, TextStyle, col, el, icon, row, spacer, text};
 use rune_kit::{
     Button, ButtonVariant, Callout, Collapsible, ControlSize, DescriptionList,
     DescriptionListLayout, Kit, Slider, Spinner,
 };
 
-use crate::core::{self, UiTheme};
+use crate::core::{self, OVERLAY_HIGHLIGHT_SWATCHES, OverlayBackdrop, UiTheme};
 use crate::strings::t;
 use crate::theme::{self, icons};
 use crate::{Screen, State, lang};
@@ -143,8 +143,59 @@ pub fn settings_screen(s: &State, safe_area: [f32; 4], dark: bool, kit: &Kit) ->
     );
 
     // 2. Floating Overlay Card
-    let opacity_pct = (s.settings.overlay_opacity.clamp(0.40, 0.95) * 100.0).round() as u32;
+    let opacity = s.settings.overlay_opacity.clamp(0.40, 0.95);
+    let opacity_pct = (opacity * 100.0).round() as u32;
     let overlay_lines_idx = s.settings.overlay_max_lines.clamp(1, 5) - 1;
+    let sample_text = t(l, "preview_sample");
+    let preview_size = font_size.clamp(14.0, 20.0);
+    let is_highlight = s.settings.overlay_style == OverlayBackdrop::TextHighlight;
+    let preview_style = TextStyle {
+        size: preview_size,
+        weight: 500.0,
+        line_height: if is_highlight {
+            (preview_size * 1.56).round()
+        } else {
+            (preview_size * 1.38).round()
+        },
+        ..kit.ty.ui
+    };
+    let mut preview_label = text(sample_text)
+        .font(preview_style)
+        .color(Color::WHITE)
+        .wrap();
+    if is_highlight {
+        let bg = rune::color::hex(&s.settings.overlay_highlight_color)
+            .unwrap_or(Color::BLACK)
+            .alpha(opacity);
+        preview_label = preview_label.text_highlight(
+            TextHighlight::new(0..sample_text.len(), bg)
+                .pad(4.0)
+                .vpad(2.5)
+                .radius(5.0),
+        );
+    }
+    let preview_inner = if is_highlight {
+        col().w_full().px(12.0).py(10.0).child(preview_label)
+    } else {
+        let card_bg = rune::color::hex("#121318")
+            .unwrap_or(Color::BLACK)
+            .alpha(opacity);
+        col()
+            .w_full()
+            .px(12.0)
+            .py(10.0)
+            .radius(10.0)
+            .fill(card_bg)
+            .border(1.0, Color::WHITE.alpha(0.16))
+            .child(preview_label)
+    };
+    let overlay_preview = col()
+        .w_full()
+        .padding(12.0)
+        .radius(12.0)
+        .fill(rune::color::hex("#18181F").unwrap_or(Color::BLACK))
+        .border(1.0, kit.c.border_muted)
+        .child(preview_inner);
     let mut overlay_body = col().w_full().gap(10.0);
 
     if !s.overlay_permission {
@@ -163,6 +214,83 @@ pub fn settings_screen(s: &State, safe_area: [f32; 4], dark: bool, kit: &Kit) ->
                 .build(kit),
         );
     }
+
+    let mut style_section = col()
+        .w_full()
+        .gap(8.0)
+        .child(
+            text(t(l, "overlay_style"))
+                .font(kit.ty.small)
+                .color(kit.c.text_muted),
+        )
+        .child(theme::m3_segmented(
+            "set-overlay-style",
+            &[t(l, "overlay_style_card"), t(l, "overlay_style_highlight")],
+            s.settings.overlay_style.index(),
+            |s: &mut State, idx: usize| {
+                s.settings.overlay_style = OverlayBackdrop::from_index(idx);
+                let l = lang(s);
+                if let Err(err) = s.settings.save() {
+                    s.push_toast(t(l, "error"), Some(format!("{err:#}")), true);
+                }
+                s.sync_overlay_style();
+            },
+            dark,
+            kit,
+        ));
+
+    if is_highlight {
+        let mut swatches = row().w_full().gap(8.0).flex_wrap().center_y();
+        let active_hex = s.settings.overlay_highlight_color.trim().to_ascii_uppercase();
+        for (name, hex) in OVERLAY_HIGHLIGHT_SWATCHES {
+            let selected = active_hex == hex;
+            let fill = rune::color::hex(hex).unwrap_or(Color::BLACK);
+            let ring_color = if selected {
+                theme::brand_accent(dark)
+            } else {
+                kit.c.border_base
+            };
+            let swatch = row()
+                .key(format!("hl-color-{name}"))
+                .role("button")
+                .label(name)
+                .focusable(true)
+                .hit()
+                .size(34.0, 34.0)
+                .radius(999.0)
+                .center()
+                .border(if selected { 2.5 } else { 1.0 }, ring_color)
+                .on_press(move |s: &mut State| {
+                    s.settings.overlay_highlight_color = hex.to_owned();
+                    let l = lang(s);
+                    if let Err(err) = s.settings.save() {
+                        s.push_toast(t(l, "error"), Some(format!("{err:#}")), true);
+                    }
+                    s.sync_overlay_style();
+                })
+                .child(
+                    el().size(24.0, 24.0)
+                        .radius(999.0)
+                        .fill(fill)
+                        .border(1.0, Color::WHITE.alpha(0.22)),
+                );
+            swatches = swatches.child(swatch);
+        }
+        style_section = style_section.child(
+            col()
+                .w_full()
+                .gap(6.0)
+                .pt(2.0)
+                .child(
+                    text(t(l, "overlay_highlight_color"))
+                        .font(kit.ty.small)
+                        .color(kit.c.text_muted),
+                )
+                .child(swatches),
+        );
+    }
+
+    style_section = style_section.child(overlay_preview);
 
     overlay_body = overlay_body
         .child(theme::m3_toggle_row(
@@ -207,6 +335,8 @@ pub fn settings_screen(s: &State, safe_area: [f32; 4], dark: bool, kit: &Kit) ->
             },
             kit,
         ))
+        .child(el().w_full().h(1.0).fill(kit.c.border_muted))
+        .child(style_section)
         .child(el().w_full().h(1.0).fill(kit.c.border_muted))
         .child(
             col()

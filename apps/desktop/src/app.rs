@@ -255,6 +255,9 @@ pub struct State {
     pub bg_hsv: Hsv,
     pub bg_hex: TextEdit,
     pub bg_picker_open: bool,
+    pub highlight_hsv: Hsv,
+    pub highlight_hex: TextEdit,
+    pub highlight_picker_open: bool,
     pub font_combo: ComboboxState,
     pub source_combo: ComboboxState,
     pub inspector_source_combo: ComboboxState,
@@ -282,10 +285,14 @@ impl State {
             .unwrap_or_else(|| Hsv::from_hex("#ffffff").unwrap());
         let bg_hsv = Hsv::from_hex(&settings.background_color_hex_no_alpha())
             .unwrap_or_else(|| Hsv::from_hex("#101014").unwrap());
+        let highlight_hsv = Hsv::from_hex(&settings.highlight_color_hex_no_alpha())
+            .unwrap_or_else(|| Hsv::from_hex("#000000").unwrap());
         let mut text_hex = TextEdit::new(text_hsv.hex());
         let mut bg_hex = TextEdit::new(bg_hsv.hex());
+        let mut highlight_hex = TextEdit::new(highlight_hsv.hex());
         ColorPicker::sync_hex(&mut text_hex, text_hsv);
         ColorPicker::sync_hex(&mut bg_hex, bg_hsv);
+        ColorPicker::sync_hex(&mut highlight_hex, highlight_hsv);
         let history = HistoryState {
             range: crate::history_view::date_range_from_name(settings.history_range.as_deref()),
             language: settings.history_language.clone(),
@@ -323,6 +330,9 @@ impl State {
             bg_hsv,
             bg_hex,
             bg_picker_open: false,
+            highlight_hsv,
+            highlight_hex,
+            highlight_picker_open: false,
             font_combo: ComboboxState::default(),
             source_combo: ComboboxState::default(),
             inspector_source_combo: ComboboxState::default(),

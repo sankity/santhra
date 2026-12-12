@@ -457,6 +457,22 @@ pub fn t(lang: Lang, key: &str) -> &'static str {
             Lang::En => "Background opacity",
             Lang::Id => "Opasitas latar",
         },
+        (_, "overlay_style") => match lang {
+            Lang::En => "Overlay style",
+            Lang::Id => "Gaya overlay",
+        },
+        (_, "overlay_style_card") => match lang {
+            Lang::En => "Card",
+            Lang::Id => "Kartu",
+        },
+        (_, "overlay_style_highlight") => match lang {
+            Lang::En => "Text highlight",
+            Lang::Id => "Sorot teks",
+        },
+        (_, "overlay_highlight_color") => match lang {
+            Lang::En => "Highlight colour",
+            Lang::Id => "Warna sorotan",
+        },
         (_, "overlay_lines") => match lang {
             Lang::En => "Max overlay lines",
             Lang::Id => "Maksimal baris overlay",

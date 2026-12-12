@@ -8,6 +8,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.hardware.display.DisplayManager
@@ -48,6 +49,55 @@ object CaptionOverlay {
     const val EVENT_TOUCH_THROUGH_DISABLED = 3
     const val EVENT_SHOWN = 4
 
+    const val STYLE_CARD = 0
+    const val STYLE_TEXT_HIGHLIGHT = 1
+
+    private class HighlightTextView(context: Context) : TextView(context) {
+        var highlightEnabled: Boolean = false
+        var highlightBgColor: Int = Color.TRANSPARENT
+        var highlightPadX: Float = 0f
+        var highlightPadY: Float = 0f
+        var highlightRadius: Float = 0f
+        var highlightLineGap: Float = 0f
+
+        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val rect = RectF()
+
+        override fun onDraw(canvas: Canvas) {
+            if (highlightEnabled && Color.alpha(highlightBgColor) > 0) {
+                val l = layout
+                if (l != null && text.isNotEmpty()) {
+                    bgPaint.color = highlightBgColor
+                    val padLeft = totalPaddingLeft.toFloat()
+                    val padTop = totalPaddingTop.toFloat()
+                    val lineCount = l.lineCount
+                    var prevDrawnBottom = -Float.MAX_VALUE
+                    for (i in 0 until lineCount) {
+                        val lineStart = l.getLineStart(i)
+                        val lineEnd = l.getLineVisibleEnd(i)
+                        if (lineStart >= lineEnd) continue
+                        val left = (padLeft + l.getLineLeft(i) - highlightPadX).coerceAtLeast(0f)
+                        val right = (padLeft + l.getLineRight(i) + highlightPadX).coerceAtMost(width.toFloat())
+                        if (right <= left) continue
+                        val lineTop = padTop + l.getLineTop(i)
+                        val lineBottom = padTop + l.getLineBottom(i) - (if (i < lineCount - 1) l.spacingAdd else 0f)
+                        var drawTop = (lineTop - highlightPadY).coerceAtLeast(0f)
+                        if (prevDrawnBottom > -Float.MAX_VALUE / 2f) {
+                            drawTop = drawTop.coerceAtLeast(prevDrawnBottom + highlightLineGap)
+                        }
+                        val drawBottom = (lineBottom + highlightPadY)
+                            .coerceAtMost(height.toFloat())
+                            .coerceAtLeast(drawTop + 1f)
+                        prevDrawnBottom = drawBottom
+                        rect.set(left, drawTop, right, drawBottom)
+                        canvas.drawRoundRect(rect, highlightRadius, highlightRadius, bgPaint)
+                    }
+                }
+            }
+            super.onDraw(canvas)
+        }
+    }
+
     private val mainHandler = Handler(Looper.getMainLooper())
 
     @Volatile
@@ -62,11 +112,12 @@ object CaptionOverlay {
     private var rootView: FrameLayout? = null
     private var contentCol: LinearLayout? = null
     private var headerRow: LinearLayout? = null
-    private var primaryView: TextView? = null
-    private var secondaryView: TextView? = null
+    private var primaryView: HighlightTextView? = null
+    private var secondaryView: HighlightTextView? = null
     private var resizeGrip: View? = null
     private var layoutParams: WindowManager.LayoutParams? = null
     private var cardBg: GradientDrawable? = null
+    private var headerBg: GradientDrawable? = null
 
     private var savedX: Int? = null
     private var savedY: Int? = null
@@ -78,6 +129,8 @@ object CaptionOverlay {
     private var currentOpacity: Float = 0.80f
     private var currentDark: Boolean = true
     private var currentTouchThrough: Boolean = false
+    private var currentStyleMode: Int = STYLE_CARD
+    private var currentHighlightColorRgb: Int = 0x000000
     private var currentMaxLines: Int = 2
     private var currentPrimary: String = ""
     private var currentSecondary: String = ""
@@ -132,6 +185,8 @@ object CaptionOverlay {
         opacity: Float,
         touchThrough: Boolean,
         dark: Boolean,
+        styleMode: Int,
+        highlightColorRgb: Int,
         waitingText: String,
     ) {
         val app = context.applicationContext
@@ -142,10 +197,12 @@ object CaptionOverlay {
         }
         visibleFlag = true
         touchThroughFlag = touchThrough
+        currentStyleMode = if (styleMode == STYLE_TEXT_HIGHLIGHT) STYLE_TEXT_HIGHLIGHT else STYLE_CARD
+        currentHighlightColorRgb = highlightColorRgb and 0x00FFFFFF
         currentWaitingText = waitingText
         mainHandler.post {
             if (rootView != null) {
-                applyStyleLocked(app, fontSizeSp, maxLines, opacity, touchThrough, dark)
+                applyStyleLocked(app, fontSizeSp, maxLines, opacity, touchThrough, dark, styleMode, highlightColorRgb)
                 applyTextLocked(currentPrimary, currentSecondary, currentIsPartial)
                 ControlNotification.refresh(app)
                 return@post
@@ -189,7 +246,7 @@ object CaptionOverlay {
                 layoutParams = params
                 rootView = view
 
-                applyStyleLocked(app, fontSizeSp, maxLines, opacity, touchThrough, dark)
+                applyStyleLocked(app, fontSizeSp, maxLines, opacity, touchThrough, dark, styleMode, highlightColorRgb)
                 applyTextLocked(currentPrimary, currentSecondary, currentIsPartial)
                 wm.addView(view, params)
                 visibleFlag = true
@@ -209,12 +266,16 @@ object CaptionOverlay {
         opacity: Float,
         touchThrough: Boolean,
         dark: Boolean,
+        styleMode: Int,
+        highlightColorRgb: Int,
         waitingText: String,
     ) {
         val app = context.applicationContext
         appCtx = app
         touchThroughFlag = touchThrough
         currentTouchThrough = touchThrough
+        currentStyleMode = if (styleMode == STYLE_TEXT_HIGHLIGHT) STYLE_TEXT_HIGHLIGHT else STYLE_CARD
+        currentHighlightColorRgb = highlightColorRgb and 0x00FFFFFF
         currentWaitingText = waitingText
         mainHandler.post {
             if (rootView == null) {
@@ -231,7 +292,7 @@ object CaptionOverlay {
                 cardHeightPx = 0
                 layoutParams?.height = WindowManager.LayoutParams.WRAP_CONTENT
             }
-            applyStyleLocked(app, fontSizeSp, maxLines, opacity, touchThrough, dark)
+            applyStyleLocked(app, fontSizeSp, maxLines, opacity, touchThrough, dark, styleMode, highlightColorRgb)
             applyTextLocked(currentPrimary, currentSecondary, currentIsPartial)
             ControlNotification.refresh(app)
         }
@@ -245,6 +306,8 @@ object CaptionOverlay {
         opacity: Float,
         touchThrough: Boolean,
         dark: Boolean,
+        styleMode: Int,
+        highlightColorRgb: Int,
         waitingText: String,
     ) {
         val app = context.applicationContext
@@ -254,6 +317,8 @@ object CaptionOverlay {
         currentDark = dark
         currentTouchThrough = touchThrough
         touchThroughFlag = touchThrough
+        currentStyleMode = if (styleMode == STYLE_TEXT_HIGHLIGHT) STYLE_TEXT_HIGHLIGHT else STYLE_CARD
+        currentHighlightColorRgb = highlightColorRgb and 0x00FFFFFF
         currentWaitingText = waitingText
         val clampedLines = maxLines.coerceIn(1, 5)
         mainHandler.post {
@@ -263,7 +328,7 @@ object CaptionOverlay {
                     cardHeightPx = 0
                     layoutParams?.height = WindowManager.LayoutParams.WRAP_CONTENT
                 }
-                applyStyleLocked(app, fontSizeSp, maxLines, opacity, touchThrough, dark)
+                applyStyleLocked(app, fontSizeSp, maxLines, opacity, touchThrough, dark, styleMode, highlightColorRgb)
                 applyTextLocked(currentPrimary, currentSecondary, currentIsPartial)
             } else {
                 currentMaxLines = clampedLines
@@ -287,6 +352,8 @@ object CaptionOverlay {
                 currentOpacity,
                 touchThroughFlag,
                 currentDark,
+                currentStyleMode,
+                currentHighlightColorRgb,
                 currentWaitingText,
             )
             notifyEvent(EVENT_SHOWN)
@@ -315,6 +382,8 @@ object CaptionOverlay {
                     currentOpacity,
                     enabled,
                     currentDark,
+                    currentStyleMode,
+                    currentHighlightColorRgb,
                 )
                 applyTextLocked(currentPrimary, currentSecondary, currentIsPartial)
             }
@@ -471,6 +540,8 @@ object CaptionOverlay {
                     currentOpacity,
                     true,
                     currentDark,
+                    currentStyleMode,
+                    currentHighlightColorRgb,
                 )
                 applyTextLocked(currentPrimary, currentSecondary, currentIsPartial)
                 ControlNotification.refresh(app)
@@ -504,14 +575,14 @@ object CaptionOverlay {
         header.addView(closeBtn)
         headerRow = header
 
-        val primary = TextView(ctx).apply {
+        val primary = HighlightTextView(ctx).apply {
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             setLineSpacing(0f, 1.28f)
             setShadowLayer(4f, 0f, 1.5f, 0xCC000000.toInt())
         }
         primaryView = primary
 
-        val secondary = TextView(ctx).apply {
+        val secondary = HighlightTextView(ctx).apply {
             typeface = Typeface.create("sans-serif", Typeface.NORMAL)
             setLineSpacing(0f, 1.24f)
             setPadding(0, dp(4f), 0, 0)
@@ -525,6 +596,12 @@ object CaptionOverlay {
         col.addView(secondary)
         root.addView(col)
 
+        val gripOutlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(170, 0, 0, 0)
+            strokeWidth = 3.6f * density
+            strokeCap = Paint.Cap.ROUND
+            style = Paint.Style.STROKE
+        }
         val gripPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.argb(140, 255, 255, 255)
             strokeWidth = 1.8f * density
@@ -537,6 +614,10 @@ object CaptionOverlay {
                 val pad = 7f * density
                 val w = width.toFloat()
                 val h = height.toFloat()
+                if (currentStyleMode == STYLE_TEXT_HIGHLIGHT) {
+                    canvas.drawLine(w - pad - 10f * density, h - pad, w - pad, h - pad - 10f * density, gripOutlinePaint)
+                    canvas.drawLine(w - pad - 5f * density, h - pad, w - pad, h - pad - 5f * density, gripOutlinePaint)
+                }
                 // Outer corner diagonal
                 canvas.drawLine(w - pad - 10f * density, h - pad, w - pad, h - pad - 10f * density, gripPaint)
                 // Inner corner diagonal
@@ -695,51 +776,130 @@ object CaptionOverlay {
         opacity: Float,
         touchThrough: Boolean,
         dark: Boolean,
+        styleMode: Int,
+        highlightColorRgb: Int,
     ) {
         val params = layoutParams ?: return
         val root = rootView ?: return
         val wm = windowManager ?: return
         val density = root.resources.displayMetrics.density
+        fun dp(v: Float): Int = (v * density).roundToInt()
 
         val clampedOpacity = opacity.coerceIn(0.40f, 0.95f)
         val clampedLines = maxLines.coerceIn(1, 5)
         val clampedFont = fontSizeSp.coerceIn(14f, 32f)
+        val isHighlight = styleMode == STYLE_TEXT_HIGHLIGHT
+        val rgb = highlightColorRgb and 0x00FFFFFF
         appCtx = app
         currentFontSizeSp = clampedFont
         currentOpacity = clampedOpacity
         currentDark = dark
         currentTouchThrough = touchThrough
         touchThroughFlag = touchThrough
+        currentStyleMode = if (isHighlight) STYLE_TEXT_HIGHLIGHT else STYLE_CARD
+        currentHighlightColorRgb = rgb
         currentMaxLines = clampedLines
 
-        // Card fill & stroke adapt to light/dark preference; in touch-through mode Android S+
-        // requires LayoutParams.alpha <= maximumObscuringOpacityForTouch for touches to pass.
-        val fillAlpha = if (touchThrough) {
-            240
-        } else {
-            (clampedOpacity * 255f).roundToInt().coerceIn(90, 245)
-        }
-        val bgRgb = if (dark) Color.rgb(18, 19, 24) else Color.rgb(24, 26, 32)
-        val fillColor = Color.argb(fillAlpha, Color.red(bgRgb), Color.green(bgRgb), Color.blue(bgRgb))
-        cardBg?.setColor(fillColor)
-        cardBg?.setStroke(
-            (1f * density).roundToInt().coerceAtLeast(1),
-            Color.argb(42, 255, 255, 255),
-        )
+        if (isHighlight) {
+            root.elevation = 0f
+            cardBg?.setColor(Color.TRANSPARENT)
+            cardBg?.setStroke(0, Color.TRANSPARENT)
+            val pillBg = headerBg ?: GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 999f * density
+                setColor(Color.argb(185, 18, 19, 24))
+            }.also { headerBg = it }
+            headerRow?.apply {
+                background = pillBg
+                setPadding(dp(10f), dp(4f), dp(8f), dp(4f))
+                (layoutParams as? LinearLayout.LayoutParams)?.bottomMargin = dp(6f)
+            }
 
-        primaryView?.apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, clampedFont)
-            this.maxLines = clampedLines
-            setTextColor(Color.WHITE)
-        }
-        secondaryView?.apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, (clampedFont * 0.85f).coerceAtLeast(12f))
-            this.maxLines = clampedLines
-            setTextColor(Color.argb(208, 226, 232, 240))
+            val highlightAlpha = (clampedOpacity * 255f).roundToInt().coerceIn(90, 245)
+            val hlR = (rgb shr 16) and 0xFF
+            val hlG = (rgb shr 8) and 0xFF
+            val hlB = rgb and 0xFF
+            val primaryBg = Color.argb(highlightAlpha, hlR, hlG, hlB)
+            val secondaryBg = Color.argb(
+                (highlightAlpha * 0.88f).roundToInt().coerceIn(80, 235),
+                hlR,
+                hlG,
+                hlB,
+            )
+
+            primaryView?.apply {
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, clampedFont)
+                this.maxLines = clampedLines
+                setTextColor(Color.WHITE)
+                highlightEnabled = true
+                highlightBgColor = primaryBg
+                highlightPadX = 8f * density
+                highlightPadY = 1.5f * density
+                highlightRadius = 6f * density
+                highlightLineGap = 2f * density
+                setPadding(dp(8f), dp(2f), dp(8f), dp(2f))
+                setLineSpacing(4f * density, 1.28f)
+                invalidate()
+            }
+            secondaryView?.apply {
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, (clampedFont * 0.85f).coerceAtLeast(12f))
+                this.maxLines = clampedLines
+                setTextColor(Color.argb(208, 226, 232, 240))
+                highlightEnabled = true
+                highlightBgColor = secondaryBg
+                highlightPadX = 8f * density
+                highlightPadY = 1.5f * density
+                highlightRadius = 6f * density
+                highlightLineGap = 2f * density
+                setPadding(dp(8f), dp(4f), dp(8f), dp(2f))
+                setLineSpacing(4f * density, 1.24f)
+                invalidate()
+            }
+        } else {
+            root.elevation = 8f * density
+            // Card fill & stroke adapt to light/dark preference; in touch-through mode Android S+
+            // requires LayoutParams.alpha <= maximumObscuringOpacityForTouch for touches to pass.
+            val fillAlpha = if (touchThrough) {
+                240
+            } else {
+                (clampedOpacity * 255f).roundToInt().coerceIn(90, 245)
+            }
+            val bgRgb = if (dark) Color.rgb(18, 19, 24) else Color.rgb(24, 26, 32)
+            val fillColor = Color.argb(fillAlpha, Color.red(bgRgb), Color.green(bgRgb), Color.blue(bgRgb))
+            cardBg?.setColor(fillColor)
+            cardBg?.setStroke(
+                dp(1f).coerceAtLeast(1),
+                Color.argb(42, 255, 255, 255),
+            )
+            headerRow?.apply {
+                background = null
+                setPadding(0, 0, 0, dp(6f))
+                (layoutParams as? LinearLayout.LayoutParams)?.bottomMargin = 0
+            }
+
+            primaryView?.apply {
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, clampedFont)
+                this.maxLines = clampedLines
+                setTextColor(Color.WHITE)
+                highlightEnabled = false
+                setPadding(0, 0, 0, 0)
+                setLineSpacing(0f, 1.28f)
+                invalidate()
+            }
+            secondaryView?.apply {
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, (clampedFont * 0.85f).coerceAtLeast(12f))
+                this.maxLines = clampedLines
+                setTextColor(Color.argb(208, 226, 232, 240))
+                highlightEnabled = false
+                setPadding(0, dp(4f), 0, 0)
+                setLineSpacing(0f, 1.24f)
+                invalidate()
+            }
         }
 
         headerRow?.visibility = if (touchThrough) View.GONE else View.VISIBLE
         resizeGrip?.visibility = if (touchThrough) View.GONE else View.VISIBLE
+        resizeGrip?.invalidate()
 
         if (touchThrough) {
             params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
@@ -751,7 +911,11 @@ object CaptionOverlay {
             } else {
                 1.0f
             }
-            params.alpha = clampedOpacity.coerceIn(0.35f, maxAlpha)
+            params.alpha = if (isHighlight) {
+                maxAlpha
+            } else {
+                clampedOpacity.coerceIn(0.35f, maxAlpha)
+            }
         } else {
             params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
@@ -792,6 +956,8 @@ object CaptionOverlay {
         val sv = secondaryView ?: return
         val effectiveW = if (root.width > 0) root.width else cardWidthPx
         val availWidthPx = (effectiveW - col.paddingLeft - col.paddingRight).coerceAtLeast(1)
+        val primaryAvailW = (availWidthPx - pv.paddingLeft - pv.paddingRight).coerceAtLeast(1)
+        val secondaryAvailW = (availWidthPx - sv.paddingLeft - sv.paddingRight).coerceAtLeast(1)
 
         val (primaryLimit, secondaryLimit) = if (savedHeightPx == null) {
             Pair(currentMaxLines, currentMaxLines)
@@ -799,13 +965,18 @@ object CaptionOverlay {
             val density = root.resources.displayMetrics.density
             val effectiveH = if (root.height > 0) root.height else cardHeightPx
             val headerH = if (headerRow?.visibility == View.VISIBLE) {
-                headerRow?.height?.takeIf { it > 0 } ?: (34f * density).roundToInt()
+                val baseHeader = headerRow?.height?.takeIf { it > 0 } ?: (34f * density).roundToInt()
+                val marginBottom = (headerRow?.layoutParams as? LinearLayout.LayoutParams)?.bottomMargin ?: 0
+                baseHeader + marginBottom
             } else {
                 0
             }
             val pLineH = pv.lineHeight.coerceAtLeast(1)
             val sLineH = sv.lineHeight.coerceAtLeast(1)
-            val availTextH = (effectiveH - col.paddingTop - col.paddingBottom - headerH).coerceAtLeast(pLineH)
+            val pvPadV = pv.paddingTop + pv.paddingBottom
+            val svPadV = if (secondary.isBlank()) 0 else sv.paddingTop + sv.paddingBottom
+            val availTextH = (effectiveH - col.paddingTop - col.paddingBottom - headerH - pvPadV - svPadV)
+                .coerceAtLeast(pLineH)
             if (secondary.isBlank()) {
                 Pair((availTextH / pLineH).coerceIn(1, 20), 1)
             } else {
@@ -824,7 +995,7 @@ object CaptionOverlay {
             pv.text = currentWaitingText
             pv.setTextColor(Color.argb(180, 226, 232, 240))
         } else {
-            pv.text = tailVisualLines(pv, primary, primaryLimit, availWidthPx)
+            pv.text = tailVisualLines(pv, primary, primaryLimit, primaryAvailW)
             pv.setTextColor(if (isPartial) Color.argb(235, 241, 245, 249) else Color.WHITE)
         }
         if (secondary.isBlank()) {
@@ -832,7 +1003,7 @@ object CaptionOverlay {
             sv.text = ""
         } else {
             sv.visibility = View.VISIBLE
-            sv.text = tailVisualLines(sv, secondary, secondaryLimit, availWidthPx)
+            sv.text = tailVisualLines(sv, secondary, secondaryLimit, secondaryAvailW)
         }
     }
 
@@ -859,6 +1030,7 @@ object CaptionOverlay {
         resizeGrip = null
         layoutParams = null
         cardBg = null
+        headerBg = null
     }
 
     private fun notifyEvent(event: Int) {

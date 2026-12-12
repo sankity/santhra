@@ -199,6 +199,53 @@ impl UiTheme {
     }
 }
 
+/// Visual surface style for Android's floating caption overlay.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OverlayBackdrop {
+    #[default]
+    Card,
+    TextHighlight,
+}
+
+impl OverlayBackdrop {
+    pub fn index(self) -> usize {
+        match self {
+            OverlayBackdrop::Card => 0,
+            OverlayBackdrop::TextHighlight => 1,
+        }
+    }
+
+    pub fn from_index(index: usize) -> Self {
+        match index {
+            1 => OverlayBackdrop::TextHighlight,
+            _ => OverlayBackdrop::Card,
+        }
+    }
+
+    pub fn as_jni_int(self) -> i32 {
+        match self {
+            OverlayBackdrop::Card => 0,
+            OverlayBackdrop::TextHighlight => 1,
+        }
+    }
+}
+
+pub const OVERLAY_HIGHLIGHT_SWATCHES: [(&str, &str); 8] = [
+    ("Black", "#000000"),
+    ("Dark", "#101014"),
+    ("Navy", "#0B1B33"),
+    ("Forest", "#064E3B"),
+    ("Maroon", "#7F1D1D"),
+    ("Plum", "#3B0764"),
+    ("Indigo", "#1E1B4B"),
+    ("Amber", "#92400E"),
+];
+
+fn default_overlay_highlight_color() -> String {
+    "#000000".into()
+}
+
 fn default_caption_font_size() -> f32 {
     20.0
 }
@@ -238,6 +285,10 @@ pub struct AndroidSettings {
     pub overlay_max_lines: usize,
     #[serde(default)]
     pub overlay_touch_through: bool,
+    #[serde(default)]
+    pub overlay_style: OverlayBackdrop,
+    #[serde(default = "default_overlay_highlight_color")]
+    pub overlay_highlight_color: String,
 }
 
 impl Default for AndroidSettings {
@@ -255,6 +306,8 @@ impl Default for AndroidSettings {
             overlay_opacity: default_overlay_opacity(),
             overlay_max_lines: default_overlay_max_lines(),
             overlay_touch_through: false,
+            overlay_style: OverlayBackdrop::Card,
+            overlay_highlight_color: default_overlay_highlight_color(),
         }
     }
 }
@@ -307,6 +360,17 @@ impl AndroidSettings {
         if let Some(entry) = santhra_models::default_for_id(self.spoken_language()) {
             self.model_id = entry.id.to_owned();
         }
+    }
+
+    /// 24-bit `0xRRGGBB` highlight colour for Android's native `CaptionOverlay`.
+    pub fn overlay_highlight_rgb(&self) -> i32 {
+        let hex = self.overlay_highlight_color.trim().trim_start_matches('#');
+        if hex.len() >= 6
+            && let Ok(rgb) = u32::from_str_radix(&hex[..6], 16)
+        {
+            return (rgb & 0x00FF_FFFF) as i32;
+        }
+        0x000000
     }
 }
 
@@ -583,6 +647,31 @@ translation_enabled = true
         assert_eq!(loaded.overlay_opacity, 0.80);
         assert_eq!(loaded.overlay_max_lines, 2);
         assert!(!loaded.overlay_touch_through);
+        assert_eq!(loaded.overlay_style, OverlayBackdrop::Card);
+        assert_eq!(loaded.overlay_highlight_color, "#000000");
+        assert_eq!(loaded.overlay_highlight_rgb(), 0x000000);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn overlay_style_roundtrips_and_maps_to_jni() {
+        let dir = std::env::temp_dir().join("santhra-android-overlay-style-test");
+        let path = dir.join("config.toml");
+        let mut settings = AndroidSettings::default();
+        assert_eq!(settings.overlay_style.as_jni_int(), 0);
+        settings.overlay_style = OverlayBackdrop::TextHighlight;
+        settings.overlay_highlight_color = "#0B1B33".into();
+        settings.save_to(&path).unwrap();
+
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("overlay_style = \"text_highlight\""), "{text}");
+        assert!(text.contains("overlay_highlight_color = \"#0B1B33\""), "{text}");
+
+        let loaded = AndroidSettings::load_from(&path).unwrap();
+        assert_eq!(loaded.overlay_style, OverlayBackdrop::TextHighlight);
+        assert_eq!(loaded.overlay_style.as_jni_int(), 1);
+        assert_eq!(loaded.overlay_highlight_color, "#0B1B33");
+        assert_eq!(loaded.overlay_highlight_rgb(), 0x0B1B33);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

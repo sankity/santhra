@@ -12,6 +12,8 @@ pub struct OverlayStyle {
     pub opacity: f32,
     pub touch_through: bool,
     pub dark: bool,
+    pub style_mode: i32,
+    pub highlight_color_rgb: i32,
     pub waiting_text: String,
 }
 
@@ -172,7 +174,7 @@ mod host {
             env.call_static_method(
                 class,
                 jni_str!("show"),
-                jni_sig!("(Landroid/content/Context;FIFZZLjava/lang/String;)V"),
+                jni_sig!("(Landroid/content/Context;FIFZZIILjava/lang/String;)V"),
                 &[
                     JValue::Object(host.activity.as_obj()),
                     JValue::Float(style.font_size_sp),
@@ -180,6 +182,8 @@ mod host {
                     JValue::Float(style.opacity),
                     JValue::Bool(style.touch_through),
                     JValue::Bool(style.dark),
+                    JValue::Int(style.style_mode),
+                    JValue::Int(style.highlight_color_rgb),
                     JValue::Object(&waiting),
                 ],
             )?;
@@ -219,7 +223,7 @@ mod host {
             env.call_static_method(
                 class,
                 jni_str!("syncStyle"),
-                jni_sig!("(Landroid/content/Context;FIFZZLjava/lang/String;)V"),
+                jni_sig!("(Landroid/content/Context;FIFZZIILjava/lang/String;)V"),
                 &[
                     JValue::Object(host.activity.as_obj()),
                     JValue::Float(style.font_size_sp),
@@ -227,6 +231,8 @@ mod host {
                     JValue::Float(style.opacity),
                     JValue::Bool(style.touch_through),
                     JValue::Bool(style.dark),
+                    JValue::Int(style.style_mode),
+                    JValue::Int(style.highlight_color_rgb),
                     JValue::Object(&waiting),
                 ],
             )?;

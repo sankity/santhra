@@ -367,6 +367,8 @@ impl State {
             opacity: self.settings.overlay_opacity.clamp(0.40, 0.95),
             touch_through: self.settings.overlay_touch_through,
             dark: self.resolved_dark(),
+            style_mode: self.settings.overlay_style.as_jni_int(),
+            highlight_color_rgb: self.settings.overlay_highlight_rgb(),
             waiting_text: t(l, "overlay_waiting_captions").to_owned(),
         }
     }

@@ -28,6 +28,17 @@ pub const BACKGROUND_PRESETS: [(&str, &str); 8] = [
     ("Plum", "#20102AE6"),
 ];
 
+pub const HIGHLIGHT_PRESETS: [(&str, &str); 8] = [
+    ("Black", "#000000FF"),
+    ("Dark", "#101014FF"),
+    ("Charcoal", "#1F1F24FF"),
+    ("Slate", "#1E293BFF"),
+    ("Navy", "#0B1B33FF"),
+    ("Forest", "#064E3BFF"),
+    ("Maroon", "#7F1D1DFF"),
+    ("Amber", "#92400EFF"),
+];
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CaptionMode {
     #[default]
@@ -57,6 +68,15 @@ pub enum OverlayLayout {
     Full,
     Compact,
     LastLine,
+}
+
+/// Visual surface style of the floating caption overlay.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OverlayStyle {
+    #[default]
+    Card,
+    TextHighlight,
 }
 
 /// Glyph shadow strength for overlay captions.
@@ -108,11 +128,14 @@ pub struct Settings {
     pub font_size: f32,
     pub text_color: String,
     pub background_color: String,
+    pub highlight_color: String,
+    pub highlight_opacity: f32,
     pub start_on_launch: bool,
     pub shortcut: String,
     pub overlay_enabled: bool,
     pub overlay_anchor: OverlayAnchor,
     pub overlay_layout: OverlayLayout,
+    pub overlay_style: OverlayStyle,
     pub overlay_shadow: OverlayShadow,
     pub overlay_click_through: bool,
     pub overlay_opacity: f32,
@@ -171,11 +194,14 @@ impl Default for Settings {
             font_size: 32.0,
             text_color: "#FFFFFFFF".into(),
             background_color: "#101014E6".into(),
+            highlight_color: "#000000FF".into(),
+            highlight_opacity: 0.85,
             start_on_launch: false,
             shortcut: "ctrl+alt+space".into(),
             overlay_enabled: false,
             overlay_anchor: OverlayAnchor::BottomCenter,
             overlay_layout: OverlayLayout::Full,
+            overlay_style: OverlayStyle::Card,
             overlay_shadow: OverlayShadow::Off,
             overlay_click_through: false,
             overlay_opacity: 0.85,
@@ -288,6 +314,11 @@ impl Settings {
             0.5
         };
         self.vad_min_silence_ms = self.vad_min_silence_ms.clamp(300, 2_000);
+        self.highlight_opacity = if self.highlight_opacity.is_finite() {
+            self.highlight_opacity.clamp(0.2, 1.0)
+        } else {
+            0.85
+        };
         self.preset = match self
             .preset
             .as_deref()
@@ -421,6 +452,13 @@ impl Settings {
         c.alpha(c.a * self.overlay_opacity.clamp(0.1, 1.0))
     }
 
+    /// The text highlight colour with `highlight_opacity` applied directly as alpha,
+    /// independent of the Card overlay opacity.
+    pub fn highlight_color_value(&self) -> rune::Color {
+        let c = rune::color::hex(&self.highlight_color).unwrap_or(rune::Color::BLACK);
+        c.alpha(self.highlight_opacity.clamp(0.2, 1.0))
+    }
+
     pub fn text_color_hex_no_alpha(&self) -> String {
         let raw = self.text_color.trim().trim_start_matches('#');
         format!("#{}", &raw[..raw.len().min(6)])
@@ -431,12 +469,21 @@ impl Settings {
         format!("#{}", &raw[..raw.len().min(6)])
     }
 
+    pub fn highlight_color_hex_no_alpha(&self) -> String {
+        let raw = self.highlight_color.trim().trim_start_matches('#');
+        format!("#{}", &raw[..raw.len().min(6)])
+    }
+
     pub fn set_text_color(&mut self, hsv: rune_kit::Hsv) {
         self.text_color = hex_with_alpha(hsv, &self.text_color);
     }
 
     pub fn set_background_color(&mut self, hsv: rune_kit::Hsv) {
         self.background_color = hex_with_alpha(hsv, &self.background_color);
+    }
+
+    pub fn set_highlight_color(&mut self, hsv: rune_kit::Hsv) {
+        self.highlight_color = hex_with_alpha(hsv, &self.highlight_color);
     }
 }
 
@@ -955,12 +1002,20 @@ model_id = "does-not-exist"
         assert!(!loaded.inspector_open);
         assert_eq!(loaded.inspector_width, None);
         assert!(loaded.overlay_frosted);
+        assert_eq!(loaded.overlay_style, OverlayStyle::Card);
+        assert_eq!(loaded.highlight_color, "#000000FF");
+        assert!((loaded.highlight_opacity - 0.85).abs() < 1e-6);
 
         let mut updated = loaded;
         updated.ui_theme = UiTheme::Light;
         updated.inspector_open = true;
         updated.inspector_width = Some(304.0);
         updated.overlay_frosted = false;
+        updated.overlay_style = OverlayStyle::TextHighlight;
+        updated.overlay_opacity = 0.1;
+        updated.highlight_color = "#0B1B33FF".into();
+        updated.highlight_opacity = 0.9;
+        assert!((updated.highlight_color_value().a - 0.9).abs() < 1e-6);
         updated.save_to(&path).unwrap();
 
         let reloaded = Settings::load_from(&path);
@@ -968,6 +1023,12 @@ model_id = "does-not-exist"
         assert!(reloaded.inspector_open);
         assert_eq!(reloaded.inspector_width, Some(304.0));
         assert!(!reloaded.overlay_frosted);
+        assert_eq!(reloaded.overlay_style, OverlayStyle::TextHighlight);
+        assert_eq!(reloaded.highlight_color, "#0B1B33FF");
+        assert!((reloaded.highlight_opacity - 0.9).abs() < 1e-6);
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("overlay_style = \"text_highlight\""), "{text}");
+        assert!(text.contains("highlight_color = \"#0B1B33FF\""), "{text}");
         let _ = fs::remove_dir_all(dir);
     }
 }

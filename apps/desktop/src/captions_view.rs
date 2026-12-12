@@ -14,9 +14,10 @@ use crate::app::{
     Section, Shared, State, caption_mode_index, format_mmss, go_to_section, set_caption_mode,
     start_session, stop_session, toggle_overlay,
 };
-use crate::settings::{CaptionMode, Settings};
+use crate::settings::{CaptionMode, OverlayStyle, Settings};
 use crate::settings_view::{
-    layout_index, set_click_through, set_opacity, set_overlay_layout, set_preset, set_source,
+    layout_index, set_click_through, set_highlight_opacity, set_opacity, set_overlay_layout,
+    set_overlay_style, set_preset, set_source, style_index,
 };
 use crate::theme::{self, icons};
 
@@ -619,6 +620,24 @@ pub fn live_inspector(
                 ))
                 .child(
                     Field::new()
+                        .label(crate::i18n::t!("overlay_style"))
+                        .control(
+                            SegmentedControl::new(
+                                &[
+                                    crate::i18n::t!("style_card"),
+                                    crate::i18n::t!("style_text_highlight"),
+                                ],
+                                Some(style_index(settings.overlay_style)),
+                            )
+                            .label(crate::i18n::t!("overlay_style"))
+                            .fit()
+                            .on_pick(|s, index, _| set_overlay_style(s, index))
+                            .build(kit),
+                        )
+                        .build(kit),
+                )
+                .child(
+                    Field::new()
                         .label(crate::i18n::t!("caption_lines"))
                         .control(
                             SegmentedControl::new(
@@ -636,20 +655,37 @@ pub fn live_inspector(
                         )
                         .build(kit),
                 )
-                .child(theme::labeled_slider(
-                    crate::i18n::t!("opacity"),
-                    format!("{:.0}%", settings.overlay_opacity * 100.0),
-                    Slider::new("inspector-opacity", settings.overlay_opacity)
-                        .range(0.1..=1.0)
-                        .step(0.05)
-                        .label(crate::i18n::t!("opacity"))
-                        .hide_label()
-                        .fill()
-                        .value_text(format!("{:.0}%", settings.overlay_opacity * 100.0))
-                        .on_change(set_opacity)
-                        .build(kit),
-                    kit,
-                ))
+                .child(if settings.overlay_style == OverlayStyle::TextHighlight {
+                    theme::labeled_slider(
+                        crate::i18n::t!("highlight_opacity"),
+                        format!("{:.0}%", settings.highlight_opacity * 100.0),
+                        Slider::new("inspector-highlight-opacity", settings.highlight_opacity)
+                            .range(0.2..=1.0)
+                            .step(0.05)
+                            .label(crate::i18n::t!("highlight_opacity"))
+                            .hide_label()
+                            .fill()
+                            .value_text(format!("{:.0}%", settings.highlight_opacity * 100.0))
+                            .on_change(set_highlight_opacity)
+                            .build(kit),
+                        kit,
+                    )
+                } else {
+                    theme::labeled_slider(
+                        crate::i18n::t!("opacity"),
+                        format!("{:.0}%", settings.overlay_opacity * 100.0),
+                        Slider::new("inspector-opacity", settings.overlay_opacity)
+                            .range(0.1..=1.0)
+                            .step(0.05)
+                            .label(crate::i18n::t!("opacity"))
+                            .hide_label()
+                            .fill()
+                            .value_text(format!("{:.0}%", settings.overlay_opacity * 100.0))
+                            .on_change(set_opacity)
+                            .build(kit),
+                        kit,
+                    )
+                })
                 .child(theme::toggle_row(
                     crate::i18n::t!("click_through"),
                     settings.overlay_click_through,

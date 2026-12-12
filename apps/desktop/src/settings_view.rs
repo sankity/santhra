@@ -16,7 +16,10 @@ use crate::app::{
     DownloadStatus, FontChoice, Shared, State, cancel_download, leaked_family, model_ready,
     refresh_model, restart_session, start_download, toggle_overlay, use_model,
 };
-use crate::settings::{BACKGROUND_PRESETS, OverlayAnchor, OverlayLayout, OverlayShadow, Settings};
+use crate::settings::{
+    BACKGROUND_PRESETS, HIGHLIGHT_PRESETS, OverlayAnchor, OverlayLayout, OverlayShadow,
+    OverlayStyle, Settings,
+};
 use crate::theme::{self, UiTheme, icons};
 
 /// Scrollable minimalist settings pane body with comfortable reading measure.
@@ -1117,6 +1120,7 @@ pub(crate) fn appearance_body(
         .trigger(color_trigger(s.text_hsv, kit, |s: &mut State| {
             s.text_picker_open = !s.text_picker_open;
             s.bg_picker_open = false;
+            s.highlight_picker_open = false;
         }))
         .label(crate::i18n::t!("text_colour"))
         .open(s.text_picker_open)
@@ -1152,6 +1156,7 @@ pub(crate) fn appearance_body(
         .trigger(color_trigger(s.bg_hsv, kit, |s: &mut State| {
             s.bg_picker_open = !s.bg_picker_open;
             s.text_picker_open = false;
+            s.highlight_picker_open = false;
         }))
         .label(crate::i18n::t!("background_colour"))
         .open(s.bg_picker_open)
@@ -1169,6 +1174,42 @@ pub(crate) fn appearance_body(
                     s.bg_hsv = hsv;
                     let shared = Shared::get();
                     shared.settings.lock().unwrap().set_background_color(hsv);
+                    shared.publish();
+                })
+                .build(kit),
+        )
+        .build(kit, overlays);
+
+    let highlight_swatches: Vec<Hsv> = HIGHLIGHT_PRESETS
+        .iter()
+        .filter_map(|(_, hex)| {
+            let raw = hex.trim_start_matches('#');
+            Hsv::from_hex(&format!("#{}", &raw[..raw.len().min(6)]))
+        })
+        .collect();
+
+    let highlight_color_popover = Popover::new("highlight-color")
+        .trigger(color_trigger(s.highlight_hsv, kit, |s: &mut State| {
+            s.highlight_picker_open = !s.highlight_picker_open;
+            s.text_picker_open = false;
+            s.bg_picker_open = false;
+        }))
+        .label(crate::i18n::t!("highlight_colour"))
+        .open(s.highlight_picker_open)
+        .placement(Placement::BottomStart)
+        .on_close(|s: &mut State| {
+            s.highlight_picker_open = false;
+            Shared::get().save_settings();
+        })
+        .child(
+            ColorPicker::new(s.highlight_hsv)
+                .label(crate::i18n::t!("highlight_colour"))
+                .swatches(highlight_swatches)
+                .hex_field(&s.highlight_hex, |s: &mut State| &mut s.highlight_hex)
+                .on_change(|s: &mut State, hsv, _tx| {
+                    s.highlight_hsv = hsv;
+                    let shared = Shared::get();
+                    shared.settings.lock().unwrap().set_highlight_color(hsv);
                     shared.publish();
                 })
                 .build(kit),
@@ -1327,129 +1368,177 @@ pub(crate) fn appearance_body(
         kit,
     );
 
+    let highlight_mode = settings.overlay_style == OverlayStyle::TextHighlight;
+    let mut overlay_controls = col()
+        .w_full()
+        .min_w(0.0)
+        .gap(12.0)
+        .child(theme::toggle_row(
+            crate::i18n::t!("show_overlay"),
+            settings.overlay_enabled,
+            false,
+            toggle_overlay,
+            kit,
+        ))
+        .child(position_matrix_field(settings, kit, placement_ok, dark))
+        .child(
+            Field::new()
+                .label(crate::i18n::t!("overlay_style"))
+                .control(
+                    SegmentedControl::new(
+                        &[
+                            crate::i18n::t!("style_card"),
+                            crate::i18n::t!("style_text_highlight"),
+                        ],
+                        Some(style_index(settings.overlay_style)),
+                    )
+                    .label(crate::i18n::t!("overlay_style"))
+                    .fit()
+                    .on_pick(|s: &mut State, index, _| set_overlay_style(s, index))
+                    .build(kit),
+                )
+                .build(kit),
+        );
+    if highlight_mode {
+        overlay_controls = overlay_controls.child(
+            Field::new()
+                .label(crate::i18n::t!("highlight_colour"))
+                .control(highlight_color_popover)
+                .build(kit),
+        );
+    }
+    let opacity_control = if highlight_mode {
+        theme::labeled_slider(
+            crate::i18n::t!("highlight_opacity"),
+            format!("{:.0}%", settings.highlight_opacity * 100.0),
+            Slider::new("highlight-opacity", settings.highlight_opacity)
+                .range(0.2..=1.0)
+                .step(0.05)
+                .label(crate::i18n::t!("highlight_opacity"))
+                .hide_label()
+                .fill()
+                .value_text(format!("{:.0}%", settings.highlight_opacity * 100.0))
+                .on_change(set_highlight_opacity)
+                .build(kit),
+            kit,
+        )
+    } else {
+        theme::labeled_slider(
+            crate::i18n::t!("opacity"),
+            format!("{:.0}%", settings.overlay_opacity * 100.0),
+            Slider::new("opacity", settings.overlay_opacity)
+                .range(0.1..=1.0)
+                .step(0.05)
+                .label(crate::i18n::t!("opacity"))
+                .hide_label()
+                .fill()
+                .value_text(format!("{:.0}%", settings.overlay_opacity * 100.0))
+                .on_change(set_opacity)
+                .build(kit),
+            kit,
+        )
+    };
+    overlay_controls = overlay_controls
+        .child(
+            Field::new()
+                .label(crate::i18n::t!("caption_lines"))
+                .control(
+                    SegmentedControl::new(
+                        &[
+                            crate::i18n::t!("layout_full"),
+                            crate::i18n::t!("layout_compact"),
+                            crate::i18n::t!("layout_last_line"),
+                        ],
+                        Some(layout_index(settings.overlay_layout)),
+                    )
+                    .label(crate::i18n::t!("caption_lines"))
+                    .fit()
+                    .on_pick(|s: &mut State, index, _| set_overlay_layout(s, index))
+                    .build(kit),
+                )
+                .build(kit),
+        )
+        .child(
+            Field::new()
+                .label(crate::i18n::t!("text_shadow"))
+                .control(
+                    SegmentedControl::new(
+                        &[
+                            crate::i18n::t!("shadow_off"),
+                            crate::i18n::t!("shadow_soft"),
+                            crate::i18n::t!("shadow_strong"),
+                        ],
+                        Some(shadow_index(settings.overlay_shadow)),
+                    )
+                    .label(crate::i18n::t!("text_shadow"))
+                    .fit()
+                    .on_pick(|s: &mut State, index, _| set_overlay_shadow(s, index))
+                    .build(kit),
+                )
+                .build(kit),
+        )
+        .child(theme::toggle_row(
+            crate::i18n::t!("frosted_backdrop"),
+            settings.overlay_frosted,
+            highlight_mode,
+            {
+                let value = settings.overlay_frosted;
+                move |s: &mut State| set_overlay_frosted(s, !value)
+            },
+            kit,
+        ))
+        .child(theme::toggle_row(
+            crate::i18n::t!("click_through"),
+            settings.overlay_click_through,
+            !click_through_ok,
+            {
+                let value = settings.overlay_click_through;
+                move |s: &mut State| set_click_through(s, !value)
+            },
+            kit,
+        ))
+        .child(opacity_control)
+        .child(theme::labeled_slider(
+            crate::i18n::t!("width"),
+            format!("{:.0} px", settings.overlay_width),
+            Slider::new("width", settings.overlay_width)
+                .range(crate::overlay::MIN_SIZE.0..=crate::overlay::MAX_SIZE.0)
+                .step(10.0)
+                .label(crate::i18n::t!("width"))
+                .hide_label()
+                .fill()
+                .value_text(format!("{:.0} px", settings.overlay_width))
+                .on_change(set_width)
+                .build(kit),
+            kit,
+        ))
+        .child(theme::labeled_slider(
+            crate::i18n::t!("height"),
+            format!("{:.0} px", settings.overlay_height),
+            Slider::new("height", settings.overlay_height)
+                .range(crate::overlay::MIN_SIZE.1..=crate::overlay::MAX_SIZE.1)
+                .step(10.0)
+                .label(crate::i18n::t!("height"))
+                .hide_label()
+                .fill()
+                .value_text(format!("{:.0} px", settings.overlay_height))
+                .on_change(set_height)
+                .build(kit),
+            kit,
+        ))
+        .child(
+            Callout::neutral()
+                .description(crate::overlay::status_text(
+                    &Shared::get().overlay_status.lock().unwrap(),
+                ))
+                .build(kit),
+        );
+
     let overlay_card = theme::surface_card(
         Some(crate::i18n::t!("overlay")),
         None,
         None,
-        col()
-            .w_full()
-            .min_w(0.0)
-            .gap(12.0)
-            .child(theme::toggle_row(
-                crate::i18n::t!("show_overlay"),
-                settings.overlay_enabled,
-                false,
-                toggle_overlay,
-                kit,
-            ))
-            .child(position_matrix_field(settings, kit, placement_ok, dark))
-            .child(
-                Field::new()
-                    .label(crate::i18n::t!("caption_lines"))
-                    .control(
-                        SegmentedControl::new(
-                            &[
-                                crate::i18n::t!("layout_full"),
-                                crate::i18n::t!("layout_compact"),
-                                crate::i18n::t!("layout_last_line"),
-                            ],
-                            Some(layout_index(settings.overlay_layout)),
-                        )
-                        .label(crate::i18n::t!("caption_lines"))
-                        .fit()
-                        .on_pick(|s: &mut State, index, _| set_overlay_layout(s, index))
-                        .build(kit),
-                    )
-                    .build(kit),
-            )
-            .child(
-                Field::new()
-                    .label(crate::i18n::t!("text_shadow"))
-                    .control(
-                        SegmentedControl::new(
-                            &[
-                                crate::i18n::t!("shadow_off"),
-                                crate::i18n::t!("shadow_soft"),
-                                crate::i18n::t!("shadow_strong"),
-                            ],
-                            Some(shadow_index(settings.overlay_shadow)),
-                        )
-                        .label(crate::i18n::t!("text_shadow"))
-                        .fit()
-                        .on_pick(|s: &mut State, index, _| set_overlay_shadow(s, index))
-                        .build(kit),
-                    )
-                    .build(kit),
-            )
-            .child(theme::toggle_row(
-                crate::i18n::t!("frosted_backdrop"),
-                settings.overlay_frosted,
-                false,
-                {
-                    let value = settings.overlay_frosted;
-                    move |s: &mut State| set_overlay_frosted(s, !value)
-                },
-                kit,
-            ))
-            .child(theme::toggle_row(
-                crate::i18n::t!("click_through"),
-                settings.overlay_click_through,
-                !click_through_ok,
-                {
-                    let value = settings.overlay_click_through;
-                    move |s: &mut State| set_click_through(s, !value)
-                },
-                kit,
-            ))
-            .child(theme::labeled_slider(
-                crate::i18n::t!("opacity"),
-                format!("{:.0}%", settings.overlay_opacity * 100.0),
-                Slider::new("opacity", settings.overlay_opacity)
-                    .range(0.1..=1.0)
-                    .step(0.05)
-                    .label(crate::i18n::t!("opacity"))
-                    .hide_label()
-                    .fill()
-                    .value_text(format!("{:.0}%", settings.overlay_opacity * 100.0))
-                    .on_change(set_opacity)
-                    .build(kit),
-                kit,
-            ))
-            .child(theme::labeled_slider(
-                crate::i18n::t!("width"),
-                format!("{:.0} px", settings.overlay_width),
-                Slider::new("width", settings.overlay_width)
-                    .range(crate::overlay::MIN_SIZE.0..=crate::overlay::MAX_SIZE.0)
-                    .step(10.0)
-                    .label(crate::i18n::t!("width"))
-                    .hide_label()
-                    .fill()
-                    .value_text(format!("{:.0} px", settings.overlay_width))
-                    .on_change(set_width)
-                    .build(kit),
-                kit,
-            ))
-            .child(theme::labeled_slider(
-                crate::i18n::t!("height"),
-                format!("{:.0} px", settings.overlay_height),
-                Slider::new("height", settings.overlay_height)
-                    .range(crate::overlay::MIN_SIZE.1..=crate::overlay::MAX_SIZE.1)
-                    .step(10.0)
-                    .label(crate::i18n::t!("height"))
-                    .hide_label()
-                    .fill()
-                    .value_text(format!("{:.0} px", settings.overlay_height))
-                    .on_change(set_height)
-                    .build(kit),
-                kit,
-            ))
-            .child(
-                Callout::neutral()
-                    .description(crate::overlay::status_text(
-                        &Shared::get().overlay_status.lock().unwrap(),
-                    ))
-                    .build(kit),
-            ),
+        overlay_controls,
         kit,
     );
 
@@ -1473,20 +1562,32 @@ pub(crate) fn appearance_body(
 
 fn live_preview_card(settings: &Settings, kit: &Kit, _dark: bool) -> El {
     let shared = Shared::get();
+    let highlight = settings.overlay_style == OverlayStyle::TextHighlight;
     let mut final_style = shared.caption_style(false);
     final_style.size = final_style.size.clamp(16.0, 28.0);
-    final_style = final_style.lh(final_style.size * 1.45);
+    final_style = if highlight {
+        crate::overlay::caption_text_style(final_style, settings.overlay_style)
+    } else {
+        final_style.lh(final_style.size * 1.45)
+    };
     let mut partial_style = shared.caption_style(true);
     partial_style.size = (final_style.size * 0.90).max(14.0);
-    partial_style = partial_style.lh(partial_style.size * 1.45);
+    partial_style = if highlight {
+        crate::overlay::caption_text_style(partial_style, settings.overlay_style)
+    } else {
+        partial_style.lh(partial_style.size * 1.45)
+    };
 
-    let mut sample_final = text(crate::i18n::t!("preview_sample_final"))
+    let final_text = crate::i18n::t!("preview_sample_final");
+    let partial_text = crate::i18n::t!("preview_sample_partial");
+
+    let mut sample_final = text(final_text)
         .font(final_style)
         .color(settings.text_color_value())
         .wrap()
         .max_lines(settings.max_lines.max(1))
         .elide_head();
-    let mut sample_partial = text(crate::i18n::t!("preview_sample_partial"))
+    let mut sample_partial = text(partial_text)
         .font(partial_style)
         .color(settings.text_color_value().alpha(0.78))
         .wrap()
@@ -1499,21 +1600,39 @@ fn live_preview_card(settings: &Settings, kit: &Kit, _dark: bool) -> El {
         sample_partial = sample_partial.text_shadow(dx, dy, blur, sc);
     }
 
+    sample_final = crate::overlay::apply_text_highlight(
+        sample_final,
+        final_text,
+        final_style.size,
+        settings,
+        false,
+    );
+    sample_partial = crate::overlay::apply_text_highlight(
+        sample_partial,
+        partial_text,
+        partial_style.size,
+        settings,
+        true,
+    );
+
     let mut overlay_surface = col()
         .w_full()
         .px(18.0)
         .py(14.0)
         .gap(6.0)
         .radius(12.0)
-        .fill(settings.background_color_value())
-        .border(1.0, settings.text_color_value().alpha(0.16))
         .child(sample_final);
 
     if settings.show_partial {
         overlay_surface = overlay_surface.child(sample_partial);
     }
-    if settings.overlay_frosted && settings.overlay_opacity < 0.99 {
-        overlay_surface = overlay_surface.backdrop_blur(10.0);
+    if !highlight {
+        overlay_surface = overlay_surface
+            .fill(settings.background_color_value())
+            .border(1.0, settings.text_color_value().alpha(0.16));
+        if settings.overlay_frosted && settings.overlay_opacity < 0.99 {
+            overlay_surface = overlay_surface.backdrop_blur(10.0);
+        }
     }
 
     // Always host the overlay preview on a dark desktop backdrop stage so low-opacity
@@ -1527,11 +1646,16 @@ fn live_preview_card(settings: &Settings, kit: &Kit, _dark: bool) -> El {
         .border(1.0, kit.c.border_muted)
         .child(overlay_surface);
 
+    let badge_opacity = if highlight {
+        settings.highlight_opacity
+    } else {
+        settings.overlay_opacity
+    };
     theme::surface_card(
         Some(crate::i18n::t!("live_preview")),
         None,
         Some(
-            Badge::new(format!("{:.0}%", settings.overlay_opacity * 100.0))
+            Badge::new(format!("{:.0}%", badge_opacity * 100.0))
                 .variant(BadgeVariant::Subtle)
                 .build(kit),
         ),
@@ -2078,6 +2202,12 @@ pub(crate) fn set_opacity(_s: &mut State, value: f32, settled: bool) {
     persist(shared, settled);
 }
 
+pub(crate) fn set_highlight_opacity(_s: &mut State, value: f32, settled: bool) {
+    let shared = Shared::get();
+    shared.settings.lock().unwrap().highlight_opacity = value.clamp(0.2, 1.0);
+    persist(shared, settled);
+}
+
 fn set_width(_s: &mut State, value: f32, settled: bool) {
     let shared = Shared::get();
     shared.settings.lock().unwrap().overlay_width = value;
@@ -2149,6 +2279,23 @@ pub(crate) fn layout_index(layout: OverlayLayout) -> usize {
         OverlayLayout::Compact => 1,
         OverlayLayout::LastLine => 2,
     }
+}
+
+pub(crate) fn style_index(style: OverlayStyle) -> usize {
+    match style {
+        OverlayStyle::Card => 0,
+        OverlayStyle::TextHighlight => 1,
+    }
+}
+
+pub(crate) fn set_overlay_style(_s: &mut State, index: usize) {
+    let style = match index {
+        1 => OverlayStyle::TextHighlight,
+        _ => OverlayStyle::Card,
+    };
+    let shared = Shared::get();
+    shared.settings.lock().unwrap().overlay_style = style;
+    shared.save_settings();
 }
 
 fn shadow_index(shadow: OverlayShadow) -> usize {
