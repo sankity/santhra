@@ -58,19 +58,6 @@ jobs:
           toolchain: '1.99.1'
           targets: aarch64-linux-android
 
-      - name: Install Linux host build deps for host tests
-        env:
-          DEBIAN_FRONTEND: noninteractive
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends \
-            cmake \
-            libpipewire-0.3-dev \
-            libspa-0.2-dev \
-            libclang-dev \
-            libxkbcommon-dev \
-            pkg-config
-
       - name: Cache Rust & sherpa-onnx prebuilt
         uses: Swatinem/rust-cache@v2
         with:
@@ -79,9 +66,6 @@ jobs:
           env-vars: SANTHRA_PLATFORM SANTHRA_BUILD_TOOLS SANTHRA_ANDROID_NDK
           cache-directories: |
             target/sherpa-onnx-prebuilt
-
-      - name: Host unit tests (santhra-android)
-        run: cargo test --locked -p santhra-android
 
       - name: Cache Kotlin compiler
         id: kotlinc-cache

@@ -86,7 +86,7 @@ step "level 1: smoke run (zipformer-en-20m)"
 python3 scripts/test-asr-language.py smoke \
   --manifest "$WORK/english.json" --model zipformer-en-20m --output-dir "$WORK/eval"
 
-RUN="${WORK}/eval/runs/$(ls "$WORK/eval/runs" | head -1)"
+RUN="${WORK}/eval/runs/$(find "$WORK/eval/runs" -mindepth 1 -maxdepth 1 -printf '%f\n' | head -n 1)"
 [[ -f "$RUN/summary.json" ]] || fail "no summary.json under $RUN"
 META="$(cat "$RUN"/batch-*.jsonl | grep -c '"type":"meta"')"
 [[ "$META" == "1" ]] || fail "expected one model load per batch, saw $META meta records"
@@ -108,7 +108,7 @@ PY
 step "level 1: streaming metrics (zipformer-en-20m)"
 python3 scripts/test-asr-language.py streaming \
   --manifest "$WORK/english.json" --model zipformer-en-20m --output-dir "$WORK/eval-stream"
-STREAM_RUN="${WORK}/eval-stream/runs/$(ls "$WORK/eval-stream/runs" | head -1)"
+STREAM_RUN="${WORK}/eval-stream/runs/$(find "$WORK/eval-stream/runs" -mindepth 1 -maxdepth 1 -printf '%f\n' | head -n 1)"
 [[ -f "$STREAM_RUN/summary.json" ]] || fail "no streaming summary.json under $STREAM_RUN"
 
 python3 - "$STREAM_RUN" <<'PY' || fail "streaming metrics incomplete"

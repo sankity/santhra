@@ -144,9 +144,17 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
-          key: release-windows-x86_64
+          key: release-windows-x86_64-v1
           cache-directories: |
             target/sherpa-onnx-prebuilt
+
+      - name: Verify sherpa-onnx prebuilt cache integrity
+        shell: pwsh
+        run: |
+          if ((Test-Path target/sherpa-onnx-prebuilt) -and -not (Get-ChildItem target/sherpa-onnx-prebuilt -Recurse -Filter "sherpa-onnx-c-api.lib" -ErrorAction SilentlyContinue)) {
+            Remove-Item -Recurse -Force target/sherpa-onnx-prebuilt
+            Remove-Item -Recurse -Force target/*/build/sherpa-onnx-sys-* -ErrorAction SilentlyContinue
+          }
 
       - name: Package Windows release
         shell: pwsh

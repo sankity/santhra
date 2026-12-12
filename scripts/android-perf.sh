@@ -155,11 +155,13 @@ if [ "$SCENARIO" != "idle" ]; then
     echo "Start button not found (see $OUT/fail-start.png)" >&2
     exit 1
   }
+  # shellcheck disable=SC2086
   A shell input tap $START
   sleep 3
   dump_ui
   CONSENT=$(center_of "Share screen")
   CONSENT_AT=$(now_ms)
+  # shellcheck disable=SC2086
   [ -n "$CONSENT" ] && A shell input tap $CONSENT
   for _ in $(seq 1 15); do
     dump_ui
@@ -167,6 +169,7 @@ if [ "$SCENARIO" != "idle" ]; then
     [ -n "$STOP" ] && break
     if [ -z "$CONSENT" ]; then
       CONSENT=$(center_of "Share screen")
+      # shellcheck disable=SC2086
       [ -n "$CONSENT" ] && A shell input tap $CONSENT
     fi
     sleep 1
@@ -205,6 +208,7 @@ if [ "$TRACE" -eq 1 ]; then
   fi
 fi
 
+# shellcheck disable=SC2086
 if [ -n "$STOP" ]; then A shell input tap $STOP; sleep 2; fi
 if [ "$SCENARIO" = "speech" ]; then
   for player in org.videolan.vlc com.transsion.magicshow com.google.android.apps.nbu.files; do

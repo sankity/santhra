@@ -101,9 +101,19 @@ jobs:
       - name: Cache cargo and target
         uses: Swatinem/rust-cache@v2
         with:
+          key: windows-v1
           cache-on-failure: true
           cache-directories: |
             target/sherpa-onnx-prebuilt
+
+      - name: Verify sherpa-onnx prebuilt cache integrity
+        shell: pwsh
+        run: |
+          if ((Test-Path target/sherpa-onnx-prebuilt) -and -not (Get-ChildItem target/sherpa-onnx-prebuilt -Recurse -Filter "sherpa-onnx-c-api.lib" -ErrorAction SilentlyContinue)) {
+            Write-Host "Pruning incomplete target/sherpa-onnx-prebuilt cache"
+            Remove-Item -Recurse -Force target/sherpa-onnx-prebuilt
+            Remove-Item -Recurse -Force target/*/build/sherpa-onnx-sys-* -ErrorAction SilentlyContinue
+          }
 
       - name: Clippy (full non-Android workspace)
         run: cargo clippy --locked --workspace --exclude santhra-android --all-targets -- -D warnings
