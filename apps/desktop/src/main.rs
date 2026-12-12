@@ -33,7 +33,11 @@ fn main() {
         .color_scheme(settings.ui_theme.to_color_scheme())
         .keep_running()
         .on_window(|window| {
-            *Shared::get().main_window.lock().unwrap() = Some(window.clone());
+            let shared = Shared::get();
+            *shared.main_window.lock().unwrap() = Some(window.clone());
+            if !shared.refresh_displays().is_empty() {
+                apply_overlay_options();
+            }
         })
         .on_close_request(close_request)
         .on_quit(quit_cleanup);
@@ -65,7 +69,13 @@ fn main() {
     }
 
     let windows = vec![WindowSpec::from_app("main", main_app)];
-    rune::run_windows(|_| windows);
+    rune::run_windows(move |displays| {
+        if !displays.is_empty() {
+            Shared::get().set_displays(displays.to_vec());
+            apply_overlay_options();
+        }
+        windows
+    });
 }
 
 fn toggle_shortcut(s: &mut State, _: &mut Tx) {
@@ -193,6 +203,7 @@ pub(crate) fn apply_overlay_options() {
     let handle = shared.overlay.lock().unwrap().clone();
     if let Some(handle) = handle {
         handle.set_input(overlay::input_for(settings.overlay_click_through));
+        handle.set_display(overlay::display_target_for(&settings, &shared.displays()));
     }
 }
 

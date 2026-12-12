@@ -14,6 +14,11 @@ pub const MIN_SIZE: (f32, f32) = (240.0, 80.0);
 pub const MAX_SIZE: (f32, f32) = (1600.0, 600.0);
 const MARGIN: f32 = 24.0;
 const GRIP: f32 = 16.0;
+const EDGE_PUSH_PT: f32 = 32.0;
+const EDGE_POINTER_MARGIN: f32 = 12.0;
+const EDGE_MIN_DRAG: f32 = 8.0;
+const NEIGHBOR_GAP_MAX: f64 = 64.0;
+const NEIGHBOR_EDGE_TOLERANCE: f64 = 8.0;
 
 /// What the Rune overlay backend supports on this display, filled after the first show.
 #[derive(Default)]
@@ -31,7 +36,7 @@ pub fn configured(settings: &Settings) -> rune::OverlaySpec<State> {
     )
     .options(OverlayOptions {
         placement: Some(OverlayPlacement::FullScreen),
-        display: DisplayTarget::Primary,
+        display: display_target_for(settings, &rune::displays()),
         keys: KeyPolicy::None,
         input: input_for(settings.overlay_click_through),
         ..Default::default()
@@ -140,41 +145,467 @@ pub fn resized_size(
     (width, height)
 }
 
-/// Logical size of the primary display, for positioning and clamping.
-pub fn display_area() -> Option<(f32, f32)> {
-    let displays = rune::displays();
-    let display = displays
-        .iter()
-        .find(|display| display.primary)
-        .or_else(|| displays.first())?;
-    let scale = if display.scale > 0.0 {
+/// Stable identifier for persisting a monitor selection in `Settings::overlay_display`.
+pub fn display_key(display: &rune::Display, index: usize) -> String {
+    display
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("display-{index}"))
+}
+
+/// Logical size of a display in points.
+pub fn logical_size(display: &rune::Display) -> (f32, f32) {
+    let scale = if display.scale > 0.0 && display.scale.is_finite() {
         display.scale as f32
     } else {
         1.0
     };
-    Some((display.size.0 as f32 / scale, display.size.1 as f32 / scale))
+    (display.size.0 as f32 / scale, display.size.1 as f32 / scale)
+}
+
+/// Candidate display indices that could host the overlay right now.
+///
+/// When `overlay_display` is unset and no OS primary monitor is reported (Wayland),
+/// `actual_area` narrows candidates by matching the live surface's logical size.
+fn active_display_candidates(
+    settings: &Settings,
+    displays: &[rune::Display],
+    actual_area: Option<(f32, f32)>,
+) -> Vec<usize> {
+    if displays.is_empty() {
+        return Vec::new();
+    }
+    if let Some(selected) = settings.overlay_display.as_deref()
+        && let Some(idx) = displays
+            .iter()
+            .enumerate()
+            .position(|(i, d)| display_key(d, i) == selected)
+    {
+        return vec![idx];
+    }
+    if let Some((aw, ah)) = actual_area {
+        let matched: Vec<usize> = displays
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, disp)| {
+                let (dw, dh) = logical_size(disp);
+                ((dw - aw).abs() <= 2.0 && (dh - ah).abs() <= 2.0).then_some(idx)
+            })
+            .collect();
+        if !matched.is_empty() {
+            return matched;
+        }
+    }
+    if let Some(primary) = displays.iter().position(|display| display.primary) {
+        return vec![primary];
+    }
+    (0..displays.len()).collect()
+}
+
+/// Index into `displays` of the monitor currently targeted by `settings`.
+pub fn active_display_index(
+    settings: &Settings,
+    displays: &[rune::Display],
+    actual_area: Option<(f32, f32)>,
+) -> Option<usize> {
+    let candidates = active_display_candidates(settings, displays, actual_area);
+    if candidates.len() == 1 {
+        return Some(candidates[0]);
+    }
+    candidates
+        .iter()
+        .copied()
+        .find(|&idx| displays[idx].primary)
+        .or_else(|| candidates.first().copied())
+}
+
+/// Resolves `settings.overlay_display` into a Rune [`DisplayTarget`].
+pub fn display_target_for(settings: &Settings, displays: &[rune::Display]) -> DisplayTarget {
+    match settings.overlay_display.as_deref() {
+        None => DisplayTarget::Primary,
+        Some(selected) => displays
+            .iter()
+            .enumerate()
+            .find(|(i, d)| display_key(d, *i) == selected)
+            .and_then(|(_, d)| d.id.clone())
+            .map(DisplayTarget::Id)
+            .unwrap_or(DisplayTarget::Primary),
+    }
+}
+
+/// Logical size of the active overlay display, using the cached display list (no Wayland
+/// roundtrips on render frames).
+pub fn display_area_for(settings: &Settings) -> Option<(f32, f32)> {
+    let shared = Shared::get();
+    let displays = shared.displays();
+    let idx = active_display_index(settings, &displays, shared.overlay_area())?;
+    Some(logical_size(&displays[idx]))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EdgeDir {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+fn display_scales(display: &rune::Display) -> ((f32, f32), [f64; 4], f64, f64) {
+    let (w, h) = logical_size(display);
+    let nb = display.native_bounds();
+    let sx = if w > 0.0 { nb[2] / f64::from(w) } else { 1.0 };
+    let sy = if h > 0.0 { nb[3] / f64::from(h) } else { 1.0 };
+    ((w, h), nb, sx, sy)
+}
+
+fn find_adjacent_display(
+    displays: &[rune::Display],
+    current_idx: usize,
+    dir: EdgeDir,
+    probe: (f64, f64),
+) -> Option<usize> {
+    let cnb = displays.get(current_idx)?.native_bounds();
+    let mut best: Option<(usize, f64)> = None;
+    for (idx, disp) in displays.iter().enumerate() {
+        if idx == current_idx {
+            continue;
+        }
+        let tnb = disp.native_bounds();
+        let gap = match dir {
+            EdgeDir::Right => tnb[0] - (cnb[0] + cnb[2]),
+            EdgeDir::Left => cnb[0] - (tnb[0] + tnb[2]),
+            EdgeDir::Bottom => tnb[1] - (cnb[1] + cnb[3]),
+            EdgeDir::Top => cnb[1] - (tnb[1] + tnb[3]),
+        };
+        if !(-NEIGHBOR_EDGE_TOLERANCE..=NEIGHBOR_GAP_MAX).contains(&gap) {
+            continue;
+        }
+        let dist_sq = rect_distance_sq(tnb, probe.0, probe.1);
+        if best.is_none_or(|(_, prev)| dist_sq < prev) {
+            best = Some((idx, dist_sq));
+        }
+    }
+    best.map(|(idx, _)| idx)
+}
+
+/// Geometry of an active caption move drag on the current display.
+#[derive(Clone, Copy, Debug)]
+pub struct DragSample {
+    pub unclamped_origin: (f32, f32),
+    pub pointer: [f32; 2],
+    pub size: (f32, f32),
+    pub delta: (f32, f32),
+}
+
+/// Detects an active edge push during `Phase::Move` so dragging toward an adjacent monitor
+/// transfers the overlay before Wayland's `wl_pointer.leave` ends surface input.
+pub fn edge_push_transfer(
+    displays: &[rune::Display],
+    current_idx: usize,
+    sample: DragSample,
+) -> Option<(usize, (f32, f32))> {
+    if displays.len() < 2 {
+        return None;
+    }
+    let DragSample {
+        unclamped_origin,
+        pointer,
+        size,
+        delta,
+    } = sample;
+    let current = displays.get(current_idx)?;
+    let ((cw, ch), cnb, cx_scale, cy_scale) = display_scales(current);
+
+    let push_right = delta.0 >= EDGE_MIN_DRAG
+        && ((unclamped_origin.0 + size.0) - cw >= EDGE_PUSH_PT
+            || pointer[0] >= cw - EDGE_POINTER_MARGIN);
+    let push_left = delta.0 <= -EDGE_MIN_DRAG
+        && (-unclamped_origin.0 >= EDGE_PUSH_PT || pointer[0] <= EDGE_POINTER_MARGIN);
+    let push_bottom = delta.1 >= EDGE_MIN_DRAG
+        && ((unclamped_origin.1 + size.1) - ch >= EDGE_PUSH_PT
+            || pointer[1] >= ch - EDGE_POINTER_MARGIN);
+    let push_top = delta.1 <= -EDGE_MIN_DRAG
+        && (-unclamped_origin.1 >= EDGE_PUSH_PT || pointer[1] <= EDGE_POINTER_MARGIN);
+
+    let dir = if push_right {
+        EdgeDir::Right
+    } else if push_left {
+        EdgeDir::Left
+    } else if push_bottom {
+        EdgeDir::Bottom
+    } else if push_top {
+        EdgeDir::Top
+    } else {
+        return None;
+    };
+
+    let center_x = (unclamped_origin.0 + size.0 * 0.5).clamp(0.0, cw);
+    let center_y = (unclamped_origin.1 + size.1 * 0.5).clamp(0.0, ch);
+    let probe = match dir {
+        EdgeDir::Right => (
+            cnb[0] + cnb[2] + 4.0,
+            cnb[1] + f64::from(center_y) * cy_scale,
+        ),
+        EdgeDir::Left => (cnb[0] - 4.0, cnb[1] + f64::from(center_y) * cy_scale),
+        EdgeDir::Bottom => (
+            cnb[0] + f64::from(center_x) * cx_scale,
+            cnb[1] + cnb[3] + 4.0,
+        ),
+        EdgeDir::Top => (cnb[0] + f64::from(center_x) * cx_scale, cnb[1] - 4.0),
+    };
+
+    let target_idx = find_adjacent_display(displays, current_idx, dir, probe)?;
+    let ((tw, th), tnb, tx_scale, ty_scale) = display_scales(&displays[target_idx]);
+
+    let mapped_x = ((probe.0 - tnb[0]) / tx_scale) as f32;
+    let mapped_y = ((probe.1 - tnb[1]) / ty_scale) as f32;
+    let landing = match dir {
+        EdgeDir::Right => (MARGIN, mapped_y - size.1 * 0.5),
+        EdgeDir::Left => ((tw - size.0 - MARGIN).max(0.0), mapped_y - size.1 * 0.5),
+        EdgeDir::Bottom => (mapped_x - size.0 * 0.5, MARGIN),
+        EdgeDir::Top => (mapped_x - size.0 * 0.5, (th - size.1 - MARGIN).max(0.0)),
+    };
+    Some((target_idx, clamp_origin(landing, size, (tw, th))))
+}
+
+/// Edge-push transfer that also resolves ambiguous equal-resolution Wayland monitors when
+/// `settings.overlay_display` has not been persisted yet: if `current_idx` has no neighbor in the
+/// pushed direction, checks whether exactly one equal-sized candidate display does.
+pub fn edge_push_transfer_for_settings(
+    settings: &Settings,
+    displays: &[rune::Display],
+    actual_area: Option<(f32, f32)>,
+    current_idx: usize,
+    sample: DragSample,
+) -> Option<(usize, (f32, f32))> {
+    if let Some(result) = edge_push_transfer(displays, current_idx, sample) {
+        return Some(result);
+    }
+    if settings.overlay_display.is_some() {
+        return None;
+    }
+    let candidates = active_display_candidates(settings, displays, actual_area);
+    if candidates.len() < 2 {
+        return None;
+    }
+    let mut matched: Option<(usize, (f32, f32))> = None;
+    for candidate_idx in candidates {
+        if candidate_idx == current_idx {
+            continue;
+        }
+        if let Some(result) = edge_push_transfer(displays, candidate_idx, sample) {
+            if matched.is_some() {
+                return None;
+            }
+            matched = Some(result);
+        }
+    }
+    matched
+}
+
+/// Transfers a drag using an absolute physical desktop pointer coordinate (X11/Windows/macOS).
+fn transfer_screen_point_to_display(
+    displays: &[rune::Display],
+    current_idx: usize,
+    screen_px: (i32, i32),
+    size: (f32, f32),
+) -> Option<(usize, (f32, f32))> {
+    if displays.len() < 2 {
+        return None;
+    }
+    let (px, py) = (f64::from(screen_px.0), f64::from(screen_px.1));
+    let mut best: Option<(usize, f64)> = None;
+    for (idx, disp) in displays.iter().enumerate() {
+        let b = [
+            f64::from(disp.position.0),
+            f64::from(disp.position.1),
+            f64::from(disp.size.0),
+            f64::from(disp.size.1),
+        ];
+        let d_sq = rect_distance_sq(b, px, py);
+        if best.is_none_or(|(_, prev)| d_sq < prev) {
+            best = Some((idx, d_sq));
+        }
+    }
+    let (target_idx, _) = best?;
+    if target_idx == current_idx {
+        return None;
+    }
+    let target = &displays[target_idx];
+    let (tw, th) = logical_size(target);
+    let scale = if target.scale > 0.0 && target.scale.is_finite() {
+        target.scale
+    } else {
+        1.0
+    };
+    let local_x = ((px - f64::from(target.position.0)) / scale) as f32;
+    let local_y = ((py - f64::from(target.position.1)) / scale) as f32;
+    Some((
+        target_idx,
+        clamp_origin(
+            (local_x - size.0 * 0.5, local_y - size.1 * 0.5),
+            size,
+            (tw, th),
+        ),
+    ))
+}
+
+fn rect_distance_sq(bounds: [f64; 4], x: f64, y: f64) -> f64 {
+    let cx = x.clamp(bounds[0], bounds[0] + bounds[2]);
+    let cy = y.clamp(bounds[1], bounds[1] + bounds[3]);
+    let dx = x - cx;
+    let dy = y - cy;
+    dx * dx + dy * dy
+}
+
+/// If a dragged caption block's center crossed out of `displays[current_idx]` toward another
+/// display, returns `(target_idx, clamped_local_origin)` on that target display.
+pub fn transfer_drag_to_display(
+    displays: &[rune::Display],
+    current_idx: usize,
+    unclamped_origin: (f32, f32),
+    size: (f32, f32),
+) -> Option<(usize, (f32, f32))> {
+    if displays.len() < 2 {
+        return None;
+    }
+    let current = displays.get(current_idx)?;
+    let (cw, ch) = logical_size(current);
+    let cnb = current.native_bounds();
+    let cx_scale = if cw > 0.0 {
+        cnb[2] / f64::from(cw)
+    } else {
+        1.0
+    };
+    let cy_scale = if ch > 0.0 {
+        cnb[3] / f64::from(ch)
+    } else {
+        1.0
+    };
+
+    let gx = cnb[0] + f64::from(unclamped_origin.0 + size.0 * 0.5) * cx_scale;
+    let gy = cnb[1] + f64::from(unclamped_origin.1 + size.1 * 0.5) * cy_scale;
+
+    let current_dist_sq = rect_distance_sq(cnb, gx, gy);
+    if current_dist_sq == 0.0 {
+        return None;
+    }
+
+    let mut best: Option<(usize, f64)> = None;
+    for (idx, disp) in displays.iter().enumerate() {
+        if idx == current_idx {
+            continue;
+        }
+        let d_sq = rect_distance_sq(disp.native_bounds(), gx, gy);
+        if d_sq < current_dist_sq && best.is_none_or(|(_, prev)| d_sq < prev) {
+            best = Some((idx, d_sq));
+        }
+    }
+
+    let (target_idx, _) = best?;
+    let target = &displays[target_idx];
+    let (tw, th) = logical_size(target);
+    let tnb = target.native_bounds();
+    let tx_scale = if tw > 0.0 {
+        tnb[2] / f64::from(tw)
+    } else {
+        1.0
+    };
+    let ty_scale = if th > 0.0 {
+        tnb[3] / f64::from(th)
+    } else {
+        1.0
+    };
+
+    let local_cx = ((gx - tnb[0]) / tx_scale) as f32;
+    let local_cy = ((gy - tnb[1]) / ty_scale) as f32;
+    let origin = clamp_origin(
+        (local_cx - size.0 * 0.5, local_cy - size.1 * 0.5),
+        size,
+        (tw, th),
+    );
+    Some((target_idx, origin))
+}
+
+fn apply_transferred_display(
+    shared: &Shared,
+    displays: &[rune::Display],
+    target_idx: usize,
+    origin: (f32, f32),
+) {
+    let key = display_key(&displays[target_idx], target_idx);
+    let target_area = logical_size(&displays[target_idx]);
+    {
+        let mut lock = shared.settings.lock().unwrap();
+        lock.overlay_display = Some(key);
+        lock.overlay_pos = Some([origin.0, origin.1]);
+    }
+    shared.set_overlay_area(target_area);
+    crate::apply_overlay_options();
+    shared.save_settings();
 }
 
 fn on_move_drag(_: &mut State, d: &mut Drag, _: &mut Tx) {
     let shared = Shared::get();
     let settings = shared.settings();
     let size = (settings.overlay_width, settings.overlay_height);
-    let Some(area) = display_area() else {
-        return;
-    };
     match d.phase {
         Phase::Down => {
+            let displays = shared.refresh_displays();
+            let Some(current_idx) =
+                active_display_index(&settings, &displays, shared.overlay_area())
+            else {
+                return;
+            };
+            let area = shared
+                .overlay_area()
+                .unwrap_or_else(|| logical_size(&displays[current_idx]));
             let origin = block_origin(&settings, size, area);
             let had = settings.overlay_pos.is_some() as u8 as f32;
-            d.set_data_rect([origin.0, origin.1, had, 0.0]);
+            d.data = 0.0;
+            d.set_data_rect([origin.0, origin.1, had, current_idx as f32]);
         }
         Phase::Move => {
-            let [start_x, start_y, ..] = d.data_rect();
+            if d.data > 0.5 {
+                return;
+            }
+            let displays = shared.displays();
+            let [start_x, start_y, _, idx_f] = d.data_rect();
+            let current_idx = (idx_f.max(0.0) as usize).min(displays.len().saturating_sub(1));
+            let Some(current_display) = displays.get(current_idx) else {
+                return;
+            };
+            let area = shared
+                .overlay_area()
+                .unwrap_or_else(|| logical_size(current_display));
+            let unclamped = (start_x + d.dx, start_y + d.dy);
+            if let Some((target_idx, origin)) = edge_push_transfer_for_settings(
+                &settings,
+                &displays,
+                shared.overlay_area(),
+                current_idx,
+                DragSample {
+                    unclamped_origin: unclamped,
+                    pointer: d.window_point(),
+                    size,
+                    delta: (d.dx, d.dy),
+                },
+            ) {
+                d.data = 1.0;
+                apply_transferred_display(shared, &displays, target_idx, origin);
+                return;
+            }
             let (x, y) = moved_origin((start_x, start_y), (d.dx, d.dy), size, area);
             shared.settings.lock().unwrap().overlay_pos = Some([x, y]);
             shared.publish();
         }
         Phase::Up => {
+            if d.data > 0.5 {
+                return;
+            }
             if d.cancelled() {
                 let [start_x, start_y, had, _] = d.data_rect();
                 shared.settings.lock().unwrap().overlay_pos =
@@ -182,7 +613,19 @@ fn on_move_drag(_: &mut State, d: &mut Drag, _: &mut Tx) {
                 shared.publish();
                 return;
             }
-            shared.save_settings();
+            let displays = shared.displays();
+            let [start_x, start_y, _, idx_f] = d.data_rect();
+            let current_idx = (idx_f.max(0.0) as usize).min(displays.len().saturating_sub(1));
+            let unclamped = (start_x + d.dx, start_y + d.dy);
+            let transferred = d
+                .screen_point()
+                .and_then(|pt| transfer_screen_point_to_display(&displays, current_idx, pt, size))
+                .or_else(|| transfer_drag_to_display(&displays, current_idx, unclamped, size));
+            if let Some((target_idx, origin)) = transferred {
+                apply_transferred_display(shared, &displays, target_idx, origin);
+            } else {
+                shared.save_settings();
+            }
         }
     }
 }
@@ -191,7 +634,7 @@ fn on_resize_drag(_: &mut State, d: &mut Drag, _: &mut Tx) {
     let shared = Shared::get();
     let settings = shared.settings();
     let size = (settings.overlay_width, settings.overlay_height);
-    let Some(area) = display_area() else {
+    let Some(area) = display_area_for(&settings) else {
         return;
     };
     match d.phase {
@@ -285,7 +728,7 @@ fn note_availability(_: &mut State, availability: Availability, _: &mut Tx) {
     shared.publish();
 }
 
-pub fn view_overlay(_: &State, _: &mut Cx<State>) -> El {
+pub fn view_overlay(_: &State, cx: &mut Cx<State>) -> El {
     let shared = Shared::get();
     let settings = shared.settings();
     let snapshot = shared.snapshot.lock().unwrap().clone();
@@ -340,7 +783,12 @@ pub fn view_overlay(_: &State, _: &mut Cx<State>) -> El {
     }
 
     let size = (settings.overlay_width, settings.overlay_height);
-    let origin = display_area()
+    let live_area = cx
+        .layout_with("overlay", |r| (r[2], r[3]))
+        .filter(|(w, h)| *w > 1.0 && *h > 1.0)
+        .or_else(|| shared.overlay_area())
+        .or_else(|| display_area_for(&settings));
+    let origin = live_area
         .map(|area| block_origin(&settings, size, area))
         .or_else(|| settings.overlay_pos.map(|[x, y]| (x, y)))
         .unwrap_or((0.0, 0.0));
@@ -412,7 +860,12 @@ pub fn view_overlay(_: &State, _: &mut Cx<State>) -> El {
         .child(scroll_viewport)
         .child(grip);
 
-    col().key("overlay").w_full().h_full().child(block)
+    col()
+        .key("overlay")
+        .w_full()
+        .h_full()
+        .on_layout(|_: &mut State, r| Shared::get().set_overlay_area((r[2], r[3])))
+        .child(block)
 }
 
 pub(crate) fn highlight_metrics(font_size: f32) -> (f32, f32, f32) {
@@ -780,5 +1233,254 @@ mod tests {
             visible_borders, 0,
             "text highlight overlay must not paint a border while not hovered"
         );
+    }
+
+    fn fake_display(
+        raw_id: u64,
+        name: Option<&str>,
+        position: (i32, i32),
+        size: (u32, u32),
+        scale: f64,
+        primary: bool,
+    ) -> rune::Display {
+        rune::Display {
+            id: Some(rune::DisplayId::from_raw(raw_id)),
+            name: name.map(str::to_owned),
+            position,
+            size,
+            scale,
+            primary,
+        }
+    }
+
+    #[test]
+    fn display_target_resolves_primary_named_and_disconnected() {
+        let displays = vec![
+            fake_display(1, Some("DP-1"), (0, 0), (1920, 1080), 1.0, true),
+            fake_display(2, Some("HDMI-A-1"), (1920, 0), (2560, 1440), 1.0, false),
+        ];
+        let mut s = Settings::default();
+        assert_eq!(display_target_for(&s, &displays), DisplayTarget::Primary);
+        assert_eq!(active_display_index(&s, &displays, None), Some(0));
+
+        s.overlay_display = Some("HDMI-A-1".into());
+        assert_eq!(
+            display_target_for(&s, &displays),
+            DisplayTarget::Id(rune::DisplayId::from_raw(2))
+        );
+        assert_eq!(active_display_index(&s, &displays, None), Some(1));
+
+        s.overlay_display = Some("DISCONNECTED-1".into());
+        assert_eq!(display_target_for(&s, &displays), DisplayTarget::Primary);
+        assert_eq!(active_display_index(&s, &displays, None), Some(0));
+    }
+
+    #[test]
+    fn wayland_active_display_disambiguates_via_actual_area_when_no_primary() {
+        let displays = vec![
+            fake_display(1, Some("HDMI-A-1"), (1366, 0), (1920, 1080), 1.0, false),
+            fake_display(2, Some("eDP-1"), (0, 0), (1366, 768), 1.0, false),
+        ];
+        let s = Settings::default();
+        assert_eq!(
+            active_display_index(&s, &displays, Some((1366.0, 768.0))),
+            Some(1)
+        );
+        assert_eq!(
+            active_display_index(&s, &displays, Some((1920.0, 1080.0))),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn equal_resolution_wayland_monitors_transfer_in_either_direction_when_unset() {
+        let displays = vec![
+            fake_display(1, Some("DP-1"), (0, 0), (1920, 1080), 1.0, false),
+            fake_display(2, Some("DP-2"), (1920, 0), (1920, 1080), 1.0, false),
+        ];
+        let s = Settings::default();
+        let size = (500.0, 140.0);
+
+        // Even if active_display_index guessed 0 (DP-1), pushing left resolves unambiguously
+        // from DP-2 -> DP-1 when overlay_display is None.
+        let (target_left, origin_left) = edge_push_transfer_for_settings(
+            &s,
+            &displays,
+            Some((1920.0, 1080.0)),
+            0,
+            DragSample {
+                unclamped_origin: (-40.0, 300.0),
+                pointer: [8.0, 370.0],
+                size,
+                delta: (-80.0, 0.0),
+            },
+        )
+        .expect("push left on equal-res dual monitor");
+        assert_eq!(target_left, 0);
+        assert!((origin_left.0 - (1920.0 - size.0 - MARGIN)).abs() < 0.01);
+
+        // Pushing right resolves from DP-1 -> DP-2.
+        let (target_right, origin_right) = edge_push_transfer_for_settings(
+            &s,
+            &displays,
+            Some((1920.0, 1080.0)),
+            0,
+            DragSample {
+                unclamped_origin: (1460.0, 300.0),
+                pointer: [1915.0, 370.0],
+                size,
+                delta: (80.0, 0.0),
+            },
+        )
+        .expect("push right on equal-res dual monitor");
+        assert_eq!(target_right, 1);
+        assert!((origin_right.0 - MARGIN).abs() < 0.01);
+    }
+
+    #[test]
+    fn edge_push_transfers_live_during_move_across_shared_borders_only() {
+        let displays = vec![
+            fake_display(1, Some("HDMI-A-1"), (1366, 0), (1920, 1080), 1.0, false),
+            fake_display(2, Some("eDP-1"), (0, 0), (1366, 768), 1.0, false),
+        ];
+        let size = (500.0, 140.0);
+
+        // Dragging right inside eDP-1 (not yet at edge) stays on eDP-1.
+        assert_eq!(
+            edge_push_transfer(
+                &displays,
+                1,
+                DragSample {
+                    unclamped_origin: (700.0, 300.0),
+                    pointer: [950.0, 370.0],
+                    size,
+                    delta: (100.0, 0.0),
+                },
+            ),
+            None
+        );
+
+        // Pushing past eDP-1's left (outer) edge does not transfer (no neighbor to the left).
+        assert_eq!(
+            edge_push_transfer(
+                &displays,
+                1,
+                DragSample {
+                    unclamped_origin: (-80.0, 300.0),
+                    pointer: [2.0, 370.0],
+                    size,
+                    delta: (-120.0, 0.0),
+                },
+            ),
+            None
+        );
+
+        // Pushing block past eDP-1's right edge transfers onto HDMI-A-1 near its left edge.
+        let (target, origin) = edge_push_transfer(
+            &displays,
+            1,
+            DragSample {
+                unclamped_origin: (930.0, 300.0),
+                pointer: [1180.0, 370.0],
+                size,
+                delta: (180.0, 0.0),
+            },
+        )
+        .expect("push right from eDP-1 to HDMI-A-1");
+        assert_eq!(target, 0);
+        assert!((origin.0 - MARGIN).abs() < 0.01, "{origin:?}");
+        assert!((0.0..=1080.0 - size.1).contains(&origin.1), "{origin:?}");
+
+        // Pointer reaching the right border of eDP-1 while dragging right also triggers transfer
+        // even when grabbed near the block's right edge (before wl_pointer.leave fires).
+        let (target2, _) = edge_push_transfer(
+            &displays,
+            1,
+            DragSample {
+                unclamped_origin: (866.0, 300.0),
+                pointer: [1362.0, 370.0],
+                size,
+                delta: (40.0, 0.0),
+            },
+        )
+        .expect("pointer near right border triggers transfer");
+        assert_eq!(target2, 0);
+
+        // Pushing left from HDMI-A-1 transfers back onto eDP-1 near its right edge.
+        let (back, back_origin) = edge_push_transfer(
+            &displays,
+            0,
+            DragSample {
+                unclamped_origin: (-60.0, 300.0),
+                pointer: [140.0, 370.0],
+                size,
+                delta: (-120.0, 0.0),
+            },
+        )
+        .expect("push left from HDMI-A-1 to eDP-1");
+        assert_eq!(back, 1);
+        assert!(
+            (back_origin.0 - (1366.0 - size.0 - MARGIN)).abs() < 0.01,
+            "{back_origin:?}"
+        );
+        assert!(
+            (0.0..=768.0 - size.1).contains(&back_origin.1),
+            "{back_origin:?}"
+        );
+    }
+
+    #[test]
+    fn drag_across_monitor_edges_transfers_and_clamps_on_target() {
+        let displays = vec![
+            fake_display(1, Some("DP-1"), (0, 0), (1920, 1080), 1.0, true),
+            fake_display(2, Some("HDMI-A-1"), (1920, 0), (2560, 1440), 2.0, false),
+        ];
+        let size = (480.0, 180.0);
+
+        // Staying inside DP-1 does not transfer.
+        assert_eq!(
+            transfer_drag_to_display(&displays, 0, (1200.0, 400.0), size),
+            None
+        );
+
+        // Pushing past the outer left edge (no monitor there) does not transfer.
+        assert_eq!(
+            transfer_drag_to_display(&displays, 0, (-400.0, 400.0), size),
+            None
+        );
+
+        // Dragging right into HDMI-A-1 (2560x1440 @ 2.0x => 1280x720 logical).
+        let (target, origin) =
+            transfer_drag_to_display(&displays, 0, (1900.0, 400.0), size).expect("transfer right");
+        assert_eq!(target, 1);
+        assert!((0.0..=1280.0 - size.0).contains(&origin.0), "{origin:?}");
+        assert!((0.0..=720.0 - size.1).contains(&origin.1), "{origin:?}");
+
+        // Dragging left from HDMI-A-1 back into DP-1.
+        let (back, back_origin) =
+            transfer_drag_to_display(&displays, 1, (-400.0, 300.0), size).expect("transfer left");
+        assert_eq!(back, 0);
+        assert!(
+            (0.0..=1920.0 - size.0).contains(&back_origin.0),
+            "{back_origin:?}"
+        );
+        assert!(
+            (0.0..=1080.0 - size.1).contains(&back_origin.1),
+            "{back_origin:?}"
+        );
+    }
+
+    #[test]
+    fn drag_across_vertical_monitors_transfers() {
+        let displays = vec![
+            fake_display(1, Some("Top"), (0, 0), (1920, 1080), 1.0, true),
+            fake_display(2, Some("Bottom"), (0, 1080), (1920, 1080), 1.0, false),
+        ];
+        let size = (480.0, 180.0);
+        let (target, origin) =
+            transfer_drag_to_display(&displays, 0, (600.0, 1100.0), size).expect("transfer down");
+        assert_eq!(target, 1);
+        assert!((0.0..=1920.0 - size.0).contains(&origin.0), "{origin:?}");
+        assert!((0.0..=1080.0 - size.1).contains(&origin.1), "{origin:?}");
     }
 }

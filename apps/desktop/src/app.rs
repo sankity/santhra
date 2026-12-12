@@ -56,6 +56,8 @@ pub struct Shared {
     pub wakers: Mutex<Vec<(&'static str, Waker)>>,
     pub overlay: Mutex<Option<rune::OverlayHandle<State>>>,
     pub overlay_status: Mutex<crate::overlay::Status>,
+    pub displays: Mutex<Vec<rune::Display>>,
+    pub overlay_area: Mutex<Option<(f32, f32)>>,
     pub targets: Mutex<Option<Vec<santhra_runtime::AudioSourceInfo>>>,
     pub source_notices: Mutex<Vec<String>>,
     pub sources_loading: AtomicBool,
@@ -95,6 +97,8 @@ impl Shared {
                 wakers: Mutex::new(Vec::new()),
                 overlay: Mutex::new(None),
                 overlay_status: Mutex::new(crate::overlay::Status::default()),
+                displays: Mutex::new(Vec::new()),
+                overlay_area: Mutex::new(None),
                 targets: Mutex::new(None),
                 source_notices: Mutex::new(Vec::new()),
                 sources_loading: AtomicBool::new(false),
@@ -150,6 +154,46 @@ impl Shared {
 
     pub fn settings(&self) -> Settings {
         self.settings.lock().unwrap().clone()
+    }
+
+    pub fn set_displays(&self, displays: Vec<rune::Display>) {
+        if !displays.is_empty() {
+            *self.displays.lock().unwrap() = displays;
+        }
+    }
+
+    /// Cached display list (populated in `run_windows`, refreshed on demand — never per frame).
+    pub fn displays(&self) -> Vec<rune::Display> {
+        let cached = self.displays.lock().unwrap().clone();
+        if !cached.is_empty() {
+            return cached;
+        }
+        let queried = rune::displays();
+        if !queried.is_empty() {
+            *self.displays.lock().unwrap() = queried.clone();
+        }
+        queried
+    }
+
+    /// Re-queries connected displays from Rune and updates the cache. Call on discrete events
+    /// (window open, drag start), never on every frame.
+    pub fn refresh_displays(&self) -> Vec<rune::Display> {
+        let queried = rune::displays();
+        if !queried.is_empty() {
+            *self.displays.lock().unwrap() = queried.clone();
+            return queried;
+        }
+        self.displays.lock().unwrap().clone()
+    }
+
+    pub fn overlay_area(&self) -> Option<(f32, f32)> {
+        *self.overlay_area.lock().unwrap()
+    }
+
+    pub fn set_overlay_area(&self, area: (f32, f32)) {
+        if area.0.is_finite() && area.1.is_finite() && area.0 > 1.0 && area.1 > 1.0 {
+            *self.overlay_area.lock().unwrap() = Some(area);
+        }
     }
 
     pub fn caption_style(&self, italic: bool) -> TextStyle {

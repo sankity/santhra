@@ -144,6 +144,8 @@ pub struct Settings {
     pub overlay_height: f32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub overlay_pos: Option<[f32; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub overlay_display: Option<String>,
     /// UI session state restored on the next launch (captured on quit).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_section: Option<String>,
@@ -209,6 +211,7 @@ impl Default for Settings {
             overlay_width: 720.0,
             overlay_height: 180.0,
             overlay_pos: None,
+            overlay_display: None,
             last_section: None,
             sidebar_width: None,
             inspector_open: false,
@@ -1003,6 +1006,7 @@ model_id = "does-not-exist"
         assert_eq!(loaded.inspector_width, None);
         assert!(loaded.overlay_frosted);
         assert_eq!(loaded.overlay_style, OverlayStyle::Card);
+        assert_eq!(loaded.overlay_display, None);
         assert_eq!(loaded.highlight_color, "#000000FF");
         assert!((loaded.highlight_opacity - 0.85).abs() < 1e-6);
 
@@ -1012,6 +1016,7 @@ model_id = "does-not-exist"
         updated.inspector_width = Some(304.0);
         updated.overlay_frosted = false;
         updated.overlay_style = OverlayStyle::TextHighlight;
+        updated.overlay_display = Some("DP-1".into());
         updated.overlay_opacity = 0.1;
         updated.highlight_color = "#0B1B33FF".into();
         updated.highlight_opacity = 0.9;
@@ -1024,6 +1029,7 @@ model_id = "does-not-exist"
         assert_eq!(reloaded.inspector_width, Some(304.0));
         assert!(!reloaded.overlay_frosted);
         assert_eq!(reloaded.overlay_style, OverlayStyle::TextHighlight);
+        assert_eq!(reloaded.overlay_display.as_deref(), Some("DP-1"));
         assert_eq!(reloaded.highlight_color, "#0B1B33FF");
         assert!((reloaded.highlight_opacity - 0.9).abs() < 1e-6);
         let text = fs::read_to_string(&path).unwrap();
@@ -1031,6 +1037,7 @@ model_id = "does-not-exist"
             text.contains("overlay_style = \"text_highlight\""),
             "{text}"
         );
+        assert!(text.contains("overlay_display = \"DP-1\""), "{text}");
         assert!(text.contains("highlight_color = \"#0B1B33FF\""), "{text}");
         let _ = fs::remove_dir_all(dir);
     }
