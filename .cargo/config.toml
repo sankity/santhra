@@ -1,0 +1,6 @@
+# Both CTranslate2 (ct2rs-sys) and sherpa-onnx Windows static prebuilt archives
+# are compiled with /MT (MT_StaticRelease). Enabling +crt-static aligns the Rust
+# CRT and cxx bridge objects with /MT, avoiding LNK2038/LNK4098 and producing
+# standalone Windows binaries that do not require the VC++ Redistributable.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

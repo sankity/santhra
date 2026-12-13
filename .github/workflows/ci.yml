@@ -75,9 +75,21 @@ jobs:
       - name: Cache cargo and target
         uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: v1-rust
           cache-on-failure: true
-          cache-directories: |
-            target/sherpa-onnx-prebuilt
+
+      - name: Cache sherpa-onnx prebuilt
+        uses: actions/cache@v4
+        with:
+          path: target/sherpa-onnx-prebuilt
+          key: linux-x64-sherpa-onnx-2.0.3
+
+      - name: Verify sherpa-onnx prebuilt cache integrity
+        run: |
+          if [ -d target/sherpa-onnx-prebuilt ] && [ -z "$(find target/sherpa-onnx-prebuilt -name 'libsherpa-onnx-c-api.a' -print -quit)" ]; then
+            echo "Pruning incomplete target/sherpa-onnx-prebuilt cache"
+            rm -rf target/sherpa-onnx-prebuilt target/*/build/sherpa-onnx-sys-*
+          fi
 
       - name: Clippy
         run: cargo clippy --locked --all-targets --all-features -- -D warnings
@@ -101,10 +113,15 @@ jobs:
       - name: Cache cargo and target
         uses: Swatinem/rust-cache@v2
         with:
-          key: windows-v1
+          prefix-key: v1-rust
+          key: windows-crt-static
           cache-on-failure: true
-          cache-directories: |
-            target/sherpa-onnx-prebuilt
+
+      - name: Cache sherpa-onnx prebuilt
+        uses: actions/cache@v4
+        with:
+          path: target/sherpa-onnx-prebuilt
+          key: windows-x64-sherpa-onnx-2.0.3
 
       - name: Verify sherpa-onnx prebuilt cache integrity
         shell: pwsh

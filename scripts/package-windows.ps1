@@ -9,7 +9,7 @@ if ($CargoToml -notmatch '(?m)^version\s*=\s*"([^"]+)"') {
 }
 $Version = $Matches[1]
 
-$env:RUSTFLAGS = (($env:RUSTFLAGS, "--remap-path-prefix=$Root=.") | Where-Object { $_ }) -join " "
+$env:RUSTFLAGS = (($env:RUSTFLAGS, "-C target-feature=+crt-static", "--remap-path-prefix=$Root=.") | Where-Object { $_ }) -join " "
 
 Write-Host "Building Santhra v$Version (Windows x86_64, release, --locked)..."
 cargo build --locked --release --manifest-path (Join-Path $Root "Cargo.toml") `

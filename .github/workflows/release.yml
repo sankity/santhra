@@ -76,8 +76,19 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
-          cache-directories: |
-            target/sherpa-onnx-prebuilt
+          prefix-key: v1-rust
+
+      - name: Cache sherpa-onnx prebuilt
+        uses: actions/cache@v4
+        with:
+          path: target/sherpa-onnx-prebuilt
+          key: linux-x64-sherpa-onnx-2.0.3
+
+      - name: Verify sherpa-onnx prebuilt cache integrity
+        run: |
+          if [ -d target/sherpa-onnx-prebuilt ] && [ -z "$(find target/sherpa-onnx-prebuilt -name 'libsherpa-onnx-c-api.a' -print -quit)" ]; then
+            rm -rf target/sherpa-onnx-prebuilt target/*/build/sherpa-onnx-sys-*
+          fi
 
       - name: Clippy & tests
         run: |
@@ -110,9 +121,20 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: v1-rust
           key: release-linux-x86_64
-          cache-directories: |
-            target/sherpa-onnx-prebuilt
+
+      - name: Cache sherpa-onnx prebuilt
+        uses: actions/cache@v4
+        with:
+          path: target/sherpa-onnx-prebuilt
+          key: linux-x64-sherpa-onnx-2.0.3
+
+      - name: Verify sherpa-onnx prebuilt cache integrity
+        run: |
+          if [ -d target/sherpa-onnx-prebuilt ] && [ -z "$(find target/sherpa-onnx-prebuilt -name 'libsherpa-onnx-c-api.a' -print -quit)" ]; then
+            rm -rf target/sherpa-onnx-prebuilt target/*/build/sherpa-onnx-sys-*
+          fi
 
       - name: Package Linux release
         run: ./scripts/package-linux.sh
@@ -144,9 +166,14 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
-          key: release-windows-x86_64-v1
-          cache-directories: |
-            target/sherpa-onnx-prebuilt
+          prefix-key: v1-rust
+          key: release-windows-x86_64-crt-static
+
+      - name: Cache sherpa-onnx prebuilt
+        uses: actions/cache@v4
+        with:
+          path: target/sherpa-onnx-prebuilt
+          key: windows-x64-sherpa-onnx-2.0.3
 
       - name: Verify sherpa-onnx prebuilt cache integrity
         shell: pwsh
@@ -199,13 +226,24 @@ jobs:
           toolchain: '1.99.1'
           targets: ${{ matrix.target }}
 
-      - name: Cache Rust & sherpa-onnx prebuilt
+      - name: Cache Rust
         uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: v1-rust
           key: release-android-${{ matrix.abi }}-ndk28
           env-vars: SANTHRA_PLATFORM SANTHRA_BUILD_TOOLS SANTHRA_ANDROID_NDK
-          cache-directories: |
-            target/sherpa-onnx-prebuilt
+
+      - name: Cache sherpa-onnx prebuilt
+        uses: actions/cache@v4
+        with:
+          path: target/sherpa-onnx-prebuilt
+          key: android-${{ matrix.abi }}-sherpa-onnx-2.0.3
+
+      - name: Verify sherpa-onnx prebuilt cache integrity
+        run: |
+          if [ -d target/sherpa-onnx-prebuilt ] && [ -z "$(find target/sherpa-onnx-prebuilt -path "*/jniLibs/${{ matrix.abi }}/libsherpa-onnx-c-api.so" -print -quit)" ]; then
+            rm -rf target/sherpa-onnx-prebuilt target/*/build/sherpa-onnx-sys-*
+          fi
 
       - name: Cache Kotlin compiler
         id: kotlinc-cache
