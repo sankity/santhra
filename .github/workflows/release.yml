@@ -71,7 +71,16 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
+            appstream desktop-file-utils \
             cmake libpipewire-0.3-dev libspa-0.2-dev libclang-dev libxkbcommon-dev pkg-config
+
+      - name: Validate Linux desktop & AppStream metadata
+        run: |
+          desktop-file-validate apps/desktop/com.sankity.santhra.desktop
+          appstreamcli validate --pedantic --no-net apps/desktop/com.sankity.santhra.metainfo.xml
+          for pb in packaging/aur/*/PKGBUILD; do
+            bash -n "$pb"
+          done
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
@@ -116,7 +125,21 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
+            appstream desktop-file-utils \
             cmake libpipewire-0.3-dev libspa-0.2-dev libclang-dev libxkbcommon-dev pkg-config
+
+      - name: Cache cargo packaging tools
+        id: pkg-tools-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/cargo-deb
+            ~/.cargo/bin/cargo-generate-rpm
+          key: linux-x64-pkg-tools-v1
+
+      - name: Install cargo-deb and cargo-generate-rpm
+        if: steps.pkg-tools-cache.outputs.cache-hit != 'true'
+        run: cargo install --locked cargo-deb cargo-generate-rpm
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
@@ -136,8 +159,11 @@ jobs:
             rm -rf target/sherpa-onnx-prebuilt target/*/build/sherpa-onnx-sys-*
           fi
 
-      - name: Package Linux release
-        run: ./scripts/package-linux.sh
+      - name: Package Linux release (tarball, .deb, .rpm)
+        run: |
+          ./scripts/package-linux.sh
+          ./scripts/package-deb.sh --skip-build
+          ./scripts/package-rpm.sh --skip-build
 
       - name: Upload Linux release artifacts
         uses: actions/upload-artifact@v4
@@ -147,6 +173,59 @@ jobs:
             target/dist/santhra-*-linux-*.tar.gz
             target/dist/santhra-*-linux-*.tar.gz.sha256
             target/dist/santhra-*-linux-*-build-info.txt
+            target/dist/santhra_*.deb
+            target/dist/santhra_*.deb.sha256
+            target/dist/santhra-*.rpm
+            target/dist/santhra-*.rpm.sha256
+
+  flatpak:
+    name: Release Linux Flatpak (x86_64)
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Rust (for cargo vendor)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.99.1'
+
+      - name: Install Flatpak build tools
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            flatpak flatpak-builder python3-yaml
+
+      - name: Install Freedesktop 25.08 runtime & Rust SDK extension
+        run: |
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y --noninteractive flathub \
+            org.freedesktop.Platform//25.08 \
+            org.freedesktop.Sdk//25.08 \
+            org.freedesktop.Sdk.Extension.rust-stable//25.08 \
+            org.freedesktop.Sdk.Extension.llvm20//25.08
+
+      - name: Cache sherpa-onnx prebuilt
+        uses: actions/cache@v4
+        with:
+          path: target/sherpa-onnx-prebuilt
+          key: linux-x64-sherpa-onnx-2.0.3
+
+      - name: Build Flatpak bundle
+        run: ./scripts/package-flatpak.sh
+
+      - name: Upload Flatpak release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-flatpak-x86_64
+          path: |
+            target/dist/santhra-*-linux-*.flatpak
+            target/dist/santhra-*-linux-*.flatpak.sha256
 
   windows:
     name: Release Windows (x86_64)
@@ -314,7 +393,7 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    needs: [verify, linux, windows, android]
+    needs: [verify, linux, flatpak, windows, android]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
@@ -332,7 +411,7 @@ jobs:
         run: |
           set -euo pipefail
           cd release-assets
-          sha256sum santhra-*.tar.gz santhra-*.zip santhra-*.apk > SHA256SUMS.txt
+          sha256sum santhra-*.tar.gz santhra_*.deb santhra-*.rpm santhra-*.flatpak santhra-*.zip santhra-*.apk > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Create GitHub Release

@@ -24,6 +24,35 @@
   <developer id="com.sankity">
     <name>sankity</name>
   </developer>
+  <branding>
+    <color type="primary" scheme_preference="light">#d1fae5</color>
+    <color type="primary" scheme_preference="dark">#064e3b</color>
+  </branding>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Live caption workspace on Linux desktop (dark theme)</caption>
+      <image type="source" width="1366" height="768">https://raw.githubusercontent.com/sankity/santhra/v1.0.0/docs/screenshots/desktop-captions-dark.png</image>
+    </screenshot>
+  </screenshots>
+  <categories>
+    <category>AudioVideo</category>
+    <category>Audio</category>
+  </categories>
+  <keywords>
+    <keyword>captions</keyword>
+    <keyword>subtitles</keyword>
+    <keyword>transcription</keyword>
+    <keyword>speech</keyword>
+    <keyword>offline</keyword>
+    <keyword>asr</keyword>
+  </keywords>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <recommends>
+    <display_length compare="ge">640</display_length>
+  </recommends>
   <content_rating type="oars-1.1" />
   <provides>
     <binary>santhra-desktop</binary>
@@ -31,7 +60,8 @@
     <binary>santhra-translate</binary>
   </provides>
   <releases>
-    <release version="1.0.0" date="2026-12-12">
+    <release version="1.0.0" type="stable" date="2026-12-12">
+      <url type="details">https://github.com/sankity/santhra/releases/tag/v1.0.0</url>
       <description>
         <p>Initial stable release for Linux, Windows, and Android.</p>
       </description>

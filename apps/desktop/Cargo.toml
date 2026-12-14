@@ -3,6 +3,10 @@ name = "santhra-desktop"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
+description.workspace = true
+homepage.workspace = true
+repository.workspace = true
+authors = ["sankity <rifkisani.rs@gmail.com>"]
 
 [[bin]]
 name = "santhra-desktop"
@@ -23,3 +27,107 @@ santhra-transcript = { path = "../../crates/santhra-transcript" }
 
 [build-dependencies]
 rune-i18n = { git = "https://github.com/anomalyco/rune", rev = "89c91cda6bd59ccaf5dc0c180d8d08222ed9cef9", features = ["codegen"] }
+
+[package.metadata.deb]
+name = "santhra"
+maintainer = "sankity <rifkisani.rs@gmail.com>"
+copyright = "2026, sankity"
+license-file = ["../../LICENSE", "0"]
+extended-description = """\
+Santhra captures system audio locally using PipeWire and produces real-time \
+offline streaming captions with sherpa-onnx. Includes the desktop UI, floating \
+caption overlay, CLI (santhra-cli), searchable SQLite transcript history, and \
+optional local neural translation sidecar (santhra-translate)."""
+section = "sound"
+priority = "optional"
+depends = "$auto, libpipewire-0.3-0 | libpipewire-0.3-0t64, libxkbcommon0, hicolor-icon-theme"
+recommends = "pulseaudio-utils, libxkbcommon-x11-0, xdg-desktop-portal"
+assets = [
+    ["target/release/santhra-desktop", "usr/bin/santhra-desktop", "755"],
+    ["target/release/santhra-cli", "usr/bin/santhra-cli", "755"],
+    ["target/release/santhra-translate", "usr/bin/santhra-translate", "755"],
+    ["com.sankity.santhra.desktop", "usr/share/applications/com.sankity.santhra.desktop", "644"],
+    ["com.sankity.santhra.metainfo.xml", "usr/share/metainfo/com.sankity.santhra.metainfo.xml", "644"],
+    ["assets/com.sankity.santhra.svg", "usr/share/icons/hicolor/scalable/apps/com.sankity.santhra.svg", "644"],
+    ["assets/com.sankity.santhra-symbolic.svg", "usr/share/icons/hicolor/symbolic/apps/com.sankity.santhra-symbolic.svg", "644"],
+    ["assets/icons/128x128/com.sankity.santhra.png", "usr/share/icons/hicolor/128x128/apps/com.sankity.santhra.png", "644"],
+    ["assets/icons/256x256/com.sankity.santhra.png", "usr/share/icons/hicolor/256x256/apps/com.sankity.santhra.png", "644"],
+    ["assets/icons/512x512/com.sankity.santhra.png", "usr/share/icons/hicolor/512x512/apps/com.sankity.santhra.png", "644"],
+    ["../../THIRD_PARTY_LICENSES.md", "usr/share/doc/santhra/THIRD_PARTY_LICENSES.md", "644"],
+]
+
+[package.metadata.generate-rpm]
+name = "santhra"
+summary = "Offline live captions for system audio"
+auto-req = "auto"
+
+[[package.metadata.generate-rpm.assets]]
+source = "target/release/santhra-desktop"
+dest = "/usr/bin/santhra-desktop"
+mode = "755"
+
+[[package.metadata.generate-rpm.assets]]
+source = "target/release/santhra-cli"
+dest = "/usr/bin/santhra-cli"
+mode = "755"
+
+[[package.metadata.generate-rpm.assets]]
+source = "target/release/santhra-translate"
+dest = "/usr/bin/santhra-translate"
+mode = "755"
+
+[[package.metadata.generate-rpm.assets]]
+source = "apps/desktop/com.sankity.santhra.desktop"
+dest = "/usr/share/applications/com.sankity.santhra.desktop"
+mode = "644"
+
+[[package.metadata.generate-rpm.assets]]
+source = "apps/desktop/com.sankity.santhra.metainfo.xml"
+dest = "/usr/share/metainfo/com.sankity.santhra.metainfo.xml"
+mode = "644"
+
+[[package.metadata.generate-rpm.assets]]
+source = "apps/desktop/assets/com.sankity.santhra.svg"
+dest = "/usr/share/icons/hicolor/scalable/apps/com.sankity.santhra.svg"
+mode = "644"
+
+[[package.metadata.generate-rpm.assets]]
+source = "apps/desktop/assets/com.sankity.santhra-symbolic.svg"
+dest = "/usr/share/icons/hicolor/symbolic/apps/com.sankity.santhra-symbolic.svg"
+mode = "644"
+
+[[package.metadata.generate-rpm.assets]]
+source = "apps/desktop/assets/icons/128x128/com.sankity.santhra.png"
+dest = "/usr/share/icons/hicolor/128x128/apps/com.sankity.santhra.png"
+mode = "644"
+
+[[package.metadata.generate-rpm.assets]]
+source = "apps/desktop/assets/icons/256x256/com.sankity.santhra.png"
+dest = "/usr/share/icons/hicolor/256x256/apps/com.sankity.santhra.png"
+mode = "644"
+
+[[package.metadata.generate-rpm.assets]]
+source = "apps/desktop/assets/icons/512x512/com.sankity.santhra.png"
+dest = "/usr/share/icons/hicolor/512x512/apps/com.sankity.santhra.png"
+mode = "644"
+
+[[package.metadata.generate-rpm.assets]]
+source = "LICENSE"
+dest = "/usr/share/licenses/santhra/LICENSE"
+mode = "644"
+doc = true
+
+[[package.metadata.generate-rpm.assets]]
+source = "THIRD_PARTY_LICENSES.md"
+dest = "/usr/share/licenses/santhra/THIRD_PARTY_LICENSES.md"
+mode = "644"
+doc = true
+
+[package.metadata.generate-rpm.requires]
+libxkbcommon = ""
+hicolor-icon-theme = ""
+
+[package.metadata.generate-rpm.recommends]
+pulseaudio-utils = ""
+libxkbcommon-x11 = ""
+xdg-desktop-portal = ""

@@ -65,12 +65,22 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
+            appstream \
             cmake \
+            desktop-file-utils \
             libpipewire-0.3-dev \
             libspa-0.2-dev \
             libclang-dev \
             libxkbcommon-dev \
             pkg-config
+
+      - name: Validate Linux desktop & AppStream metadata
+        run: |
+          desktop-file-validate apps/desktop/com.sankity.santhra.desktop
+          appstreamcli validate --pedantic --no-net apps/desktop/com.sankity.santhra.metainfo.xml
+          for pb in packaging/aur/*/PKGBUILD; do
+            bash -n "$pb"
+          done
 
       - name: Cache cargo and target
         uses: Swatinem/rust-cache@v2

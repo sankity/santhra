@@ -2,10 +2,15 @@
 Type=Application
 Name=Santhra
 GenericName=Live Captions
+GenericName[id]=Caption Langsung
 Comment=Offline live captions for system audio
+Comment[id]=Caption langsung offline untuk audio sistem
 Exec=santhra-desktop
 Icon=com.sankity.santhra
 Terminal=false
+StartupNotify=true
+SingleMainWindow=true
 StartupWMClass=com.sankity.santhra
-Categories=AudioVideo;Audio;Utility;
+Categories=AudioVideo;Audio;
 Keywords=captions;subtitles;transcription;speech;offline;asr;
+Keywords[id]=caption;takarir;transkripsi;suara;offline;asr;

@@ -13,6 +13,8 @@ Santhra listens to your system audio locally — no virtual microphone, no cloud
 
 > Microphone capture is not implemented yet; Santhra currently focuses on system playback audio.
 
+![Santhra desktop live captions workspace](docs/screenshots/desktop-captions-dark.png)
+
 ---
 
 ## Features
@@ -29,11 +31,32 @@ Santhra listens to your system audio locally — no virtual microphone, no cloud
 
 ## Installation
 
-### Prebuilt Releases
+### Linux (`x86_64`)
 
-Download the package for your platform from **GitHub Releases** and verify it against `SHA256SUMS.txt`:
+Download the package for your distro from **GitHub Releases** and verify it against `SHA256SUMS.txt`:
 
-- **Linux (`x86_64`)**: Extract `santhra-<version>-linux-x86_64.tar.gz` and run `./install.sh` to install `santhra-desktop`, `santhra-cli`, `santhra-translate`, the desktop entry (`com.sankity.santhra.desktop`), and the app icon into `~/.local`.
+- **Flatpak *(recommended for most distros)***: Works across Fedora, Ubuntu, Mint, Pop!_OS, openSUSE, and immutable systems with PipeWire, `pactl`, and XDG portals ready out of the box:
+  ```bash
+  flatpak install --user santhra-<version>-linux-x86_64.flatpak
+  flatpak run com.sankity.santhra
+  ```
+  Models and transcript history are stored in `~/.var/app/com.sankity.santhra/data/santhra/`. See [packaging/flatpak/README.md](packaging/flatpak/README.md) for local build instructions.
+- **Arch Linux / CachyOS / EndeavourOS (AUR)**: See [packaging/aur/README.md](packaging/aur/README.md) for `santhra-bin` (prebuilt), `santhra` (tagged source), and `santhra-git` (`main`):
+  ```bash
+  paru -S santhra-bin   # or santhra / santhra-git
+  ```
+- **Debian / Ubuntu (`.deb`)**:
+  ```bash
+  sudo apt install ./santhra_<version>_amd64.deb
+  ```
+- **Fedora / RHEL (`.rpm`)**:
+  ```bash
+  sudo dnf install ./santhra-<version>-1.x86_64.rpm
+  ```
+- **Tarball**: Extract `santhra-<version>-linux-x86_64.tar.gz` and run `./install.sh` (or `./uninstall.sh` to remove) to install `santhra-desktop`, `santhra-cli`, `santhra-translate`, the desktop entry, icons, and AppStream metadata into `~/.local`.
+
+### Windows & Android
+
 - **Windows (`x86_64`)**: Extract `santhra-<version>-windows-x86_64.zip` and double-click `santhra-desktop.exe`. Keep `santhra-translate.exe` in the same folder if you use local translation.
 - **Android (10+)**: Install `santhra-<version>-arm64-v8a.apk` (or `x86_64` for emulators). You can also track updates automatically via **Obtainium** pointed at this GitHub repository.
 
@@ -136,7 +159,8 @@ Santhra checks available device memory and flags models that exceed your comfort
 
 | Platform | Configuration File | Data, Models & Transcript DB |
 |---|---|---|
-| **Linux** | `~/.config/santhra/config.toml` *(or `$XDG_CONFIG_HOME`)* | `~/.local/share/santhra/` *(or `$XDG_DATA_HOME`)* |
+| **Linux (native)** | `~/.config/santhra/config.toml` *(or `$XDG_CONFIG_HOME`)* | `~/.local/share/santhra/` *(or `$XDG_DATA_HOME`)* |
+| **Linux (Flatpak)** | `~/.var/app/com.sankity.santhra/config/santhra/config.toml` | `~/.var/app/com.sankity.santhra/data/santhra/` |
 | **Windows** | `%APPDATA%\Santhra\config.toml` | `%LOCALAPPDATA%\Santhra\` |
 | **Android** | `<app filesDir>/santhra/config.toml` | `<app filesDir>/santhra/` |
 
@@ -171,6 +195,9 @@ cargo run --locked -p santhra-cli -- live
 
 # Build release packages
 scripts/package-linux.sh              # Linux x86_64 tarball + SHA-256
+scripts/package-deb.sh --skip-build   # Debian/Ubuntu .deb (requires cargo-deb)
+scripts/package-rpm.sh --skip-build   # Fedora/RHEL .rpm (requires cargo-generate-rpm)
+scripts/package-flatpak.sh --smoke-test # Flatpak offline bundle + sandbox smoke test
 pwsh -File scripts/package-windows.ps1 # Windows x86_64 zip + SHA-256
 ```
 
@@ -214,5 +241,6 @@ python3 scripts/test-asr-language.py compare --latest
 ## Documentation & License
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — system architecture, crate boundaries, and permanent `v1.0.0` contracts.
+- [docs/PACKAGING.md](docs/PACKAGING.md) — Linux packaging notes and supported formats.
 - [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) — third-party runtime libraries and downloadable model attributions.
 - [LICENSE](LICENSE) — **GPL-3.0-or-later**.
