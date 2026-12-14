@@ -268,6 +268,33 @@ jobs:
             target/dist/santhra-*-linux-*.flatpak
             target/dist/santhra-*-linux-*.flatpak.sha256
 
+  arch:
+    name: Release Linux Arch (x86_64)
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Cache sherpa-onnx prebuilt
+        uses: actions/cache@v4
+        with:
+          path: target/sherpa-onnx-prebuilt
+          key: linux-x64-sherpa-onnx-2.0.3
+
+      - name: Build & audit Arch Linux package (.pkg.tar.zst)
+        run: ./scripts/package-arch.sh --container
+
+      - name: Upload Arch Linux package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-x86_64-arch
+          path: |
+            target/dist/santhra-*-x86_64.pkg.tar.zst
+            target/dist/santhra-*-x86_64.pkg.tar.zst.sha256
+
   windows:
     name: Release Windows (x86_64)
     needs: verify
@@ -458,7 +485,7 @@ jobs:
 
   publish:
     name: Assemble & Publish GitHub Release
-    needs: [verify, linux, flatpak, windows, android]
+    needs: [verify, linux, flatpak, arch, windows, android]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -477,7 +504,7 @@ jobs:
         run: |
           set -euo pipefail
           cd release-assets
-          sha256sum santhra-*.tar.gz santhra_*.deb santhra-*.rpm santhra-*.flatpak santhra-*.zip santhra-*-setup.exe santhra-*.apk > SHA256SUMS.txt
+          sha256sum santhra-*.tar.gz santhra_*.deb santhra-*.rpm santhra-*.pkg.tar.zst santhra-*.flatpak santhra-*.zip santhra-*-setup.exe santhra-*.apk > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Generate release notes

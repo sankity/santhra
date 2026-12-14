@@ -54,7 +54,7 @@ For `1.x`, the permanent contracts in [ARCHITECTURE.md](ARCHITECTURE.md#permanen
    git tag -a vX.Y.Z -m "Santhra vX.Y.Z"
    git push origin vX.Y.Z
    ```
-   `.github/workflows/release.yml` automatically builds Linux (tarball, `.deb`, `.rpm`, `.flatpak`), Windows (`.zip`, `-setup.exe`), and the signed Android APK (`arm64-v8a`), creates unified `SHA256SUMS.txt`, generates release notes from `CHANGELOG.md`, and publishes the GitHub Release (marking tags containing `-` as prereleases).
+   `.github/workflows/release.yml` automatically builds Linux (tarball, `.deb`, `.rpm`, Arch `.pkg.tar.zst`, `.flatpak`), Windows (`.zip`, `-setup.exe`), and the signed Android APK (`arm64-v8a`), creates unified `SHA256SUMS.txt`, generates release notes from `CHANGELOG.md`, and publishes the GitHub Release (marking tags containing `-` as prereleases).
 
 5. **Post-release distribution updates**:
    - **AUR**: Run `scripts/update-aur.sh X.Y.Z` to pin the release SHA-256 checksums and regenerate `.SRCINFO`, then push `packaging/aur/{santhra,santhra-bin,santhra-git}` to AUR.

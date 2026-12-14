@@ -3,7 +3,7 @@ pkgname=santhra-git
 pkgver=1.0.0.r0.g0000000
 pkgrel=1
 _sherpa_ver=2.0.3
-pkgdesc='Offline live captions for system audio (git development version)'
+pkgdesc='Offline live captions and translation for system audio (git version)'
 arch=('x86_64')
 url='https://github.com/sankity/santhra'
 license=('GPL-3.0-or-later')
@@ -54,13 +54,13 @@ pkgver() {
 
 prepare() {
   cd "${pkgname}"
-  export RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-stable}"
-  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc --print host-tuple)"
 }
 
 build() {
   cd "${pkgname}"
-  export RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-stable}"
+  export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
   export SHERPA_ONNX_ARCHIVE_DIR="$srcdir"
   cargo build --frozen --release \
@@ -69,11 +69,19 @@ build() {
     -p santhra-translate
 }
 
+check() {
+  cd "${pkgname}"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  export SHERPA_ONNX_ARCHIVE_DIR="$srcdir"
+  cargo test --frozen --release --workspace --exclude santhra-android
+}
+
 package() {
   cd "${pkgname}"
   install -Dm755 target/release/santhra-desktop "$pkgdir/usr/bin/santhra-desktop"
   install -Dm755 target/release/santhra-cli "$pkgdir/usr/bin/santhra-cli"
-  install -Dm755 target/release/santhra-translate "$pkgdir/usr/bin/santhra-translate"
+  install -Dm755 target/release/santhra-translate "$pkgdir/usr/lib/santhra/santhra-translate"
 
   install -Dm644 apps/desktop/com.sankity.santhra.desktop \
     "$pkgdir/usr/share/applications/com.sankity.santhra.desktop"
@@ -88,7 +96,6 @@ package() {
       "$pkgdir/usr/share/icons/hicolor/${size}x${size}/apps/com.sankity.santhra.png"
   done
 
-  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/${pkgname}/LICENSE"
   install -Dm644 THIRD_PARTY_LICENSES.md \
     "$pkgdir/usr/share/licenses/${pkgname}/THIRD_PARTY_LICENSES.md"
 }

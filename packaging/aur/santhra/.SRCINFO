@@ -1,5 +1,5 @@
 pkgbase = santhra
-	pkgdesc = Offline live captions for system audio (desktop, CLI, and local translation sidecar)
+	pkgdesc = Offline live captions and translation for system audio
 	pkgver = 1.0.0
 	pkgrel = 1
 	url = https://github.com/sankity/santhra

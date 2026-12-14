@@ -28,23 +28,29 @@ flatpak uninstall --user com.sankity.santhra
 rm -rf ~/.var/app/com.sankity.santhra
 ```
 
-### Arch Linux / CachyOS / EndeavourOS (AUR)
+### Arch Linux / CachyOS / EndeavourOS (`.pkg.tar.zst` & AUR)
 
-Three AUR packages are maintained under `packaging/aur/`:
-- `santhra-bin` — repacks the verified release tarball (fastest install, no compiler dependencies).
-- `santhra` — compiles stable tagged releases from source.
+Native Arch packages follow Arch Linux FHS conventions (`/usr/bin/santhra-desktop`, `/usr/bin/santhra-cli`, and `/usr/lib/santhra/santhra-translate`).
+
+**Install from GitHub Releases (`.pkg.tar.zst`):**
+```bash
+sudo pacman -U ./santhra-<version>-1-x86_64.pkg.tar.zst
+```
+
+**Or install via AUR (`packaging/aur/`):**
+- `santhra-bin` — repacks the verified release binaries into Arch's directory layout (fastest AUR install, no compiler dependencies).
+- `santhra` — compiles stable tagged releases from source (includes `check()`).
 - `santhra-git` — compiles from `main`.
 
-**Install or upgrade:**
 ```bash
 paru -S santhra-bin   # or santhra / santhra-git
 ```
 
-Switching between variants (for example `santhra-git` to `santhra-bin`) replaces the previous package cleanly without touching user data.
+Switching between `.pkg.tar.zst` and AUR variants (for example `santhra-git` to `santhra-bin`) replaces the previous package cleanly without touching user data.
 
 **Remove:**
 ```bash
-paru -Rns santhra-bin   # or santhra / santhra-git
+sudo pacman -Rns santhra   # or paru -Rns santhra-bin / santhra-git
 
 # Optional: remove settings, models, and transcript history
 rm -rf ~/.config/santhra ~/.local/share/santhra

@@ -26,15 +26,7 @@ impl SidecarProvider {
         target: &str,
     ) -> Result<Self> {
         let bin_name = format!("santhra-translate{}", env::consts::EXE_SUFFIX);
-        let binary = env::var_os("SANTHRA_TRANSLATE_BIN")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                env::current_exe()
-                    .ok()
-                    .and_then(|path| path.parent().map(|parent| parent.join(&bin_name)))
-                    .filter(|candidate| candidate.is_file())
-                    .unwrap_or_else(|| PathBuf::from(&bin_name))
-            });
+        let binary = resolve_sidecar_binary(&bin_name);
         let mut cmd = Command::new(&binary);
         cmd.arg("--model-dir")
             .arg(dir)
@@ -55,7 +47,7 @@ impl SidecarProvider {
         }
         let mut child = cmd.spawn().with_context(|| {
             format!(
-                "start {} (ensure {bin_name} is installed beside Santhra or set SANTHRA_TRANSLATE_BIN)",
+                "start {} (ensure {bin_name} is installed beside Santhra, in /usr/lib/santhra, or set SANTHRA_TRANSLATE_BIN)",
                 binary.display()
             )
         })?;
@@ -142,5 +134,117 @@ impl Drop for SidecarProvider {
         let _ = self.stdin.flush();
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+fn resolve_sidecar_binary_from(
+    env_override: Option<PathBuf>,
+    current_exe: Option<PathBuf>,
+    system_dirs: &[&Path],
+    bin_name: &str,
+) -> PathBuf {
+    if let Some(path) = env_override.filter(|p| !p.as_os_str().is_empty()) {
+        return path;
+    }
+    if let Some(candidate) = current_exe
+        .and_then(|path| path.parent().map(|parent| parent.join(bin_name)))
+        .filter(|candidate| candidate.is_file())
+    {
+        return candidate;
+    }
+    for dir in system_dirs {
+        let candidate = dir.join(bin_name);
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    PathBuf::from(bin_name)
+}
+
+fn resolve_sidecar_binary(bin_name: &str) -> PathBuf {
+    #[cfg(target_os = "linux")]
+    let system_dirs: &[&Path] = &[Path::new("/usr/lib/santhra")];
+    #[cfg(not(target_os = "linux"))]
+    let system_dirs: &[&Path] = &[];
+
+    resolve_sidecar_binary_from(
+        env::var_os("SANTHRA_TRANSLATE_BIN").map(PathBuf::from),
+        env::current_exe().ok(),
+        system_dirs,
+        bin_name,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn make_temp_dir(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = env::temp_dir().join(format!("santhra-sidecar-{label}-{nanos}"));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn prefers_env_override_then_sibling_then_system_dir_then_path() {
+        let root = make_temp_dir("resolve");
+        let bin_dir = root.join("bin");
+        let lib_dir = root.join("lib");
+        fs::create_dir_all(&bin_dir).unwrap();
+        fs::create_dir_all(&lib_dir).unwrap();
+
+        let fake_exe = bin_dir.join("santhra-desktop");
+        let lib_sidecar = lib_dir.join("santhra-translate");
+        fs::write(&lib_sidecar, b"").unwrap();
+
+        // Explicit env override wins over everything.
+        let override_path = PathBuf::from("/custom/santhra-translate");
+        assert_eq!(
+            resolve_sidecar_binary_from(
+                Some(override_path.clone()),
+                Some(fake_exe.clone()),
+                &[lib_dir.as_path()],
+                "santhra-translate",
+            ),
+            override_path
+        );
+
+        // Without sibling binary, falls back to system lib dir (/usr/lib/santhra).
+        assert_eq!(
+            resolve_sidecar_binary_from(
+                None,
+                Some(fake_exe.clone()),
+                &[lib_dir.as_path()],
+                "santhra-translate",
+            ),
+            lib_sidecar
+        );
+
+        // Sibling binary beside current_exe takes precedence over system lib dir.
+        let sibling_sidecar = bin_dir.join("santhra-translate");
+        fs::write(&sibling_sidecar, b"").unwrap();
+        assert_eq!(
+            resolve_sidecar_binary_from(
+                None,
+                Some(fake_exe),
+                &[lib_dir.as_path()],
+                "santhra-translate",
+            ),
+            sibling_sidecar
+        );
+
+        // When nothing exists locally, falls back to bare binary name on PATH.
+        assert_eq!(
+            resolve_sidecar_binary_from(None, None, &[], "santhra-translate"),
+            PathBuf::from("santhra-translate")
+        );
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
