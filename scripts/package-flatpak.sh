@@ -144,6 +144,8 @@ fi
 
 if [ "$DO_SMOKE" -eq 1 ]; then
   echo "Running Flatpak sandbox smoke test..."
+  # Variables are expanded inside the Flatpak sandbox, not the host shell.
+  # shellcheck disable=SC2016
   flatpak run --command=sh "$APP_ID" -c '
     set -euo pipefail
     for bin in santhra-desktop santhra-cli santhra-translate pactl; do
