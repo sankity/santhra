@@ -115,6 +115,23 @@ rm -rf ~/.config/santhra ~/.local/share/santhra
 
 Santhra links the MSVC C runtime statically (`/MT`), so no separate Visual C++ Redistributable installer is required.
 
+### Installer (Recommended)
+
+`santhra-<version>-windows-x86_64-setup.exe` installs per-user into `%LOCALAPPDATA%\Programs\Santhra` by default (no administrator prompt required), adds a Start Menu shortcut with `AppUserModelID` support for Windows notifications, and can optionally add `santhra-cli.exe` to your `PATH`.
+
+**Install or upgrade:**
+1. Download `santhra-<version>-windows-x86_64-setup.exe` from GitHub Releases and verify it against `SHA256SUMS.txt`.
+2. Run the installer and follow the wizard (upgrading over an existing install replaces the binaries in place without touching your settings or downloaded models).
+
+**Remove:**
+1. Open **Settings -> Apps -> Installed apps**, select **Santhra**, and click **Uninstall** (this removes binaries, shortcuts, optional `PATH` entry, autostart `Run` entry, and notification registration).
+2. Optional — remove saved configuration, downloaded models, and transcript history:
+   ```powershell
+   Remove-Item -Recurse -Force "$env:APPDATA\Santhra", "$env:LOCALAPPDATA\Santhra"
+   ```
+
+### Portable ZIP
+
 **Install or upgrade:**
 1. Download `santhra-<version>-windows-x86_64.zip` from GitHub Releases and verify its checksum.
 2. Extract it to a folder of your choice (for example, `C:\Users\<you>\Apps\Santhra\`).
@@ -130,6 +147,13 @@ Santhra links the MSVC C runtime statically (`/MT`), so no separate Visual C++ R
    ```powershell
    Remove-Item -Recurse -Force "$env:APPDATA\Santhra", "$env:LOCALAPPDATA\Santhra"
    ```
+
+### Windows Audio Permissions & Troubleshooting
+
+- **No microphone permission needed**: Santhra uses WASAPI shared-mode loopback on active playback (output) devices. Windows Microphone Privacy settings do not block system audio capture, and no virtual audio cable is needed.
+- **Exclusive-mode audio apps**: If a DAW, game, or media player takes exclusive control of your output device, shared-mode loopback cannot read that stream. Turn off *"Allow applications to take exclusive control of this device"* in the device's Windows Sound Properties (Advanced tab) or switch to another playback device.
+- **Active playback device**: At least one output device must be active. Silent output produces no caption audio until media plays.
+- **Windows SmartScreen**: Unsigned builds may trigger a SmartScreen prompt on first launch. Verify your file against `SHA256SUMS.txt` from GitHub Releases, then select **More info -> Run anyway**.
 
 ---
 

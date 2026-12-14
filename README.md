@@ -57,7 +57,7 @@ Download the package for your distro from **GitHub Releases** and verify it agai
 
 ### Windows & Android
 
-- **Windows (`x86_64`)**: Extract `santhra-<version>-windows-x86_64.zip` and double-click `santhra-desktop.exe`. Keep `santhra-translate.exe` in the same folder if you use local translation.
+- **Windows (`x86_64`)**: Run `santhra-<version>-windows-x86_64-setup.exe` for a standard per-user install (with Start Menu shortcut, optional CLI `PATH` entry, and Apps & Features uninstaller), or extract portable `santhra-<version>-windows-x86_64.zip` and double-click `santhra-desktop.exe` (keep `santhra-translate.exe` in the same folder for local translation). See [packaging/windows/README.md](packaging/windows/README.md) for WASAPI loopback permission and SmartScreen notes.
 - **Android (10+)**: Install `santhra-<version>-arm64-v8a.apk` (or `x86_64` for emulators). You can also track updates automatically via **Obtainium** pointed at this GitHub repository.
 
 > **Upgrading from a debug Android build**: Uninstall the debug build once before installing a release-signed APK (Android blocks signature changes). All subsequent `v1.x` releases upgrade in place without losing data.
@@ -198,7 +198,7 @@ scripts/package-linux.sh              # Linux x86_64 tarball + SHA-256
 scripts/package-deb.sh --skip-build   # Debian/Ubuntu .deb (requires cargo-deb)
 scripts/package-rpm.sh --skip-build   # Fedora/RHEL .rpm (requires cargo-generate-rpm)
 scripts/package-flatpak.sh --smoke-test # Flatpak offline bundle + sandbox smoke test
-pwsh -File scripts/package-windows.ps1 # Windows x86_64 zip + SHA-256
+pwsh -File scripts/package-windows.ps1 # Windows x86_64 portable zip + Inno Setup installer + SHA-256
 ```
 
 ### Android APK & Release Signing

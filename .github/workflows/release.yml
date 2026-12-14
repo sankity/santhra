@@ -286,9 +286,13 @@ jobs:
             bash ./scripts/fetch-sherpa-onnx.sh --platform windows-x64 --dir target/sherpa-onnx-prebuilt
           }
 
-      - name: Package Windows release
+      - name: Package Windows release (ZIP + Inno Setup installer)
         shell: pwsh
         run: ./scripts/package-windows.ps1
+
+      - name: Smoke test Windows installer (install & uninstall)
+        shell: pwsh
+        run: ./scripts/test-windows-installer.ps1
 
       - name: Upload Windows release artifacts
         uses: actions/upload-artifact@v4
@@ -297,6 +301,8 @@ jobs:
           path: |
             target/dist/santhra-*-windows-x86_64.zip
             target/dist/santhra-*-windows-x86_64.zip.sha256
+            target/dist/santhra-*-windows-x86_64-setup.exe
+            target/dist/santhra-*-windows-x86_64-setup.exe.sha256
             target/dist/santhra-*-windows-x86_64-build-info.txt
 
   android:
@@ -452,7 +458,7 @@ jobs:
         run: |
           set -euo pipefail
           cd release-assets
-          sha256sum santhra-*.tar.gz santhra_*.deb santhra-*.rpm santhra-*.flatpak santhra-*.zip santhra-*.apk > SHA256SUMS.txt
+          sha256sum santhra-*.tar.gz santhra_*.deb santhra-*.rpm santhra-*.flatpak santhra-*.zip santhra-*-setup.exe santhra-*.apk > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Generate release notes

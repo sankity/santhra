@@ -158,3 +158,9 @@ jobs:
 
       - name: Test (full non-Android workspace)
         run: cargo test --locked --workspace --exclude santhra-android
+
+      - name: Package Windows installer & run install/uninstall smoke test
+        shell: pwsh
+        run: |
+          ./scripts/package-windows.ps1 -Profile debug
+          ./scripts/test-windows-installer.ps1
