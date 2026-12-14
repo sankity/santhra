@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="108" height="108" fill="none">
+  <defs>
+    <mask id="santhra-cutout">
+      <rect width="100" height="100" fill="white" />
+      <g fill="black" stroke="black" stroke-width="6.5" stroke-linejoin="round">
+        <rect x="27" y="44" width="6" height="12" rx="3" />
+        <rect x="37" y="39" width="6" height="22" rx="3" />
+        <rect x="47" y="33" width="6" height="34" rx="3" />
+        <rect x="57" y="39" width="6" height="22" rx="3" />
+        <rect x="67" y="44" width="6" height="12" rx="3" />
+      </g>
+    </mask>
+  </defs>
+  <rect width="108" height="108" rx="24" fill="#101014" />
+  <g transform="translate(4 4)">
+    <g stroke="#FFFFFF" stroke-width="14" stroke-linecap="round" mask="url(#santhra-cutout)">
+      <path d="M 73 20 H 36 A 14 14 0 0 0 36 48" />
+      <path d="M 73 20 H 36 A 14 14 0 0 0 36 48" transform="rotate(180 50 50)" />
+    </g>
+    <g fill="#FFFFFF">
+      <rect x="27" y="44" width="6" height="12" rx="3" />
+      <rect x="37" y="39" width="6" height="22" rx="3" />
+      <rect x="47" y="33" width="6" height="34" rx="3" />
+      <rect x="57" y="39" width="6" height="22" rx="3" />
+      <rect x="67" y="44" width="6" height="12" rx="3" />
+    </g>
+  </g>
+</svg>

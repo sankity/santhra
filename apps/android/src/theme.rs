@@ -771,7 +771,7 @@ pub mod icons {
 
     pub static SOUND_WAVE: Icon = Icon {
         name: "m3-sound-wave",
-        view: 16.0,
-        body: r#"<path d="M2.5 8.5V7.5M5.25 11.25V4.75M8 13V3M10.75 10.75V5.25M13.5 9V7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
+        view: 100.0,
+        body: r#"<path d="M 73 20 H 36 A 14 14 0 0 0 22.05 35.2 M 27 80 H 64 A 14 14 0 0 0 77.95 64.8" stroke="currentColor" stroke-width="14" stroke-linecap="round" fill="none"/><rect x="27" y="44" width="6" height="12" rx="3" fill="currentColor"/><rect x="37" y="39" width="6" height="22" rx="3" fill="currentColor"/><rect x="47" y="33" width="6" height="34" rx="3" fill="currentColor"/><rect x="57" y="39" width="6" height="22" rx="3" fill="currentColor"/><rect x="67" y="44" width="6" height="12" rx="3" fill="currentColor"/>"#,
     };
 }
