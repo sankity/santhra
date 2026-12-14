@@ -160,7 +160,7 @@ Santhra links the MSVC C runtime statically (`/MT`), so no separate Visual C++ R
 ## Android (10+ / API 29+)
 
 **Install:**
-1. Download `santhra-<version>-arm64-v8a.apk` (for phones/tablets) or `santhra-<version>-x86_64.apk` (for emulators) from GitHub Releases.
+1. Download `santhra-<version>-arm64-v8a.apk` from GitHub Releases.
 2. Open the APK and allow installation from your browser or file manager.
 3. Alternatively, track releases automatically with [Obtainium](https://github.com/ImranR98/Obtainium) pointed at `https://github.com/sankity/santhra`.
 

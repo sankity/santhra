@@ -12,7 +12,7 @@ Santhra captures system playback audio locally — without a virtual microphone,
 |---|---|---|
 | **Linux** (`x86_64`) | PipeWire (default output, specific sink, or single app/tab) | Supported |
 | **Windows** (`x86_64`) | WASAPI loopback (default or specific output device) | Supported |
-| **Android** (10+ / API 29+, `arm64-v8a` & `x86_64`) | `AudioPlaybackCapture` foreground service | Supported |
+| **Android** (10+ / API 29+, `arm64-v8a`) | `AudioPlaybackCapture` foreground service | Supported |
 | **macOS** | — | Planned |
 
 ## Where to Start

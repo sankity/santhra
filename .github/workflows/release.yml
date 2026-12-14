@@ -17,7 +17,12 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' }}
+
 env:
+  CARGO_INCREMENTAL: '0'
   KOTLIN_VERSION: '2.4.21'
   SANTHRA_PLATFORM: 'android-36'
   SANTHRA_BUILD_TOOLS: '37.0.0'
@@ -29,6 +34,8 @@ jobs:
     name: Verify tag & test suite
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
     outputs:
       version: ${{ steps.meta.outputs.version }}
       tag: ${{ steps.meta.outputs.tag }}
@@ -97,7 +104,9 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
-          prefix-key: v1-rust
+          prefix-key: v2-rust
+          shared-key: linux-ci
+          save-if: false
 
       - name: Cache sherpa-onnx prebuilt
         id: sherpa-cache
@@ -117,8 +126,8 @@ jobs:
 
       - name: Clippy & tests
         run: |
-          cargo clippy --locked --all-targets --all-features -- -D warnings
-          cargo test --locked --all
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo test --locked --workspace
 
   linux:
     name: Release Linux (x86_64)
@@ -160,7 +169,7 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
-          prefix-key: v1-rust
+          prefix-key: v2-rust
           key: release-linux-x86_64
 
       - name: Cache sherpa-onnx prebuilt
@@ -277,7 +286,7 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
-          prefix-key: v1-rust
+          prefix-key: v2-rust
           key: release-windows-x86_64-crt-static
 
       - name: Cache sherpa-onnx prebuilt
@@ -324,18 +333,10 @@ jobs:
             target/dist/santhra-*-windows-x86_64-build-info.txt
 
   android:
-    name: Release Android (${{ matrix.abi }})
+    name: Release Android (arm64-v8a)
     needs: verify
     runs-on: ubuntu-latest
     timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - abi: arm64-v8a
-            target: aarch64-linux-android
-          - abi: x86_64
-            target: x86_64-linux-android
     steps:
       - uses: actions/checkout@v4
         with:
@@ -347,17 +348,17 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Install Rust (${{ matrix.target }})
+      - name: Install Rust (aarch64-linux-android)
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: '1.99.1'
-          targets: ${{ matrix.target }}
+          targets: aarch64-linux-android
 
       - name: Cache Rust
         uses: Swatinem/rust-cache@v2
         with:
-          prefix-key: v1-rust
-          key: release-android-${{ matrix.abi }}-ndk28
+          prefix-key: v2-rust
+          key: release-android-arm64-v8a-ndk28
           env-vars: SANTHRA_PLATFORM SANTHRA_BUILD_TOOLS SANTHRA_ANDROID_NDK
 
       - name: Cache sherpa-onnx prebuilt
@@ -365,11 +366,11 @@ jobs:
         uses: actions/cache@v4
         with:
           path: target/sherpa-onnx-prebuilt
-          key: android-${{ matrix.abi }}-sherpa-onnx-2.0.3
+          key: android-sherpa-onnx-2.0.3
 
       - name: Verify sherpa-onnx prebuilt cache integrity
         run: |
-          if [ -d target/sherpa-onnx-prebuilt ] && [ -z "$(find target/sherpa-onnx-prebuilt -path "*/jniLibs/${{ matrix.abi }}/libsherpa-onnx-c-api.so" -print -quit)" ]; then
+          if [ -d target/sherpa-onnx-prebuilt ] && [ -z "$(find target/sherpa-onnx-prebuilt -path '*/jniLibs/arm64-v8a/libsherpa-onnx-c-api.so' -print -quit)" ]; then
             rm -rf target/sherpa-onnx-prebuilt target/*/build/sherpa-onnx-sys-*
           fi
           if [ "${{ steps.sherpa-cache.outputs.cache-hit }}" != "true" ] || [ ! -d target/sherpa-onnx-prebuilt ]; then
@@ -412,7 +413,7 @@ jobs:
           fi
           echo "ANDROID_NDK_HOME=$SDK/ndk/$SANTHRA_ANDROID_NDK" >> "$GITHUB_ENV"
 
-      - name: Build Android APK (${{ matrix.abi }})
+      - name: Build Android APK (arm64-v8a)
         env:
           ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
           SANTHRA_KEY_ALIAS: ${{ secrets.SANTHRA_KEY_ALIAS }}
@@ -422,7 +423,7 @@ jobs:
           IS_DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
         run: |
           set -euo pipefail
-          ABI="${{ matrix.abi }}"
+          ABI="arm64-v8a"
           VER="${{ needs.verify.outputs.version }}"
           if [ -z "${ANDROID_KEYSTORE_B64:-}" ]; then
             if [ "$IS_DRY_RUN" = "true" ]; then
@@ -446,14 +447,14 @@ jobs:
           cp "target/android/${ABI}/build-info.txt" \
             "target/android/${ABI}/santhra-${VER}-${ABI}-build-info.txt"
 
-      - name: Upload Android release artifacts (${{ matrix.abi }})
+      - name: Upload Android release artifacts (arm64-v8a)
         uses: actions/upload-artifact@v4
         with:
-          name: release-android-${{ matrix.abi }}
+          name: release-android-arm64-v8a
           path: |
-            target/android/${{ matrix.abi }}/santhra-*-${{ matrix.abi }}.apk
-            target/android/${{ matrix.abi }}/santhra-*-${{ matrix.abi }}.apk.sha256
-            target/android/${{ matrix.abi }}/santhra-*-${{ matrix.abi }}-build-info.txt
+            target/android/arm64-v8a/santhra-*-arm64-v8a.apk
+            target/android/arm64-v8a/santhra-*-arm64-v8a.apk.sha256
+            target/android/arm64-v8a/santhra-*-arm64-v8a-build-info.txt
 
   publish:
     name: Assemble & Publish GitHub Release

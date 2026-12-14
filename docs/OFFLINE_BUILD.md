@@ -27,7 +27,7 @@ scripts/fetch-sherpa-onnx.sh --platform all --dir /path/to/sherpa-archives --ver
 |---|---|---|
 | Linux (`x86_64`, static) | `sherpa-onnx-v2.0.3-linux-x64-static-lib.tar.bz2` | `f927e695d29b8c7ea3fda97eed215204b210fd57f9faf990a93377bac098ad57` |
 | Windows (`x86_64`, static `/MT`) | `sherpa-onnx-v2.0.3-win-x64-static-MT-Release-lib.tar.bz2` | `2dfaeacf899e8d21584caab54a55933b481b5dccbb3615e92daecc6f0618e781` |
-| Android (`arm64-v8a` & `x86_64`) | `sherpa-onnx-v2.0.3-android.tar.bz2` | `2a30b222abae6d5cf544df4a1c27944279449c25dbb9c755097189cb45db1df0` |
+| Android (`arm64-v8a`) | `sherpa-onnx-v2.0.3-android.tar.bz2` | `2a30b222abae6d5cf544df4a1c27944279449c25dbb9c755097189cb45db1df0` |
 
 ### Environment Variables Recognized by `sherpa-onnx-sys`
 

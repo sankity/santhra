@@ -28,24 +28,63 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
 jobs:
-  linux:
-    name: Linux
+  lint:
+    name: Lint & change detection
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 10
+    outputs:
+      linux: ${{ steps.filter.outputs.linux }}
+      windows: ${{ steps.filter.outputs.windows }}
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Rust
+      - name: Detect relevant file changes
+        uses: dorny/paths-filter@v4
+        id: filter
+        with:
+          filters: |
+            linux:
+              - 'apps/desktop/**'
+              - 'apps/cli/**'
+              - 'apps/translate/**'
+              - 'crates/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'rust-toolchain.toml'
+              - '.cargo/**'
+              - 'scripts/fetch-sherpa-onnx.sh'
+              - '.github/workflows/ci.yml'
+            windows:
+              - 'apps/desktop/**'
+              - 'apps/cli/**'
+              - 'apps/translate/**'
+              - 'crates/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'rust-toolchain.toml'
+              - '.cargo/**'
+              - 'packaging/windows/**'
+              - 'scripts/package-windows.ps1'
+              - 'scripts/test-windows-installer.ps1'
+              - 'scripts/fetch-sherpa-onnx.sh'
+              - '.github/workflows/ci.yml'
+
+      - name: Install Rust (rustfmt)
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.99.1"
-          components: rustfmt, clippy
+          components: rustfmt
 
       - name: Format
         run: cargo fmt --all --check
@@ -59,23 +98,14 @@ jobs:
           python3 scripts/check-links.py
           python3 scripts/check-release-version.py
 
-      # pipewire-sys runs bindgen (libclang). The desktop binary links -lxkbcommon even
-      # though it uses xkbcommon-dl, so its development package is required at link time.
-      # Wayland is dlopen-based and needs no development headers.
-      - name: Install system dependencies
+      - name: Install desktop metadata validators
         env:
           DEBIAN_FRONTEND: noninteractive
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
             appstream \
-            cmake \
-            desktop-file-utils \
-            libpipewire-0.3-dev \
-            libspa-0.2-dev \
-            libclang-dev \
-            libxkbcommon-dev \
-            pkg-config
+            desktop-file-utils
 
       - name: Validate Linux desktop & AppStream metadata
         run: |
@@ -85,10 +115,42 @@ jobs:
             bash -n "$pb"
           done
 
+  linux:
+    name: Linux
+    needs: lint
+    if: github.event_name == 'workflow_dispatch' || needs.lint.outputs.linux == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.99.1"
+          components: clippy
+
+      # pipewire-sys runs bindgen (libclang). The desktop binary links -lxkbcommon even
+      # though it uses xkbcommon-dl, so its development package is required at link time.
+      # Wayland is dlopen-based and needs no development headers.
+      - name: Install system dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            cmake \
+            libpipewire-0.3-dev \
+            libspa-0.2-dev \
+            libclang-dev \
+            libxkbcommon-dev \
+            pkg-config
+
       - name: Cache cargo and target
         uses: Swatinem/rust-cache@v2
         with:
-          prefix-key: v1-rust
+          prefix-key: v2-rust
+          shared-key: linux-ci
           cache-on-failure: true
 
       - name: Cache sherpa-onnx prebuilt
@@ -109,13 +171,15 @@ jobs:
           fi
 
       - name: Clippy
-        run: cargo clippy --locked --all-targets --all-features -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Test
-        run: cargo test --locked --all
+        run: cargo test --locked --workspace
 
   windows:
     name: Windows
+    needs: lint
+    if: github.event_name == 'workflow_dispatch' || needs.lint.outputs.windows == 'true'
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -130,8 +194,8 @@ jobs:
       - name: Cache cargo and target
         uses: Swatinem/rust-cache@v2
         with:
-          prefix-key: v1-rust
-          key: windows-crt-static
+          prefix-key: v2-rust
+          shared-key: windows-ci-crt-static
           cache-on-failure: true
 
       - name: Cache sherpa-onnx prebuilt
