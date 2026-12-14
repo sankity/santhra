@@ -185,16 +185,28 @@ jobs:
           ./scripts/package-deb.sh --skip-build
           ./scripts/package-rpm.sh --skip-build
 
-      - name: Upload Linux release artifacts
+      - name: Upload Linux tarball artifact
         uses: actions/upload-artifact@v4
         with:
-          name: release-linux-x86_64
+          name: release-linux-x86_64-tarball
           path: |
             target/dist/santhra-*-linux-*.tar.gz
             target/dist/santhra-*-linux-*.tar.gz.sha256
             target/dist/santhra-*-linux-*-build-info.txt
+
+      - name: Upload Linux .deb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-x86_64-deb
+          path: |
             target/dist/santhra_*.deb
             target/dist/santhra_*.deb.sha256
+
+      - name: Upload Linux .rpm artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-x86_64-rpm
+          path: |
             target/dist/santhra-*.rpm
             target/dist/santhra-*.rpm.sha256
 
@@ -219,7 +231,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
-            flatpak flatpak-builder python3-yaml
+            elfutils flatpak flatpak-builder python3-yaml
 
       - name: Install Freedesktop 25.08 runtime & Rust SDK extension
         run: |
@@ -294,15 +306,21 @@ jobs:
         shell: pwsh
         run: ./scripts/test-windows-installer.ps1
 
-      - name: Upload Windows release artifacts
+      - name: Upload Windows installer artifact
         uses: actions/upload-artifact@v4
         with:
-          name: release-windows-x86_64
+          name: release-windows-x86_64-installer
+          path: |
+            target/dist/santhra-*-windows-x86_64-setup.exe
+            target/dist/santhra-*-windows-x86_64-setup.exe.sha256
+
+      - name: Upload Windows portable artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-x86_64-portable
           path: |
             target/dist/santhra-*-windows-x86_64.zip
             target/dist/santhra-*-windows-x86_64.zip.sha256
-            target/dist/santhra-*-windows-x86_64-setup.exe
-            target/dist/santhra-*-windows-x86_64-setup.exe.sha256
             target/dist/santhra-*-windows-x86_64-build-info.txt
 
   android:

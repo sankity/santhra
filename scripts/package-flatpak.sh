@@ -21,7 +21,7 @@ for arg in "$@"; do
   esac
 done
 
-for cmd in flatpak flatpak-builder cargo python3 sha256sum; do
+for cmd in flatpak flatpak-builder eu-strip cargo python3 sha256sum; do
   if ! command -v "$cmd" >/dev/null 2>&1; then
     echo "error: required tool '$cmd' not found on PATH" >&2
     exit 1
