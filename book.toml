@@ -1,0 +1,16 @@
+[book]
+title = "Santhra"
+description = "Offline live captions for system audio"
+authors = ["sankity"]
+language = "en"
+src = "docs"
+
+[build]
+build-dir = "target/book"
+
+[output.html]
+default-theme = "coal"
+preferred-dark-theme = "coal"
+git-repository-url = "https://github.com/sankity/santhra"
+edit-url-template = "https://github.com/sankity/santhra/edit/main/{path}"
+site-url = "/santhra/"

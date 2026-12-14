@@ -178,7 +178,7 @@ You can override the model directory on desktop/CLI with `SANTHRA_MODELS_DIR`. D
   - Debian/Ubuntu: `libpipewire-0.3-dev libspa-0.2-dev libclang-dev libxkbcommon-dev cmake pkg-config`
 - **Windows**: MSVC Build Tools + CMake (static CRT `/MT` is configured automatically in `.cargo/config.toml`).
 - **Android**: Android SDK (`android-36`, `build-tools 37.0.0`, NDK `28.2.13676358`), `cmake`, `kotlinc 2.4.21`, JDK 21 LTS, and Rust targets `aarch64-linux-android` / `x86_64-linux-android` — or simply use `podman` / `docker` with `scripts/android-container.sh` for a turnkey reproducible build environment.
-- Internet access is needed on the first build only so `sherpa-onnx-sys` can fetch its prebuilt native libraries (for offline builds, set `SHERPA_ONNX_ARCHIVE_DIR`).
+- Internet access is needed on the first build only so `sherpa-onnx-sys` can fetch its prebuilt native libraries; for offline builds, pre-fetch and verify them with `scripts/fetch-sherpa-onnx.sh` and set `SHERPA_ONNX_ARCHIVE_DIR` (see [docs/OFFLINE_BUILD.md](docs/OFFLINE_BUILD.md)).
 
 ### Desktop & CLI
 
@@ -240,7 +240,12 @@ python3 scripts/test-asr-language.py compare --latest
 
 ## Documentation & License
 
+- [docs/INSTALL.md](docs/INSTALL.md) — per-platform installation, upgrade, and clean removal guides.
+- [docs/MODELS.md](docs/MODELS.md) — model catalog, memory recommendations, verification policy, and upstream licenses.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — system architecture, crate boundaries, and permanent `v1.0.0` contracts.
 - [docs/PACKAGING.md](docs/PACKAGING.md) — Linux packaging notes and supported formats.
+- [docs/OFFLINE_BUILD.md](docs/OFFLINE_BUILD.md) — offline and air-gapped builds (`sherpa-onnx` archive caching and Cargo vendoring).
+- [docs/RELEASING.md](docs/RELEASING.md) — versioning policy, changelog generation, and release checklist.
+- [CHANGELOG.md](CHANGELOG.md) — release history.
 - [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) — third-party runtime libraries and downloadable model attributions.
 - [LICENSE](LICENSE) — **GPL-3.0-or-later**.

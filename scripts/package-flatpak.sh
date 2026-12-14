@@ -30,9 +30,7 @@ done
 
 APP_ID="com.sankity.santhra"
 ARCH="$(uname -m)"
-SHERPA_VER="2.0.3"
-SHERPA_ARCHIVE="sherpa-onnx-v${SHERPA_VER}-linux-x64-static-lib.tar.bz2"
-SHERPA_URL="https://github.com/k2-fsa/sherpa-onnx/releases/download/v${SHERPA_VER}/${SHERPA_ARCHIVE}"
+SHERPA_ARCHIVE="sherpa-onnx-v2.0.3-linux-x64-static-lib.tar.bz2"
 SHERPA_SHA256="f927e695d29b8c7ea3fda97eed215204b210fd57f9faf990a93377bac098ad57"
 
 VERSION="$(python3 - "$ROOT/Cargo.toml" <<'PY'
@@ -60,18 +58,9 @@ if [ ! -f "$SHERPA_FILE" ]; then
     cp "$SHERPA_ONNX_ARCHIVE_DIR/$SHERPA_ARCHIVE" "$SHERPA_FILE"
   elif [ -f "$ROOT/target/sherpa-onnx-prebuilt/$SHERPA_ARCHIVE" ]; then
     cp "$ROOT/target/sherpa-onnx-prebuilt/$SHERPA_ARCHIVE" "$SHERPA_FILE"
-  else
-    echo "Downloading $SHERPA_URL..."
-    curl -fsSL "$SHERPA_URL" -o "${SHERPA_FILE}.tmp"
-    mv "${SHERPA_FILE}.tmp" "$SHERPA_FILE"
   fi
 fi
-
-ACTUAL_SHA="$(sha256sum "$SHERPA_FILE" | awk '{print $1}')"
-if [ "$ACTUAL_SHA" != "$SHERPA_SHA256" ]; then
-  echo "error: checksum mismatch for $SHERPA_FILE (got $ACTUAL_SHA, expected $SHERPA_SHA256)" >&2
-  exit 1
-fi
+"$ROOT/scripts/fetch-sherpa-onnx.sh" --platform linux-x64 --dir "$SHERPA_STAGE"
 
 # Copy the workspace without build outputs or local models, then vendor crates.
 echo "Staging clean source tree & vendoring Cargo dependencies (--locked)..."

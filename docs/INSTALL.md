@@ -1,0 +1,158 @@
+# Installation & Removal
+
+Prebuilt packages for Linux, Windows, and Android are published on [GitHub Releases](https://github.com/sankity/santhra/releases). Every release ships with a unified `SHA256SUMS.txt` file so you can verify downloads before installing:
+
+```bash
+sha256sum --ignore-missing -c SHA256SUMS.txt
+```
+
+---
+
+## Linux (`x86_64`)
+
+### Flatpak (Recommended for Most Distros)
+
+Works on Fedora, Ubuntu, Linux Mint, Pop!_OS, openSUSE, SteamOS/Bazzite, Silverblue, and other desktop or immutable distributions. PipeWire, `pactl`, and XDG portals work out of the box.
+
+**Install or upgrade:**
+```bash
+flatpak install --user santhra-<version>-linux-x86_64.flatpak
+flatpak run com.sankity.santhra
+```
+
+**Remove:**
+```bash
+flatpak uninstall --user com.sankity.santhra
+
+# Optional: also remove downloaded models, history DB, and settings
+rm -rf ~/.var/app/com.sankity.santhra
+```
+
+### Arch Linux / CachyOS / EndeavourOS (AUR)
+
+Three AUR packages are maintained under `packaging/aur/`:
+- `santhra-bin` — repacks the verified release tarball (fastest install, no compiler dependencies).
+- `santhra` — compiles stable tagged releases from source.
+- `santhra-git` — compiles from `main`.
+
+**Install or upgrade:**
+```bash
+paru -S santhra-bin   # or santhra / santhra-git
+```
+
+Switching between variants (for example `santhra-git` to `santhra-bin`) replaces the previous package cleanly without touching user data.
+
+**Remove:**
+```bash
+paru -Rns santhra-bin   # or santhra / santhra-git
+
+# Optional: remove settings, models, and transcript history
+rm -rf ~/.config/santhra ~/.local/share/santhra
+```
+
+### Debian / Ubuntu (`.deb`)
+
+Targets Ubuntu 24.04+, Debian 13+, Linux Mint, and Pop!_OS (`glibc >= 2.39`). On older LTS releases, use the Flatpak package instead.
+
+**Install or upgrade:**
+```bash
+sudo apt install ./santhra_<version>_amd64.deb
+```
+
+**Remove:**
+```bash
+sudo apt remove santhra
+
+# Optional: remove settings, models, and transcript history
+rm -rf ~/.config/santhra ~/.local/share/santhra
+```
+
+### Fedora / RHEL (`.rpm`)
+
+**Install or upgrade:**
+```bash
+sudo dnf install ./santhra-<version>-1.x86_64.rpm
+```
+
+**Remove:**
+```bash
+sudo dnf remove santhra
+
+# Optional: remove settings, models, and transcript history
+rm -rf ~/.config/santhra ~/.local/share/santhra
+```
+
+### Portable Tarball
+
+Useful on minimal or custom distributions (Void, Gentoo, etc.).
+
+**Install or upgrade:**
+```bash
+tar -xzf santhra-<version>-linux-x86_64.tar.gz
+cd santhra-<version>-linux-x86_64
+./install.sh
+```
+
+Ensure `~/.local/bin` is on your `PATH`.
+
+**Remove:**
+```bash
+./uninstall.sh
+
+# Optional: remove settings, models, and transcript history
+rm -rf ~/.config/santhra ~/.local/share/santhra
+```
+
+### Linux Audio & Desktop Notes
+
+- **Per-app capture (`pactl`)**: Listing individual application streams uses `pactl` (`libpulse` on Arch, `pulseaudio-utils` on Debian/Ubuntu/Fedora, included in the Flatpak runtime). Without `pactl`, system output sink capture still works.
+- **Wayland global shortcuts**: Ensure `com.sankity.santhra.desktop` is installed (handled automatically by Flatpak, AUR, `.deb`, `.rpm`, and `./install.sh`) so your compositor's GlobalShortcuts portal can identify the app.
+- **System tray on GNOME**: Install the AppIndicator / KStatusNotifierItem GNOME Shell extension if you want close-to-tray behavior.
+
+---
+
+## Windows (`x86_64`)
+
+Santhra links the MSVC C runtime statically (`/MT`), so no separate Visual C++ Redistributable installer is required.
+
+**Install or upgrade:**
+1. Download `santhra-<version>-windows-x86_64.zip` from GitHub Releases and verify its checksum.
+2. Extract it to a folder of your choice (for example, `C:\Users\<you>\Apps\Santhra\`).
+3. Keep `santhra-translate.exe` in the same folder as `santhra-desktop.exe` if you plan to use experimental local translation.
+4. Double-click `santhra-desktop.exe` to launch (or run `santhra-cli.exe` from PowerShell / Terminal).
+5. To upgrade, close Santhra (including from the system tray) and replace the files with the newer release archive.
+
+**Remove:**
+1. Quit Santhra completely (right-click the tray icon -> **Quit**).
+2. If **Launch at login** was enabled, turn it off in **Settings** before deleting the folder.
+3. Delete the extracted program folder.
+4. Optional — remove saved configuration, downloaded models, and transcript history:
+   ```powershell
+   Remove-Item -Recurse -Force "$env:APPDATA\Santhra", "$env:LOCALAPPDATA\Santhra"
+   ```
+
+---
+
+## Android (10+ / API 29+)
+
+**Install:**
+1. Download `santhra-<version>-arm64-v8a.apk` (for phones/tablets) or `santhra-<version>-x86_64.apk` (for emulators) from GitHub Releases.
+2. Open the APK and allow installation from your browser or file manager.
+3. Alternatively, track releases automatically with [Obtainium](https://github.com/ImranR98/Obtainium) pointed at `https://github.com/sankity/santhra`.
+
+**Permissions requested at runtime:**
+- **Microphone (`RECORD_AUDIO`)** — required by Android's `AudioPlaybackCapture` API.
+- **Screen / Audio Capture (`MediaProjection`)** — prompted when you tap **Start** to capture system playback audio.
+- **Display over other apps** — optional, only needed for the floating caption overlay.
+- **Notifications** — used for the foreground service status bar and start/stop/overlay/lock controls.
+
+**Upgrading from a debug build:** Uninstall any debug APK once before installing a release-signed APK (Android blocks in-place signature changes). All `v1.x` release builds upgrade in place without losing models or history.
+
+**Remove:**
+Uninstall **Santhra** from **Settings -> Apps -> Santhra -> Uninstall** (or long-press the launcher icon). Android automatically removes the app's private models, configuration, and SQLite transcript database (`<filesDir>/santhra`).
+
+---
+
+## macOS
+
+macOS support is planned and not yet shipped.

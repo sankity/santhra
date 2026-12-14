@@ -53,8 +53,11 @@ jobs:
       - name: Shell script lint
         run: shellcheck scripts/*.sh
 
-      - name: Evaluator unit tests (offline)
-        run: python3 -m unittest scripts/test_asr_eval.py
+      - name: Offline Python unit tests & link checks
+        run: |
+          python3 -m unittest scripts/test_asr_eval.py scripts/test_release_tools.py
+          python3 scripts/check-links.py
+          python3 scripts/check-release-version.py
 
       # pipewire-sys runs bindgen (libclang). The desktop binary links -lxkbcommon even
       # though it uses xkbcommon-dl, so its development package is required at link time.
@@ -89,6 +92,7 @@ jobs:
           cache-on-failure: true
 
       - name: Cache sherpa-onnx prebuilt
+        id: sherpa-cache
         uses: actions/cache@v4
         with:
           path: target/sherpa-onnx-prebuilt
@@ -99,6 +103,9 @@ jobs:
           if [ -d target/sherpa-onnx-prebuilt ] && [ -z "$(find target/sherpa-onnx-prebuilt -name 'libsherpa-onnx-c-api.a' -print -quit)" ]; then
             echo "Pruning incomplete target/sherpa-onnx-prebuilt cache"
             rm -rf target/sherpa-onnx-prebuilt target/*/build/sherpa-onnx-sys-*
+          fi
+          if [ "${{ steps.sherpa-cache.outputs.cache-hit }}" != "true" ] || [ ! -d target/sherpa-onnx-prebuilt ]; then
+            ./scripts/fetch-sherpa-onnx.sh --platform linux-x64 --dir target/sherpa-onnx-prebuilt
           fi
 
       - name: Clippy
@@ -128,6 +135,7 @@ jobs:
           cache-on-failure: true
 
       - name: Cache sherpa-onnx prebuilt
+        id: sherpa-cache
         uses: actions/cache@v4
         with:
           path: target/sherpa-onnx-prebuilt
@@ -140,6 +148,9 @@ jobs:
             Write-Host "Pruning incomplete target/sherpa-onnx-prebuilt cache"
             Remove-Item -Recurse -Force target/sherpa-onnx-prebuilt
             Remove-Item -Recurse -Force target/*/build/sherpa-onnx-sys-* -ErrorAction SilentlyContinue
+          }
+          if ("${{ steps.sherpa-cache.outputs.cache-hit }}" -ne "true" -or -not (Test-Path target/sherpa-onnx-prebuilt)) {
+            bash ./scripts/fetch-sherpa-onnx.sh --platform windows-x64 --dir target/sherpa-onnx-prebuilt
           }
 
       - name: Clippy (full non-Android workspace)
