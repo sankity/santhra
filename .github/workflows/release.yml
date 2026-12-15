@@ -153,18 +153,16 @@ jobs:
             appstream desktop-file-utils \
             cmake libpipewire-0.3-dev libspa-0.2-dev libclang-dev libxkbcommon-dev pkg-config
 
-      - name: Cache cargo packaging tools
+      - name: Cache cargo-deb
         id: pkg-tools-cache
         uses: actions/cache@v4
         with:
-          path: |
-            ~/.cargo/bin/cargo-deb
-            ~/.cargo/bin/cargo-generate-rpm
-          key: linux-x64-pkg-tools-v1
+          path: ~/.cargo/bin/cargo-deb
+          key: linux-x64-cargo-deb-v1
 
-      - name: Install cargo-deb and cargo-generate-rpm
+      - name: Install cargo-deb
         if: steps.pkg-tools-cache.outputs.cache-hit != 'true'
-        run: cargo install --locked cargo-deb cargo-generate-rpm
+        run: cargo install --locked cargo-deb
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
@@ -188,11 +186,10 @@ jobs:
             ./scripts/fetch-sherpa-onnx.sh --platform linux-x64 --dir target/sherpa-onnx-prebuilt
           fi
 
-      - name: Package Linux release (tarball, .deb, .rpm)
+      - name: Package Linux release (tarball, .deb)
         run: |
           ./scripts/package-linux.sh
           ./scripts/package-deb.sh --skip-build
-          ./scripts/package-rpm.sh --skip-build
 
       - name: Upload Linux tarball artifact
         uses: actions/upload-artifact@v4
@@ -210,14 +207,6 @@ jobs:
           path: |
             target/dist/santhra_*.deb
             target/dist/santhra_*.deb.sha256
-
-      - name: Upload Linux .rpm artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-linux-x86_64-rpm
-          path: |
-            target/dist/santhra-*.rpm
-            target/dist/santhra-*.rpm.sha256
 
   flatpak:
     name: Release Linux Flatpak (x86_64)
@@ -294,6 +283,38 @@ jobs:
           path: |
             target/dist/santhra-*-x86_64.pkg.tar.zst
             target/dist/santhra-*-x86_64.pkg.tar.zst.sha256
+
+  rpm:
+    name: Release Linux RPM (x86_64)
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Rust (for cargo vendor)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.99.1'
+
+      - name: Cache sherpa-onnx prebuilt
+        uses: actions/cache@v4
+        with:
+          path: target/sherpa-onnx-prebuilt
+          key: linux-x64-sherpa-onnx-2.0.3
+
+      - name: Build & audit portable RPM (.rpm)
+        run: ./scripts/package-rpm.sh --container
+
+      - name: Upload Linux .rpm artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-x86_64-rpm
+          path: |
+            target/dist/santhra-*.rpm
+            target/dist/santhra-*.rpm.sha256
 
   windows:
     name: Release Windows (x86_64)
@@ -485,7 +506,7 @@ jobs:
 
   publish:
     name: Assemble & Publish GitHub Release
-    needs: [verify, linux, flatpak, arch, windows, android]
+    needs: [verify, linux, flatpak, arch, rpm, windows, android]
     runs-on: ubuntu-latest
     permissions:
       contents: write

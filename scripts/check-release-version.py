@@ -93,6 +93,19 @@ def check_repo(
                     f"{pb}: pkgver={m.group(1).strip()} does not match expected '{aur_expected}'"
                 )
 
+    # RPM spec Version uses '~' for prereleases per Fedora versioning guidelines (e.g. 1.1.0~rc.1).
+    rpm_expected = version.replace("-", "~")
+    rpm_spec = repo / "packaging" / "rpm" / "santhra.spec"
+    if rpm_spec.is_file():
+        text = rpm_spec.read_text(encoding="utf-8")
+        m = re.search(r"^Version:\s*(.+)$", text, re.MULTILINE)
+        if not m:
+            errors.append(f"{rpm_spec}: missing Version:")
+        elif m.group(1).strip() != rpm_expected:
+            errors.append(
+                f"{rpm_spec}: Version: {m.group(1).strip()} does not match expected '{rpm_expected}'"
+            )
+
     changelog = repo / "CHANGELOG.md"
     if require_changelog:
         if not changelog.is_file():

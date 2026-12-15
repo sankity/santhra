@@ -73,16 +73,22 @@ sudo apt remove santhra
 rm -rf ~/.config/santhra ~/.local/share/santhra
 ```
 
-### Fedora / RHEL (`.rpm`)
+### Fedora / RHEL / CentOS / openSUSE (`.rpm`)
+
+Built from `packaging/rpm/santhra.spec` on an Enterprise Linux 9 (`glibc 2.34`) baseline using cross-distro virtual provides (`/usr/bin/santhra-desktop`, `/usr/bin/santhra-cli`, and `%{_libexecdir}/santhra/santhra-translate`). Works on Fedora, RHEL/CentOS Stream/Rocky/AlmaLinux 9+, openSUSE Leap 15.6+/Tumbleweed, and Mageia.
 
 **Install or upgrade:**
 ```bash
+# Fedora / RHEL / CentOS Stream / Rocky / AlmaLinux:
 sudo dnf install ./santhra-<version>-1.x86_64.rpm
+
+# openSUSE Leap / Tumbleweed:
+sudo zypper install ./santhra-<version>-1.x86_64.rpm
 ```
 
 **Remove:**
 ```bash
-sudo dnf remove santhra
+sudo dnf remove santhra   # or: sudo zypper remove santhra
 
 # Optional: remove settings, models, and transcript history
 rm -rf ~/.config/santhra ~/.local/share/santhra
