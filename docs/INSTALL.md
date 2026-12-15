@@ -56,13 +56,13 @@ sudo pacman -Rns santhra   # or paru -Rns santhra-bin / santhra-git
 rm -rf ~/.config/santhra ~/.local/share/santhra
 ```
 
-### Debian / Ubuntu (`.deb`)
+### Debian / Ubuntu / Linux Mint (`.deb`)
 
-Targets Ubuntu 24.04+, Debian 13+, Linux Mint, and Pop!_OS (`glibc >= 2.39`). On older LTS releases, use the Flatpak package instead.
+Built on a Debian 12 Bookworm (`glibc 2.36`) baseline following Debian Policy with `t64`-compatible PipeWire dependencies (`/usr/bin/santhra-desktop`, `/usr/bin/santhra-cli`, and `/usr/libexec/santhra/santhra-translate`). Works on Debian 12/13+, Ubuntu 24.04/26.04+, Linux Mint 22+/LMDE 6+, Pop!_OS 24.04+, elementary OS 8+, and MX Linux 23+. On older LTS releases (Ubuntu 22.04 / Linux Mint 21), use the Flatpak package instead.
 
 **Install or upgrade:**
 ```bash
-sudo apt install ./santhra_<version>_amd64.deb
+sudo apt install ./santhra_<version>-1_amd64.deb
 ```
 
 **Remove:**

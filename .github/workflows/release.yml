@@ -153,17 +153,6 @@ jobs:
             appstream desktop-file-utils \
             cmake libpipewire-0.3-dev libspa-0.2-dev libclang-dev libxkbcommon-dev pkg-config
 
-      - name: Cache cargo-deb
-        id: pkg-tools-cache
-        uses: actions/cache@v4
-        with:
-          path: ~/.cargo/bin/cargo-deb
-          key: linux-x64-cargo-deb-v1
-
-      - name: Install cargo-deb
-        if: steps.pkg-tools-cache.outputs.cache-hit != 'true'
-        run: cargo install --locked cargo-deb
-
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
@@ -186,10 +175,8 @@ jobs:
             ./scripts/fetch-sherpa-onnx.sh --platform linux-x64 --dir target/sherpa-onnx-prebuilt
           fi
 
-      - name: Package Linux release (tarball, .deb)
-        run: |
-          ./scripts/package-linux.sh
-          ./scripts/package-deb.sh --skip-build
+      - name: Package Linux release (tarball)
+        run: ./scripts/package-linux.sh
 
       - name: Upload Linux tarball artifact
         uses: actions/upload-artifact@v4
@@ -199,14 +186,6 @@ jobs:
             target/dist/santhra-*-linux-*.tar.gz
             target/dist/santhra-*-linux-*.tar.gz.sha256
             target/dist/santhra-*-linux-*-build-info.txt
-
-      - name: Upload Linux .deb artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-linux-x86_64-deb
-          path: |
-            target/dist/santhra_*.deb
-            target/dist/santhra_*.deb.sha256
 
   flatpak:
     name: Release Linux Flatpak (x86_64)
@@ -315,6 +294,38 @@ jobs:
           path: |
             target/dist/santhra-*.rpm
             target/dist/santhra-*.rpm.sha256
+
+  deb:
+    name: Release Linux Debian/Ubuntu (amd64)
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Rust (for cargo vendor)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.99.1'
+
+      - name: Cache sherpa-onnx prebuilt
+        uses: actions/cache@v4
+        with:
+          path: target/sherpa-onnx-prebuilt
+          key: linux-x64-sherpa-onnx-2.0.3
+
+      - name: Build & audit portable .deb
+        run: ./scripts/package-deb.sh --container
+
+      - name: Upload Linux .deb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-x86_64-deb
+          path: |
+            target/dist/santhra_*.deb
+            target/dist/santhra_*.deb.sha256
 
   windows:
     name: Release Windows (x86_64)
@@ -506,7 +517,7 @@ jobs:
 
   publish:
     name: Assemble & Publish GitHub Release
-    needs: [verify, linux, flatpak, arch, rpm, windows, android]
+    needs: [verify, linux, flatpak, arch, rpm, deb, windows, android]
     runs-on: ubuntu-latest
     permissions:
       contents: write

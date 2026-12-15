@@ -106,6 +106,19 @@ def check_repo(
                 f"{rpm_spec}: Version: {m.group(1).strip()} does not match expected '{rpm_expected}'"
             )
 
+    # Debian changelog top entry uses '~' for prereleases and a -N Debian revision (e.g. 1.0.0-1).
+    deb_expected = version.replace("-", "~")
+    deb_changelog = repo / "packaging" / "deb" / "changelog"
+    if deb_changelog.is_file():
+        first_line = deb_changelog.read_text(encoding="utf-8").splitlines()[0] if deb_changelog.read_text(encoding="utf-8").splitlines() else ""
+        m = re.match(r"^santhra \(([^)-]+)(?:-[^)]+)?\)", first_line)
+        if not m:
+            errors.append(f"{deb_changelog}: malformed top entry '{first_line}'")
+        elif m.group(1) != deb_expected:
+            errors.append(
+                f"{deb_changelog}: top version '{m.group(1)}' does not match expected '{deb_expected}'"
+            )
+
     changelog = repo / "CHANGELOG.md"
     if require_changelog:
         if not changelog.is_file():
