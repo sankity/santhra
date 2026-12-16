@@ -133,6 +133,8 @@ try {
     if ($TranslateOut -notlike "*missing --model-dir*") {
         throw "Unexpected santhra-translate.exe smoke output: $TranslateOut"
     }
+    # Expected non-zero exit from missing CLI args; reset so pwsh/Actions step exits 0.
+    $global:LASTEXITCODE = 0
     Write-Host "  [ok] santhra-translate.exe started cleanly"
 
     Write-Host "4. Uninstalling silently..."
