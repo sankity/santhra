@@ -23,6 +23,7 @@ fn embed_windows_resources() {
     res.set_icon("../../packaging/windows/santhra.ico")
         .set_manifest_file("../../packaging/windows/santhra-desktop.manifest")
         .set_language(0x0409)
+        .set("CompanyName", "sankity")
         .set("ProductName", "Santhra")
         .set(
             "FileDescription",

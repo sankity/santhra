@@ -32,7 +32,7 @@ For `1.x`, the permanent contracts in [ARCHITECTURE.md](ARCHITECTURE.md#permanen
    - Add a new `<release version="X.Y.Z" type="stable" date="YYYY-MM-DD">` entry at the top of `apps/desktop/com.sankity.santhra.metainfo.xml`.
    - Move items from `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` in `CHANGELOG.md`.
    - Bump `pkgver=X.Y.Z` in `packaging/aur/santhra/PKGBUILD` and `packaging/aur/santhra-bin/PKGBUILD` (final checksums are updated right after the GitHub Release is published).
-   - Bump `Version:` in `packaging/rpm/santhra.spec`, add the top entry in `packaging/deb/changelog`, and bump the release tag URL in `packaging/flatpak/com.sankity.santhra.yml`.
+   - Bump `Version:` in `packaging/rpm/santhra.spec`, add the top entry in `packaging/deb/changelog`, bump the release tag URL in `packaging/flatpak/com.sankity.santhra.yml`, and sync `packaging/windows/santhra.iss` and `packaging/windows/santhra-*.manifest`.
 
 2. **Run local release checks**:
    ```bash

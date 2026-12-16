@@ -131,6 +131,24 @@ jobs:
           assert sherpa["sha256"] in pathlib.Path("scripts/fetch-sherpa-onnx.sh").read_text(encoding="utf-8")
           fh = json.loads(pathlib.Path("packaging/flatpak/flathub.json").read_text(encoding="utf-8"))
           assert fh.get("only-arches") == ["x86_64"]
+
+          import xml.etree.ElementTree as ET
+          for mname, need_dpi in (("santhra-desktop.manifest", True), ("santhra-console.manifest", False)):
+              text = pathlib.Path("packaging/windows", mname).read_text(encoding="utf-8")
+              ET.fromstring(text)
+              for needle in ('level="asInvoker"', '8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a', '<longPathAware', '>UTF-8</activeCodePage>'):
+                  assert needle in text, f"{mname} missing {needle}"
+              if need_dpi:
+                  assert "PerMonitorV2" in text, f"{mname} missing PerMonitorV2"
+          iss = pathlib.Path("packaging/windows/santhra.iss").read_text(encoding="utf-8")
+          for directive in (
+              "PrivilegesRequired=lowest",
+              "PrivilegesRequiredOverridesAllowed=dialog commandline",
+              "ArchitecturesAllowed=x64compatible",
+              "MinVersion=10.0.18362",
+              'AppUserModelID: "com.sankity.santhra"',
+          ):
+              assert directive in iss, f"santhra.iss missing {directive}"
           PY
 
   linux:

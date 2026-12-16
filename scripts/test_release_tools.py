@@ -65,11 +65,24 @@ class ReleaseVersionTests(unittest.TestCase):
                 "url: https://github.com/sankity/santhra/archive/refs/tags/v1.1.0.tar.gz\n",
                 encoding="utf-8",
             )
+            (root / "packaging" / "windows").mkdir(parents=True)
+            (root / "packaging" / "windows" / "santhra.iss").write_text(
+                '#define AppVersion "1.1.0"\n#define AppVersionNumeric "1.1.0.0"\n',
+                encoding="utf-8",
+            )
+            (root / "packaging" / "windows" / "santhra-desktop.manifest").write_text(
+                '<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">'
+                '<assemblyIdentity version="1.1.0.0" name="com.sankity.santhra" type="win32" />'
+                "</assembly>",
+                encoding="utf-8",
+            )
             _, _, errors = check_ver.check_repo(root, tag="v1.2.0", require_changelog=True)
             self.assertTrue(any("metainfo.xml" in e for e in errors))
             self.assertTrue(any("santhra.spec" in e for e in errors))
             self.assertTrue(any("deb/changelog" in e for e in errors))
             self.assertTrue(any("com.sankity.santhra.yml" in e for e in errors))
+            self.assertTrue(any("santhra.iss" in e for e in errors))
+            self.assertTrue(any("santhra-desktop.manifest" in e for e in errors))
             self.assertTrue(any("CHANGELOG.md" in e for e in errors))
 
 

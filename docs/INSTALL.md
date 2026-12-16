@@ -125,11 +125,11 @@ rm -rf ~/.config/santhra ~/.local/share/santhra
 
 ## Windows (`x86_64`)
 
-Santhra links the MSVC C runtime statically (`/MT`), so no separate Visual C++ Redistributable installer is required.
+Requires Windows 10 (version 1903+) or Windows 11 (`x64`, or `ARM64` via x64 emulation). Santhra links the MSVC C runtime statically (`/MT`), so no separate Visual C++ Redistributable installer is required.
 
 ### Installer (Recommended)
 
-`santhra-<version>-windows-x86_64-setup.exe` installs per-user into `%LOCALAPPDATA%\Programs\Santhra` by default (no administrator prompt required), adds a Start Menu shortcut with `AppUserModelID` support for Windows notifications, and can optionally add `santhra-cli.exe` to your `PATH`.
+`santhra-<version>-windows-x86_64-setup.exe` installs per-user into `%LOCALAPPDATA%\Programs\Santhra` by default (no administrator prompt required), adds a Start Menu shortcut with `AppUserModelID` support for Windows notifications, and can optionally add `santhra-cli.exe` to your `PATH`. For unattended/scripted installs, pass `/VERYSILENT /NORESTART /CURRENTUSER` (or `/ALLUSERS` when elevated).
 
 **Install or upgrade:**
 1. Download `santhra-<version>-windows-x86_64-setup.exe` from GitHub Releases and verify it against `SHA256SUMS.txt`.

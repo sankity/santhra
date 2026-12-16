@@ -134,6 +134,39 @@ def check_repo(
                 f"{flatpak_manifest}: release tag 'v{m.group(1)}' does not match Cargo.toml 'v{version}'"
             )
 
+    # Windows Inno Setup fallback defines and Win32 application manifests track Cargo.toml.
+    base_version = version.split("-", 1)[0]
+    win_numeric = f"{base_version}.0"
+    win_iss = repo / "packaging" / "windows" / "santhra.iss"
+    if win_iss.is_file():
+        text = win_iss.read_text(encoding="utf-8")
+        m_ver = re.search(r'#define\s+AppVersion\s+"([^"]+)"', text)
+        m_num = re.search(r'#define\s+AppVersionNumeric\s+"([^"]+)"', text)
+        if not m_ver:
+            errors.append(f"{win_iss}: missing fallback #define AppVersion")
+        elif m_ver.group(1) != version:
+            errors.append(
+                f"{win_iss}: AppVersion '{m_ver.group(1)}' does not match Cargo.toml '{version}'"
+            )
+        if not m_num:
+            errors.append(f"{win_iss}: missing fallback #define AppVersionNumeric")
+        elif m_num.group(1) != win_numeric:
+            errors.append(
+                f"{win_iss}: AppVersionNumeric '{m_num.group(1)}' does not match expected '{win_numeric}'"
+            )
+
+    for manifest_name in ("santhra-desktop.manifest", "santhra-console.manifest"):
+        win_manifest = repo / "packaging" / "windows" / manifest_name
+        if win_manifest.is_file():
+            tree = ET.parse(win_manifest)
+            ident = tree.getroot().find("{urn:schemas-microsoft-com:asm.v1}assemblyIdentity")
+            if ident is None or not ident.attrib.get("version"):
+                errors.append(f"{win_manifest}: missing <assemblyIdentity version=...>")
+            elif ident.attrib["version"] != win_numeric:
+                errors.append(
+                    f"{win_manifest}: assemblyIdentity version '{ident.attrib['version']}' does not match expected '{win_numeric}'"
+                )
+
     changelog = repo / "CHANGELOG.md"
     if require_changelog:
         if not changelog.is_file():

@@ -9,10 +9,13 @@ fn embed_windows_resources() {
         return;
     }
     println!("cargo::rerun-if-changed=../../packaging/windows/santhra.ico");
+    println!("cargo::rerun-if-changed=../../packaging/windows/santhra-console.manifest");
 
     let mut res = winresource::WindowsResource::new();
     res.set_icon("../../packaging/windows/santhra.ico")
+        .set_manifest_file("../../packaging/windows/santhra-console.manifest")
         .set_language(0x0409)
+        .set("CompanyName", "sankity")
         .set("ProductName", "Santhra")
         .set(
             "FileDescription",
