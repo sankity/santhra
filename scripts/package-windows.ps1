@@ -256,8 +256,12 @@ if (-not $SkipInstaller) {
         throw "Expected installer not produced: $SetupPath"
     }
     $SetupInfo = (Get-Item $SetupPath).VersionInfo
-    if ($SetupInfo.ProductName -ne "Santhra" -or $SetupInfo.CompanyName -ne "sankity" -or -not $SetupInfo.FileVersion.StartsWith($BaseVersion)) {
-        throw "Unexpected installer PE metadata: ProductName=$($SetupInfo.ProductName), CompanyName=$($SetupInfo.CompanyName), FileVersion=$($SetupInfo.FileVersion)"
+    # Inno Setup pads stub VERSIONINFO strings with trailing spaces to fill SetupLdr's fixed buffer.
+    $SetupProduct = "$($SetupInfo.ProductName)".Trim()
+    $SetupCompany = "$($SetupInfo.CompanyName)".Trim()
+    $SetupFileVer = "$($SetupInfo.FileVersion)".Trim()
+    if ($SetupProduct -ne "Santhra" -or $SetupCompany -ne "sankity" -or -not $SetupFileVer.StartsWith($BaseVersion)) {
+        throw "Unexpected installer PE metadata: ProductName='$SetupProduct', CompanyName='$SetupCompany', FileVersion='$SetupFileVer'"
     }
 
     $SetupHash = (Get-FileHash $SetupPath -Algorithm SHA256).Hash.ToLower()
