@@ -1,11 +1,11 @@
-app-id: com.sankity.santhra
+id: com.sankity.santhra
 runtime: org.freedesktop.Platform
 runtime-version: '25.08'
 sdk: org.freedesktop.Sdk
+command: santhra-desktop
 sdk-extensions:
   - org.freedesktop.Sdk.Extension.rust-stable
   - org.freedesktop.Sdk.Extension.llvm20
-command: santhra-desktop
 finish-args:
   - --share=ipc
   - --socket=wayland
@@ -23,6 +23,7 @@ build-options:
   append-path: /usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/llvm20/bin
   env:
     CARGO_HOME: /run/build/santhra/cargo
+    CARGO_NET_OFFLINE: 'true'
     LIBCLANG_PATH: /usr/lib/sdk/llvm20/lib
     SHERPA_ONNX_ARCHIVE_DIR: /run/build/santhra/sherpa-archives
 modules:
@@ -30,18 +31,18 @@ modules:
     buildsystem: simple
     build-commands:
       - cargo --offline build --locked --release -p santhra-desktop -p santhra-cli -p santhra-translate
-      - install -Dm755 target/release/santhra-desktop /app/bin/santhra-desktop
-      - install -Dm755 target/release/santhra-cli /app/bin/santhra-cli
-      - install -Dm755 target/release/santhra-translate /app/bin/santhra-translate
-      - install -Dm644 apps/desktop/com.sankity.santhra.desktop /app/share/applications/com.sankity.santhra.desktop
-      - install -Dm644 apps/desktop/com.sankity.santhra.metainfo.xml /app/share/metainfo/com.sankity.santhra.metainfo.xml
-      - install -Dm644 apps/desktop/assets/com.sankity.santhra.svg /app/share/icons/hicolor/scalable/apps/com.sankity.santhra.svg
-      - install -Dm644 apps/desktop/assets/com.sankity.santhra-symbolic.svg /app/share/icons/hicolor/symbolic/apps/com.sankity.santhra-symbolic.svg
-      - install -Dm644 apps/desktop/assets/icons/128x128/com.sankity.santhra.png /app/share/icons/hicolor/128x128/apps/com.sankity.santhra.png
-      - install -Dm644 apps/desktop/assets/icons/256x256/com.sankity.santhra.png /app/share/icons/hicolor/256x256/apps/com.sankity.santhra.png
-      - install -Dm644 apps/desktop/assets/icons/512x512/com.sankity.santhra.png /app/share/icons/hicolor/512x512/apps/com.sankity.santhra.png
-      - install -Dm644 LICENSE /app/share/licenses/com.sankity.santhra/LICENSE
-      - install -Dm644 THIRD_PARTY_LICENSES.md /app/share/licenses/com.sankity.santhra/THIRD_PARTY_LICENSES.md
+      - install -Dm755 target/release/santhra-desktop ${FLATPAK_DEST}/bin/santhra-desktop
+      - install -Dm755 target/release/santhra-cli ${FLATPAK_DEST}/bin/santhra-cli
+      - install -Dm755 target/release/santhra-translate ${FLATPAK_DEST}/bin/santhra-translate
+      - install -Dm644 apps/desktop/${FLATPAK_ID}.desktop ${FLATPAK_DEST}/share/applications/${FLATPAK_ID}.desktop
+      - install -Dm644 apps/desktop/${FLATPAK_ID}.metainfo.xml ${FLATPAK_DEST}/share/metainfo/${FLATPAK_ID}.metainfo.xml
+      - install -Dm644 apps/desktop/assets/${FLATPAK_ID}.svg ${FLATPAK_DEST}/share/icons/hicolor/scalable/apps/${FLATPAK_ID}.svg
+      - install -Dm644 apps/desktop/assets/${FLATPAK_ID}-symbolic.svg ${FLATPAK_DEST}/share/icons/hicolor/symbolic/apps/${FLATPAK_ID}-symbolic.svg
+      - install -Dm644 apps/desktop/assets/icons/128x128/${FLATPAK_ID}.png ${FLATPAK_DEST}/share/icons/hicolor/128x128/apps/${FLATPAK_ID}.png
+      - install -Dm644 apps/desktop/assets/icons/256x256/${FLATPAK_ID}.png ${FLATPAK_DEST}/share/icons/hicolor/256x256/apps/${FLATPAK_ID}.png
+      - install -Dm644 apps/desktop/assets/icons/512x512/${FLATPAK_ID}.png ${FLATPAK_DEST}/share/icons/hicolor/512x512/apps/${FLATPAK_ID}.png
+      - install -Dm644 LICENSE ${FLATPAK_DEST}/share/licenses/${FLATPAK_ID}/LICENSE
+      - install -Dm644 THIRD_PARTY_LICENSES.md ${FLATPAK_DEST}/share/licenses/${FLATPAK_ID}/THIRD_PARTY_LICENSES.md
     sources:
       # For Flathub builds, set the release tag sha256 and generate cargo-sources.json.
       # For local or CI builds from a checkout, run scripts/package-flatpak.sh.
@@ -53,3 +54,5 @@ modules:
         url: https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-v2.0.3-linux-x64-static-lib.tar.bz2
         sha256: f927e695d29b8c7ea3fda97eed215204b210fd57f9faf990a93377bac098ad57
         dest: sherpa-archives
+        only-arches:
+          - x86_64

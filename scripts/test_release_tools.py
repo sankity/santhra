@@ -59,10 +59,17 @@ class ReleaseVersionTests(unittest.TestCase):
             (root / "packaging" / "deb" / "changelog").write_text(
                 "santhra (1.1.0-1) unstable; urgency=medium\n", encoding="utf-8"
             )
+            (root / "packaging" / "flatpak").mkdir(parents=True)
+            (root / "packaging" / "flatpak" / "com.sankity.santhra.yml").write_text(
+                "id: com.sankity.santhra\n"
+                "url: https://github.com/sankity/santhra/archive/refs/tags/v1.1.0.tar.gz\n",
+                encoding="utf-8",
+            )
             _, _, errors = check_ver.check_repo(root, tag="v1.2.0", require_changelog=True)
             self.assertTrue(any("metainfo.xml" in e for e in errors))
             self.assertTrue(any("santhra.spec" in e for e in errors))
             self.assertTrue(any("deb/changelog" in e for e in errors))
+            self.assertTrue(any("com.sankity.santhra.yml" in e for e in errors))
             self.assertTrue(any("CHANGELOG.md" in e for e in errors))
 
 

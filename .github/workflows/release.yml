@@ -208,16 +208,17 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
-            elfutils flatpak flatpak-builder python3-yaml
+            appstream desktop-file-utils elfutils flatpak flatpak-builder python3-yaml
 
-      - name: Install Freedesktop 25.08 runtime & Rust SDK extension
+      - name: Install Freedesktop 25.08 runtime, SDK extensions & flatpak-builder-lint
         run: |
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           flatpak install --user -y --noninteractive flathub \
             org.freedesktop.Platform//25.08 \
             org.freedesktop.Sdk//25.08 \
             org.freedesktop.Sdk.Extension.rust-stable//25.08 \
-            org.freedesktop.Sdk.Extension.llvm20//25.08
+            org.freedesktop.Sdk.Extension.llvm20//25.08 \
+            org.flatpak.Builder
 
       - name: Cache sherpa-onnx prebuilt
         uses: actions/cache@v4
@@ -225,8 +226,8 @@ jobs:
           path: target/sherpa-onnx-prebuilt
           key: linux-x64-sherpa-onnx-2.0.3
 
-      - name: Build Flatpak bundle
-        run: ./scripts/package-flatpak.sh
+      - name: Build, audit & smoke-test Flatpak bundle
+        run: ./scripts/package-flatpak.sh --require-lint --install --smoke-test
 
       - name: Upload Flatpak release artifacts
         uses: actions/upload-artifact@v4

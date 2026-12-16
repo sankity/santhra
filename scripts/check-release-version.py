@@ -119,6 +119,21 @@ def check_repo(
                 f"{deb_changelog}: top version '{m.group(1)}' does not match expected '{deb_expected}'"
             )
 
+    # Flatpak manifest release source archive tracks the GitHub tag URL (vX.Y.Z).
+    flatpak_manifest = repo / "packaging" / "flatpak" / "com.sankity.santhra.yml"
+    if flatpak_manifest.is_file():
+        text = flatpak_manifest.read_text(encoding="utf-8")
+        m = re.search(
+            r"https://github\.com/sankity/santhra/archive/refs/tags/v([^/\s]+)\.tar\.gz",
+            text,
+        )
+        if not m:
+            errors.append(f"{flatpak_manifest}: missing GitHub release tag archive URL")
+        elif m.group(1) != version:
+            errors.append(
+                f"{flatpak_manifest}: release tag 'v{m.group(1)}' does not match Cargo.toml 'v{version}'"
+            )
+
     changelog = repo / "CHANGELOG.md"
     if require_changelog:
         if not changelog.is_file():

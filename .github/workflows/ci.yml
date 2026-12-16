@@ -105,15 +105,33 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
             appstream \
-            desktop-file-utils
+            desktop-file-utils \
+            python3-yaml
 
-      - name: Validate Linux desktop & AppStream metadata
+      - name: Validate Linux desktop, AppStream & packaging metadata
         run: |
           desktop-file-validate apps/desktop/com.sankity.santhra.desktop
           appstreamcli validate --pedantic --no-net apps/desktop/com.sankity.santhra.metainfo.xml
           for pb in packaging/aur/*/PKGBUILD; do
             bash -n "$pb"
           done
+          python3 - <<'PY'
+          import json, pathlib, yaml
+          m = yaml.safe_load(pathlib.Path("packaging/flatpak/com.sankity.santhra.yml").read_text(encoding="utf-8"))
+          assert "app-id" not in m, "use 'id' instead of deprecated 'app-id'"
+          assert m.get("id") == "com.sankity.santhra"
+          assert m.get("command") == "santhra-desktop"
+          assert str(m["build-options"]["env"].get("CARGO_NET_OFFLINE", "")).lower() == "true"
+          fa = m.get("finish-args", [])
+          assert not ("--socket=x11" in fa and "--socket=fallback-x11" in fa)
+          for bad in ("--socket=session-bus", "--socket=system-bus", "--filesystem=home", "--filesystem=host"):
+              assert bad not in fa, f"disallowed finish-arg: {bad}"
+          sherpa = [s for s in m["modules"][0]["sources"] if isinstance(s, dict) and s.get("dest") == "sherpa-archives"][0]
+          assert sherpa.get("only-arches") == ["x86_64"]
+          assert sherpa["sha256"] in pathlib.Path("scripts/fetch-sherpa-onnx.sh").read_text(encoding="utf-8")
+          fh = json.loads(pathlib.Path("packaging/flatpak/flathub.json").read_text(encoding="utf-8"))
+          assert fh.get("only-arches") == ["x86_64"]
+          PY
 
   linux:
     name: Linux

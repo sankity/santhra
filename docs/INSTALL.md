@@ -12,7 +12,7 @@ sha256sum --ignore-missing -c SHA256SUMS.txt
 
 ### Flatpak (Recommended for Most Distros)
 
-Works on Fedora, Ubuntu, Linux Mint, Pop!_OS, openSUSE, SteamOS/Bazzite, Silverblue, and other desktop or immutable distributions. PipeWire, `pactl`, and XDG portals work out of the box.
+Works on Fedora, Ubuntu, Linux Mint, Pop!_OS, openSUSE, SteamOS/Bazzite, Silverblue, and other desktop or immutable distributions. PipeWire, `pactl`, and XDG portals work out of the box, and the bundle embeds Flathub as `--runtime-repo` so `org.freedesktop.Platform//25.08` installs automatically when needed.
 
 **Install or upgrade:**
 ```bash

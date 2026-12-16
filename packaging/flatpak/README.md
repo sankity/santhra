@@ -1,6 +1,6 @@
 # Flatpak Packaging (`com.sankity.santhra`)
 
-The Flatpak build uses `org.freedesktop.Platform//25.08` and relies on XDG portals so the app stays sandboxed without needing broad filesystem access.
+The Flatpak build follows the [Flatpak Building Guidelines](https://docs.flatpak.org/en/latest/building-introduction.html) using `org.freedesktop.Platform//25.08` (`x86_64`, declared in [`flathub.json`](flathub.json)) and relies on XDG portals so the app stays sandboxed without needing broad filesystem access.
 
 | Feature | How it works in Flatpak |
 |---|---|
@@ -23,13 +23,20 @@ flatpak install --user -y flathub \
   org.freedesktop.Sdk//25.08 \
   org.freedesktop.Sdk.Extension.rust-stable//25.08 \
   org.freedesktop.Sdk.Extension.llvm20//25.08
+
+# Optional (required for --require-lint / Flathub QA):
+flatpak install --user -y flathub org.flatpak.Builder
 ```
 
-## Building & Testing Locally
+## Building & Auditing Locally
 
 ```bash
-# Build offline with flatpak-builder and export target/dist/santhra-<ver>-linux-x86_64.flatpak
+# Build offline with flatpak-builder, audit exports/metadata/repo, embed --runtime-repo=flathub,
+# export target/dist/santhra-<ver>-linux-x86_64.flatpak, install, and run sandbox smoke tests:
 scripts/package-flatpak.sh --install --smoke-test
+
+# Enforce flatpak-builder-lint (appstream + repo) in addition to built-in checks (used in release CI):
+scripts/package-flatpak.sh --require-lint --install --smoke-test
 
 # Launch the desktop app
 flatpak run com.sankity.santhra
@@ -42,5 +49,10 @@ flatpak run --command=santhra-cli com.sankity.santhra models list
 
 1. Tag a release (for example `v1.0.0`) so `docs/screenshots/desktop-captions-dark.png` and the source archive URL are live on GitHub.
 2. Generate `cargo-sources.json` with `flatpak-cargo-generator.py Cargo.lock -o packaging/flatpak/cargo-sources.json`.
-3. Update the source archive `sha256` in `packaging/flatpak/com.sankity.santhra.yml`.
-4. Check the manifest and repo with `flatpak run --command=flatpak-builder-lint org.flatpak.Builder` before opening a pull request on `flathub/flathub`.
+3. Update the source archive `sha256` in `packaging/flatpak/com.sankity.santhra.yml` and include `packaging/flatpak/flathub.json` next to the manifest.
+4. Check the MetaInfo, manifest, and OSTree repo with `flatpak-builder-lint` before opening a pull request on `flathub/flathub`:
+   ```bash
+   flatpak run --command=flatpak-builder-lint org.flatpak.Builder appstream apps/desktop/com.sankity.santhra.metainfo.xml
+   flatpak run --command=flatpak-builder-lint org.flatpak.Builder manifest packaging/flatpak/com.sankity.santhra.yml
+   flatpak run --command=flatpak-builder-lint org.flatpak.Builder repo target/flatpak/repo
+   ```
