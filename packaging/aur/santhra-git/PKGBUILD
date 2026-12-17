@@ -1,6 +1,6 @@
 # Maintainer: sankity <rifkisani.rs@gmail.com>
 pkgname=santhra-git
-pkgver=1.0.0.r0.g0000000
+pkgver=1.0.0.r0.gc4670a9
 pkgrel=1
 _sherpa_ver=2.0.3
 pkgdesc='Offline live captions and translation for system audio (git version)'

@@ -38,7 +38,7 @@ source=(
 noextract=("sherpa-onnx-v${_sherpa_ver}-linux-x64-static-lib.tar.bz2")
 # Update this checksum with scripts/update-aur.sh after tagging a release.
 sha256sums=(
-  'SKIP'
+  '7fe56374583cc97a9d42185da25d7e18d705c8af8cbc92ba2a8bb8999de09a4e'
   'f927e695d29b8c7ea3fda97eed215204b210fd57f9faf990a93377bac098ad57'
 )
 

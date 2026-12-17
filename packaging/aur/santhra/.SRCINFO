@@ -26,7 +26,7 @@ pkgbase = santhra
 	options = !lto
 	source = santhra-1.0.0.tar.gz::https://github.com/sankity/santhra/archive/refs/tags/v1.0.0.tar.gz
 	source = https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-v2.0.3-linux-x64-static-lib.tar.bz2
-	sha256sums = SKIP
+	sha256sums = 7fe56374583cc97a9d42185da25d7e18d705c8af8cbc92ba2a8bb8999de09a4e
 	sha256sums = f927e695d29b8c7ea3fda97eed215204b210fd57f9faf990a93377bac098ad57
 
 pkgname = santhra

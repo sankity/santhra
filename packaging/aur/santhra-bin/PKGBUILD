@@ -29,7 +29,7 @@ source_x86_64=(
   "${url}/releases/download/v${pkgver}/santhra-${pkgver}-linux-${CARCH}.tar.gz"
 )
 # Update this checksum with scripts/update-aur.sh after tagging a release.
-sha256sums_x86_64=('SKIP')
+sha256sums_x86_64=('7321042fc3451bbf3f5ffef01eaf20ee64e835f05b7c54dd59e95e62a73eb4bd')
 
 package() {
   cd "santhra-${pkgver}-linux-${CARCH}"
