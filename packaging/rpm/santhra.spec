@@ -106,5 +106,5 @@ cargo test --frozen --release --workspace --exclude santhra-android
 %{_datadir}/icons/hicolor/512x512/apps/com.sankity.santhra.png
 
 %changelog
-* Tue Dec 15 2026 sankity <rifkisani.rs@gmail.com> - 1.0.0-1
+* Thu Dec 17 2026 sankity <rifkisani.rs@gmail.com> - 1.0.0-1
 - Initial portable RPM package for Santhra 1.0.0

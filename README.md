@@ -8,7 +8,7 @@ Santhra listens to your system audio locally — no virtual microphone, no cloud
 |---|---|---|
 | **Linux** (`x86_64`) | PipeWire (default output, specific sink, or single app/tab) | Supported |
 | **Windows** (`x86_64`) | WASAPI loopback (default or specific output device) | Supported |
-| **Android** (10+ / API 29+, `arm64-v8a` & `x86_64`) | `AudioPlaybackCapture` foreground service | Supported |
+| **Android** (10+ / API 29+, `arm64-v8a`) | `AudioPlaybackCapture` foreground service | Supported |
 | **macOS** | — | Planned |
 
 > Microphone capture is not implemented yet; Santhra currently focuses on system playback audio.
@@ -41,15 +41,15 @@ Download the package for your distro from **GitHub Releases** and verify it agai
   flatpak run com.sankity.santhra
   ```
   Models and transcript history are stored in `~/.var/app/com.sankity.santhra/data/santhra/`. See [packaging/flatpak/README.md](packaging/flatpak/README.md) for local build instructions.
-- **Arch Linux / CachyOS / EndeavourOS (AUR)**: See [packaging/aur/README.md](packaging/aur/README.md) for `santhra-bin` (prebuilt), `santhra` (tagged source), and `santhra-git` (`main`):
+- **Arch Linux / CachyOS / EndeavourOS (`.pkg.tar.zst` & AUR)**: Install the native release package with `sudo pacman -U ./santhra-<version>-1-x86_64.pkg.tar.zst`, or see [packaging/aur/README.md](packaging/aur/README.md) for `santhra-bin` (prebuilt), `santhra` (tagged source), and `santhra-git` (`main`):
   ```bash
   paru -S santhra-bin   # or santhra / santhra-git
   ```
-- **Debian / Ubuntu (`.deb`)**:
+- **Debian / Ubuntu / Linux Mint (`.deb`)**:
   ```bash
-  sudo apt install ./santhra_<version>_amd64.deb
+  sudo apt install ./santhra_<version>-1_amd64.deb
   ```
-- **Fedora / RHEL (`.rpm`)**:
+- **Fedora / RHEL / openSUSE (`.rpm`)**:
   ```bash
   sudo dnf install ./santhra-<version>-1.x86_64.rpm
   ```
@@ -58,7 +58,7 @@ Download the package for your distro from **GitHub Releases** and verify it agai
 ### Windows & Android
 
 - **Windows (`x86_64`)**: Run `santhra-<version>-windows-x86_64-setup.exe` for a standard per-user install (with Start Menu shortcut, optional CLI `PATH` entry, and Apps & Features uninstaller), or extract portable `santhra-<version>-windows-x86_64.zip` and double-click `santhra-desktop.exe` (keep `santhra-translate.exe` in the same folder for local translation). See [packaging/windows/README.md](packaging/windows/README.md) for WASAPI loopback permission and SmartScreen notes.
-- **Android (10+)**: Install `santhra-<version>-arm64-v8a.apk` (or `x86_64` for emulators). You can also track updates automatically via **Obtainium** pointed at this GitHub repository.
+- **Android (10+)**: Install `santhra-<version>-arm64-v8a.apk`. You can also track updates automatically via **Obtainium** pointed at this GitHub repository.
 
 > **Upgrading from a debug Android build**: Uninstall the debug build once before installing a release-signed APK (Android blocks signature changes). All subsequent `v1.x` releases upgrade in place without losing data.
 

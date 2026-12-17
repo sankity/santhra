@@ -59,7 +59,7 @@
     <binary>santhra-cli</binary>
   </provides>
   <releases>
-    <release version="1.0.0" type="stable" date="2026-12-12">
+    <release version="1.0.0" type="stable" date="2026-12-17">
       <url type="details">https://github.com/sankity/santhra/releases/tag/v1.0.0</url>
       <description>
         <p>Initial stable release for Linux, Windows, and Android.</p>

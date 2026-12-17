@@ -64,6 +64,7 @@ Built on a Debian 12 Bookworm (`glibc 2.36`) baseline following Debian Policy wi
 ```bash
 sudo apt install ./santhra_<version>-1_amd64.deb
 ```
+> If `apt` prints a notice that the download is performed unsandboxed as root when installing from `~/Downloads`, that is expected and safe (`_apt` cannot traverse your home directory, so `apt` reads the local file directly as root).
 
 **Remove:**
 ```bash
