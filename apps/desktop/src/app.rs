@@ -3,15 +3,15 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use rune::{Cx, El, Family, Icon, TextEdit, TextStyle, Tx, Waker, el, icon, row, spacer, text};
+use rune::{Cx, El, Family, Icon, TextEdit, TextStyle, Tx, Waker, el, icon, row, text};
 use rune_kit::shell::{
     self, PaneState, RowStatus, Sidebar, SidebarPeek, SidebarRow, SidebarSection, SidebarToggle,
     SplitView, Toolbar,
 };
 use rune_kit::{
     Badge, BadgeVariant, ColorPicker, ComboboxEvent, ComboboxState, ControlSize, CopyButtonState,
-    Hsv, IconButton, IconButtonVariant, Kit, Loader, NumberFieldState, ShortcutRecorderState,
-    Toast, ToastRegion, root,
+    Hsv, IconButton, IconButtonVariant, Kit, ListRow, Loader, NumberFieldState,
+    ShortcutRecorderState, Toast, ToastRegion, root,
 };
 use santhra_runtime::ModelKind;
 use santhra_runtime::{Message, Session};
@@ -59,7 +59,8 @@ pub struct Shared {
     pub settings: Mutex<Settings>,
     pub download: Mutex<DownloadStatus>,
     pub download_cancel: Arc<AtomicBool>,
-    pub snapshot: Mutex<CaptionSnapshot>,
+    pub snapshot: Mutex<Arc<CaptionSnapshot>>,
+    pub snapshot_revision: AtomicUsize,
     pub revision: AtomicUsize,
     pub overlay_revision: AtomicUsize,
     pub wakers: Mutex<Vec<(&'static str, Waker)>>,
@@ -70,7 +71,7 @@ pub struct Shared {
     pub overlay_area: Mutex<Option<(f32, f32)>>,
     pub model_presence: Mutex<ModelPresenceCache>,
     pub device_resources: OnceLock<santhra_models::DeviceResources>,
-    pub targets: Mutex<Option<Vec<santhra_runtime::AudioSourceInfo>>>,
+    pub targets: Mutex<Option<Arc<Vec<santhra_runtime::AudioSourceInfo>>>>,
     pub source_notices: Mutex<Vec<String>>,
     pub sources_loading: AtomicBool,
     pub app_handle: Mutex<Option<rune::AppHandle<State>>>,
@@ -104,7 +105,8 @@ impl Shared {
                 settings: Mutex::new(settings),
                 download: Mutex::new(DownloadStatus::Idle),
                 download_cancel: Arc::new(AtomicBool::new(false)),
-                snapshot: Mutex::new(CaptionSnapshot::default()),
+                snapshot: Mutex::new(Arc::new(CaptionSnapshot::default())),
+                snapshot_revision: AtomicUsize::new(0),
                 revision: AtomicUsize::new(0),
                 overlay_revision: AtomicUsize::new(0),
                 wakers: Mutex::new(Vec::new()),
@@ -184,6 +186,20 @@ impl Shared {
 
     pub fn settings(&self) -> Settings {
         self.settings.lock().unwrap().clone()
+    }
+
+    /// Cheap O(1) snapshot handle clone.
+    pub fn snapshot(&self) -> Arc<CaptionSnapshot> {
+        self.snapshot.lock().unwrap().clone()
+    }
+
+    pub fn snapshot_revision(&self) -> usize {
+        self.snapshot_revision.load(Ordering::Acquire)
+    }
+
+    /// Cheap O(1) audio source list handle clone.
+    pub fn targets(&self) -> Option<Arc<Vec<santhra_runtime::AudioSourceInfo>>> {
+        self.targets.lock().unwrap().clone()
     }
 
     pub fn set_displays(&self, displays: Vec<rune::Display>) {
@@ -326,9 +342,19 @@ impl Shared {
 
 const REPAINT_BURST: Duration = Duration::from_millis(500);
 
-/// `Family::Named` needs a static string. One small leak per font change is the ceiling.
+/// Interns font family names for `Family::Named` so repeated switches never leak duplicates.
 pub fn leaked_family(name: &str) -> &'static str {
-    Box::leak(name.to_owned().into_boxed_str())
+    static INTERNER: OnceLock<Mutex<HashMap<String, &'static str>>> = OnceLock::new();
+    let mut map = INTERNER
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap();
+    if let Some(&interned) = map.get(name) {
+        return interned;
+    }
+    let leaked: &'static str = Box::leak(name.to_owned().into_boxed_str());
+    map.insert(name.to_owned(), leaked);
+    leaked
 }
 
 pub fn with_history<T>(f: impl FnOnce(&Storage) -> anyhow::Result<T>) -> anyhow::Result<T> {
@@ -392,6 +418,8 @@ pub fn go_to_section(s: &mut State, section: Section) {
     s.section = section;
 }
 
+pub type FontFamiliesCache = Option<(usize, Vec<(&'static str, String)>)>;
+
 pub struct State {
     pub id: &'static str,
     pub section: Section,
@@ -433,6 +461,10 @@ pub struct State {
     pub copy_captions_state: CopyButtonState,
     pub copy_transcript_state: CopyButtonState,
     pub copy_config_state: CopyButtonState,
+    pub captions_region: rune::RetainedRegion,
+    pub copy_region: rune::RetainedRegion,
+    pub captions_text_cache: Mutex<(usize, String)>,
+    pub font_families_cache: Mutex<FontFamiliesCache>,
     pub toast: Option<(u64, String, String)>,
     pub toast_seq: u64,
     pub history: HistoryState,
@@ -513,6 +545,10 @@ impl State {
             copy_captions_state: CopyButtonState::new(),
             copy_transcript_state: CopyButtonState::new(),
             copy_config_state: CopyButtonState::new(),
+            captions_region: rune::RetainedRegion::new(),
+            copy_region: rune::RetainedRegion::new(),
+            captions_text_cache: Mutex::new((usize::MAX, String::new())),
+            font_families_cache: Mutex::new(None),
             toast: None,
             toast_seq: 0,
             history,
@@ -599,6 +635,8 @@ pub fn poll_main(s: &mut State, _: f64, tx: &mut rune::Tx) -> bool {
         }
     }
     let mut message_changed = false;
+    let mut caption_changed = false;
+    let mut only_partial_caption = true;
     let source_label = s
         .session
         .as_ref()
@@ -611,9 +649,20 @@ pub fn poll_main(s: &mut State, _: f64, tx: &mut rune::Tx) -> bool {
         for message in messages {
             match message {
                 Message::Captions(snapshot) => {
-                    let mut current = Shared::get().snapshot.lock().unwrap();
-                    if *current != snapshot {
-                        *current = snapshot;
+                    let mut current = shared.snapshot.lock().unwrap();
+                    if **current != snapshot {
+                        let same_finals = current.finals == snapshot.finals;
+                        let same_partial_presence =
+                            current.partial.is_empty() == snapshot.partial.is_empty();
+                        let same_has_text = (!current.finals.is_empty()
+                            || !current.partial.is_empty())
+                            == (!snapshot.finals.is_empty() || !snapshot.partial.is_empty());
+                        if !same_finals || !same_partial_presence || !same_has_text {
+                            only_partial_caption = false;
+                        }
+                        *current = Arc::new(snapshot);
+                        shared.snapshot_revision.fetch_add(1, Ordering::Release);
+                        caption_changed = true;
                         message_changed = true;
                     }
                 }
@@ -624,6 +673,7 @@ pub fn poll_main(s: &mut State, _: f64, tx: &mut rune::Tx) -> bool {
                     matches,
                 } => {
                     message_changed = true;
+                    only_partial_caption = false;
                     let source = source_label.clone().unwrap_or_default();
                     let language = code
                         .as_deref()
@@ -660,11 +710,13 @@ pub fn poll_main(s: &mut State, _: f64, tx: &mut rune::Tx) -> bool {
                 }
                 Message::Fallback { label } => {
                     message_changed = true;
+                    only_partial_caption = false;
                     crate::notify::post(crate::notify::Event::SourceLost(label.clone()));
                     s.status = crate::i18n::tf!("fallback_status", &[("label", &label)]);
                 }
                 Message::Stopped { dropped } => {
                     message_changed = true;
+                    only_partial_caption = false;
                     s.status = if dropped > 0 {
                         crate::i18n::tf!("idle_dropped", &[("dropped", &dropped)])
                     } else {
@@ -680,6 +732,7 @@ pub fn poll_main(s: &mut State, _: f64, tx: &mut rune::Tx) -> bool {
                 }
                 Message::Failed(err) => {
                     message_changed = true;
+                    only_partial_caption = false;
                     crate::notify::post(crate::notify::Event::CaptureFailed(err.clone()));
                     s.status = crate::i18n::tf!("error_status", &[("err", &err)]);
                     s.detected_language = None;
@@ -694,8 +747,8 @@ pub fn poll_main(s: &mut State, _: f64, tx: &mut rune::Tx) -> bool {
             tx.wake_after(Duration::from_millis(100));
         }
     }
-    if message_changed {
-        Shared::get().publish();
+    if caption_changed {
+        tx.follow_edge();
     }
     let now = tx.clock();
     let copy_changed = s.copy_captions_state.poll(now)
@@ -711,6 +764,27 @@ pub fn poll_main(s: &mut State, _: f64, tx: &mut rune::Tx) -> bool {
         true
     };
     let external = seen_revision(s);
+    if caption_changed
+        && only_partial_caption
+        && !copy_changed
+        && !recent_loaded
+        && !history_loaded
+        && !external
+        && s.section == Section::Captions
+        && s.captions_region.is_mounted()
+    {
+        // Keep the overlay awake without bumping `revision` to trigger a redundant full main rebuild.
+        *shared.repaint_until.lock().unwrap() = Some(Instant::now() + REPAINT_BURST);
+        shared.publish_overlay();
+        tx.retained_only(s.captions_region.token());
+        if s.copy_region.is_mounted() {
+            tx.invalidate_region(s.copy_region.token());
+        }
+        return true;
+    }
+    if message_changed {
+        shared.publish();
+    }
     message_changed || copy_changed || recent_loaded || history_loaded || external
 }
 
@@ -825,7 +899,7 @@ pub fn refresh_sources() {
     std::thread::spawn(move || {
         let sources = santhra_runtime::list_sources();
         let notices = santhra_runtime::source_notices();
-        *shared.targets.lock().unwrap() = Some(sources);
+        *shared.targets.lock().unwrap() = Some(Arc::new(sources));
         *shared.source_notices.lock().unwrap() = notices;
         shared.sources_loading.store(false, Ordering::Release);
         shared.publish();
@@ -959,27 +1033,19 @@ fn header(
     dark: bool,
 ) -> Toolbar {
     let status_pill = if running {
-        row()
-            .gap(6.0)
-            .center_y()
-            .px(8.0)
-            .py(3.0)
-            .radius(999.0)
-            .fill(theme::live_accent(dark).alpha(0.12))
-            .child(
+        Badge::new(&s.status)
+            .role(Some("status"))
+            .a11y_children(false)
+            .truncate()
+            .colors(theme::live_accent(dark).alpha(0.12), kit.c.text_base, None)
+            .leading(
                 Loader::new()
                     .size(12.0)
                     .color(theme::live_accent(dark))
                     .build(kit),
             )
-            .child(
-                text(&s.status)
-                    .role("status")
-                    .font(kit.ty.small)
-                    .color(kit.c.text_base)
-                    .max_w(if narrow { 140.0 } else { 280.0 })
-                    .truncate(),
-            )
+            .build(kit)
+            .max_w(if narrow { 140.0 } else { 280.0 })
     } else if failed {
         row()
             .gap(6.0)
@@ -1104,31 +1170,10 @@ fn sidebar(
         theme::warn_accent(dark)
     });
 
-    let footer = row()
-        .w_full()
-        .px(8.0)
-        .py(6.0)
-        .gap(8.0)
-        .center_y()
-        .radius(kit.radius.md)
-        .fill(kit.c.layer_01)
-        .border(1.0, kit.c.border_muted)
-        .hit()
-        .on_press(|s: &mut State, tx: &mut Tx| {
-            go_to_section(s, Section::Recognition);
-            tx.instant();
-        })
-        .child(status_dot)
-        .child(
-            text(model_name)
-                .font(kit.ty.small)
-                .color(kit.c.text_muted)
-                .grow(1.0)
-                .min_w(0.0)
-                .truncate(),
-        )
-        .child(spacer())
-        .child(
+    let footer = ListRow::new(model_name)
+        .control_size(ControlSize::Small)
+        .leading(status_dot)
+        .trailing_accessory(
             Badge::new(if model_ok {
                 crate::i18n::t!("ready_upper")
             } else {
@@ -1140,7 +1185,14 @@ fn sidebar(
                 BadgeVariant::Neutral
             })
             .build(kit),
-        );
+        )
+        .on_press(|s: &mut State, tx: &mut Tx| {
+            go_to_section(s, Section::Recognition);
+            tx.instant();
+        })
+        .build(kit)
+        .fill(kit.c.layer_01)
+        .border(1.0, kit.c.border_muted);
 
     let mut sb = Sidebar::new()
         .label(crate::i18n::t!("app_name"))
@@ -1414,7 +1466,7 @@ pub fn scene_captions(s: &mut State) {
 
     s.section = Section::Captions;
     let shared = Shared::get();
-    *shared.snapshot.lock().unwrap() = CaptionSnapshot {
+    *shared.snapshot.lock().unwrap() = Arc::new(CaptionSnapshot {
         partial: "listening to the live stream right now…".into(),
         partial_translation: None,
         finals: vec![
@@ -1439,7 +1491,8 @@ pub fn scene_captions(s: &mut State) {
                 translation_status: TranslationStatus::NotRequested,
             },
         ],
-    };
+    });
+    shared.snapshot_revision.fetch_add(1, Ordering::Release);
     *shared.font.lock().unwrap() = FontChoice {
         family: None,
         size: 28.0,
@@ -1467,7 +1520,7 @@ pub fn scene_captions_translated(s: &mut State) {
         settings.caption_mode = CaptionMode::Both;
         settings.translation_enabled = true;
     }
-    let mut snapshot = shared.snapshot.lock().unwrap();
+    let mut snapshot = (*shared.snapshot()).clone();
     snapshot.partial = "another caption line arriving live".into();
     snapshot.partial_translation = Some("baris caption lain masuk secara langsung".into());
     for (index, line) in snapshot.finals.iter_mut().enumerate() {
@@ -1479,6 +1532,8 @@ pub fn scene_captions_translated(s: &mut State) {
         });
         line.translation_status = TranslationStatus::Completed;
     }
+    *shared.snapshot.lock().unwrap() = Arc::new(snapshot);
+    shared.snapshot_revision.fetch_add(1, Ordering::Release);
     shared.revision.fetch_add(1, Ordering::Relaxed);
 }
 
@@ -1613,5 +1668,16 @@ mod tests {
             assert_eq!(caption_mode_index(mode), index);
         }
         assert_eq!(caption_mode_from_index(99), CaptionMode::Original);
+    }
+
+    #[test]
+    fn leaked_family_interns_identical_names() {
+        let a = leaked_family("SanthraTestFont-Regular");
+        let b = leaked_family("SanthraTestFont-Regular");
+        let c = leaked_family("SanthraTestFont-Bold");
+        assert!(std::ptr::eq(a, b));
+        assert!(!std::ptr::eq(a, c));
+        assert_eq!(a, "SanthraTestFont-Regular");
+        assert_eq!(c, "SanthraTestFont-Bold");
     }
 }

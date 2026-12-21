@@ -3,8 +3,11 @@
 
 use std::sync::{Arc, Mutex};
 
-use rune::{El, ScrollSpec, TextStyle, col, el, icon, row, spacer, text};
-use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit};
+use rune::{El, ScrollSpec, TextStyle, col, icon, row, text};
+use rune_kit::{
+    Badge, BadgeVariant, Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit,
+    Progress,
+};
 
 use crate::core::{self, ModelRow};
 use crate::strings::t;
@@ -15,35 +18,33 @@ pub fn models_screen(s: &State, safe_area: [f32; 4], dark: bool, kit: &Kit) -> E
     let l = lang(s);
     let [safe_top, safe_right, _safe_bottom, safe_left] = safe_area;
 
-    let lang_pill = row()
-        .key("models-lang-toggle")
-        .role("button")
-        .label(t(l, "language"))
-        .focusable(true)
-        .hit()
-        .h(36.0)
-        .px(12.0)
-        .gap(6.0)
-        .center()
-        .radius(999.0)
-        .fill(theme::tonal_container(dark))
-        .on_press(|s: &mut State| {
-            let next = if s.settings.language == "id" {
-                "en"
-            } else {
-                "id"
-            };
-            s.set_language(next);
-        })
-        .child(
-            text(format!("{} ⇄", s.settings.language.to_uppercase()))
-                .font(TextStyle {
-                    size: 12.5,
-                    weight: 600.0,
-                    ..kit.ty.ui
-                })
-                .color(theme::on_tonal_container(dark)),
-        );
+    let lang_pill = {
+        let fill = theme::tonal_container(dark);
+        let fg = theme::on_tonal_container(dark);
+        Button::new(format!("{} ⇄", s.settings.language.to_uppercase()))
+            .variant(ButtonVariant::Neutral)
+            .control_size(ControlSize::Regular)
+            .skin_with(move |sk| {
+                sk.fill(fill)
+                    .sheen(None)
+                    .shadows(Vec::new())
+                    .ring(None)
+                    .ink(fg)
+                    .icon(fg)
+            })
+            .on_press(|s: &mut State| {
+                let next = if s.settings.language == "id" {
+                    "en"
+                } else {
+                    "id"
+                };
+                s.set_language(next);
+            })
+            .build(kit)
+            .key("models-lang-toggle")
+            .h(36.0)
+            .radius(999.0)
+    };
 
     let top_bar = theme::top_app_bar(
         t(l, "models"),
@@ -170,20 +171,10 @@ fn model_card(s: &State, model: &ModelRow, dark: bool, kit: &Kit) -> El {
     }
     if !model.fits && !is_current {
         badges = badges.child(
-            row()
-                .px(8.0)
-                .py(2.0)
-                .radius(999.0)
-                .fill(theme::warn_accent(dark).alpha(if dark { 0.22 } else { 0.14 }))
-                .child(
-                    text(t(l, "too_large"))
-                        .font(TextStyle {
-                            size: 11.0,
-                            weight: 600.0,
-                            ..kit.ty.ui
-                        })
-                        .color(theme::warn_accent(dark)),
-                ),
+            Badge::new(t(l, "too_large"))
+                .variant(BadgeVariant::Warning)
+                .non_live()
+                .build(kit),
         );
     }
 
@@ -258,43 +249,15 @@ fn model_card(s: &State, model: &ModelRow, dark: bool, kit: &Kit) -> El {
     if let Some(download) = s.downloading.as_ref().filter(|_| downloading_this) {
         let ratio = (*download.progress.lock().unwrap()).clamp(0.0, 1.0);
         let pct = (ratio * 100.0).round() as u32;
-        let fill_grow = ratio.max(if ratio > 0.0 { 0.04 } else { 0.0 });
-        let rest_grow = (1.0 - fill_grow).max(0.0);
         card_body = card_body.child(
-            col()
-                .w_full()
-                .gap(6.0)
-                .child(
-                    row()
-                        .w_full()
-                        .center_y()
-                        .child(
-                            text(t(l, "downloading"))
-                                .font(kit.ty.small)
-                                .color(theme::on_tonal_container(dark)),
-                        )
-                        .child(spacer())
-                        .child(
-                            text(format!("{pct}%"))
-                                .font(kit.ty.mono)
-                                .color(kit.c.text_base),
-                        ),
-                )
-                .child(
-                    row()
-                        .w_full()
-                        .h(6.0)
-                        .radius(3.0)
-                        .fill(kit.c.layer_03)
-                        .clip_rounded(3.0)
-                        .child(
-                            el().grow(fill_grow)
-                                .h(6.0)
-                                .radius(3.0)
-                                .fill(theme::brand_accent(dark)),
-                        )
-                        .child(el().grow(rest_grow).h(6.0)),
-                ),
+            Progress::new(Some(ratio))
+                .label(t(l, "downloading"))
+                .show_value()
+                .value_text(format!("{pct}%"))
+                .color(theme::brand_accent(dark))
+                .track_color(kit.c.layer_03)
+                .height(6.0)
+                .build(kit),
         );
     } else if model.installed && !inline_delete {
         let id = model.id.to_owned();
@@ -312,6 +275,7 @@ fn model_card(s: &State, model: &ModelRow, dark: bool, kit: &Kit) -> El {
                     false,
                     move |s: &mut State| {
                         s.settings.model_id = id.clone();
+                        s.refresh_model_presence();
                         let l = lang(s);
                         if let Err(err) = s.settings.save() {
                             s.push_toast(t(l, "error"), Some(format!("{err:#}")), true);
@@ -356,11 +320,12 @@ fn model_card(s: &State, model: &ModelRow, dark: bool, kit: &Kit) -> El {
                 let input = (id.clone(), category.clone(), progress);
                 s.download_latest
                     .request(input, |(id, category, progress)| {
-                        core::download_model(&id, progress)?;
+                        core::download_model(&id, progress, crate::wake_ui)?;
                         if category == "asr" {
                             core::download_model(
                                 santhra_models::VAD_MODEL_ID,
                                 Arc::new(Mutex::new(0.0)),
+                                || {},
                             )?;
                         }
                         Ok(())

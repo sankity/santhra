@@ -1,10 +1,10 @@
 use std::sync::atomic::Ordering;
 
-use rune::{El, OverlaySupport, ScrollSpec, col, el, icon, row, spacer, text};
+use rune::{Cx, El, GrowthSpec, OverlaySupport, ScrollSpec, col, el, icon, row, spacer, text};
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, Combobox, ComboboxOption, ControlSize, CopyButton,
-    DescriptionList, Divider, Field, IconButton, IconButtonVariant, Kit, Loader, Placement,
-    Popover, RollingText, ScrollBar, SegmentedControl, Slider,
+    DescriptionList, Divider, Field, IconButton, IconButtonVariant, Kit, ListRow, Loader,
+    Placement, Popover, RollingText, ScrollBar, SegmentedControl, Slider,
 };
 use santhra_models::{entry, speech_language};
 use santhra_runtime::RecognitionPreset;
@@ -32,61 +32,74 @@ pub fn captions_body(
     compact_dock: bool,
     dark: bool,
 ) -> El {
-    let snapshot = shared.snapshot.lock().unwrap().clone();
+    let snapshot = shared.snapshot();
     let running = s.session.is_some();
     let model_ok = shared.model_ok.load(Ordering::Relaxed);
     let pad_x = if narrow { 16.0 } else { 32.0 };
+    let font_key = {
+        let font = shared.font.lock().unwrap();
+        (font.family, font.size.to_bits())
+    };
+    let mode_key = caption_mode_index(settings.caption_mode);
 
     let stage = if snapshot.finals.is_empty() && snapshot.partial.is_empty() {
         empty_stage(s, settings, kit, running, model_ok, dark)
     } else {
         let mut lines = col()
+            .key("caption-lines")
             .w_full()
             .max_w(780.0)
             .gap(16.0)
             .px(pad_x)
             .pt(28.0)
-            .pb(28.0);
+            .pb(28.0)
+            .growth(GrowthSpec::default());
         for line in &snapshot.finals {
-            lines = lines.child(caption_line(
-                CaptionContent {
-                    text: &line.text,
-                    translated: line.translated_text.as_deref(),
-                    status: line.translation_status,
-                    mode: settings.caption_mode,
-                    italic: false,
-                    start_ms: Some(line.start_ms),
-                },
-                shared,
-                settings,
-                narrow,
+            let status_key = translation_status_key(line.translation_status);
+            let version = (
                 dark,
-                kit,
-            ));
+                narrow,
+                settings.translation_enabled,
+                mode_key,
+                font_key,
+                line.start_ms,
+                status_key,
+                line.text.as_str(),
+                line.translated_text.as_deref(),
+            );
+            let line_id = line.id;
+            lines = lines.child(
+                rune::memo(format!("cap-{line_id}"), version, || {
+                    caption_line(
+                        CaptionContent {
+                            key_prefix: Some(line_id),
+                            text: &line.text,
+                            translated: line.translated_text.as_deref(),
+                            status: line.translation_status,
+                            mode: settings.caption_mode,
+                            italic: false,
+                            start_ms: Some(line.start_ms),
+                        },
+                        shared,
+                        settings,
+                        narrow,
+                        dark,
+                        kit,
+                    )
+                })
+                .key(format!("cap-{line_id}")),
+            );
         }
         if settings.show_partial && !snapshot.partial.is_empty() {
-            let partial_status = if snapshot.partial_translation.is_some() {
-                TranslationStatus::Completed
-            } else if settings.translation_enabled {
-                TranslationStatus::Pending
-            } else {
-                TranslationStatus::NotRequested
-            };
-            lines = lines.child(caption_line(
-                CaptionContent {
-                    text: &snapshot.partial,
-                    translated: snapshot.partial_translation.as_deref(),
-                    status: partial_status,
-                    mode: settings.caption_mode,
-                    italic: true,
-                    start_ms: None,
-                },
-                shared,
-                settings,
-                narrow,
-                dark,
-                kit,
-            ));
+            lines = lines.child(
+                col()
+                    .key("caption-partial")
+                    .w_full()
+                    .min_w(0.0)
+                    .streaming(true)
+                    .adaptive_stream(12.0)
+                    .retained(&s.captions_region, build_partial_caption),
+            );
         }
 
         col()
@@ -261,7 +274,7 @@ fn transport_dock(
     dark: bool,
 ) -> El {
     let source_label = active_source_label(settings);
-    let targets = shared.targets.lock().unwrap().clone().unwrap_or_default();
+    let targets = shared.targets();
 
     let mut source_list = col().w(260.0).gap(2.0).padding(4.0);
     let current_target = settings.target.as_deref();
@@ -271,10 +284,12 @@ fn transport_dock(
         None,
         kit,
     ));
-    for src in &targets {
-        let key = src.source.key();
-        let active = current_target.is_some() && current_target == key.as_deref();
-        source_list = source_list.child(source_option_row(src.label.clone(), active, key, kit));
+    if let Some(targets) = targets.as_deref() {
+        for src in targets {
+            let key = src.source.key();
+            let active = current_target.is_some() && current_target == key.as_deref();
+            source_list = source_list.child(source_option_row(src.label.clone(), active, key, kit));
+        }
     }
 
     let source_trigger = Button::new(source_label.clone())
@@ -325,47 +340,29 @@ fn transport_dock(
             .map(|start| start.elapsed().as_secs())
             .unwrap_or(0);
         let clock = format!("{:02}:{:02}", secs / 60, secs % 60);
-        row()
-            .gap(6.0)
-            .center_y()
-            .px(8.0)
-            .py(4.0)
-            .radius(999.0)
-            .fill(theme::live_accent(dark).alpha(0.12))
-            .child(
+        Badge::new("")
+            .colors(theme::live_accent(dark).alpha(0.12), kit.c.text_base, None)
+            .leading(
                 el().size(6.0, 6.0)
                     .radius(3.0)
-                    .fill(theme::live_accent(dark)),
+                    .fill(theme::live_accent(dark))
+                    .a11y_hidden(),
             )
-            .child(
+            .trailing(
                 RollingText::new("live-elapsed", clock)
                     .font(kit.ty.mono)
                     .color(kit.c.text_base)
                     .duration(0.32)
                     .build(kit),
             )
+            .build(kit)
     } else {
         el()
     };
 
     let has_text = !snapshot.finals.is_empty() || !snapshot.partial.is_empty();
     let copy_btn = if has_text {
-        let mut lines: Vec<String> = snapshot
-            .finals
-            .iter()
-            .map(|l| format!("[{}] {}", format_mmss(l.start_ms), l.text))
-            .collect();
-        if !snapshot.partial.is_empty() {
-            lines.push(snapshot.partial.clone());
-        }
-        CopyButton::new(lines.join("\n"))
-            .bind(&s.copy_captions_state, |s: &mut State| {
-                &mut s.copy_captions_state
-            })
-            .label(crate::i18n::t!("copy_all"))
-            .copied_label(crate::i18n::t!("copied"))
-            .help(crate::i18n::t!("copy_all"))
-            .build(kit)
+        s.copy_region.view("dock-copy", build_dock_copy_button)
     } else {
         el()
     };
@@ -444,21 +441,20 @@ fn transport_dock(
 }
 
 fn source_option_row(label: String, active: bool, target: Option<String>, kit: &Kit) -> El {
-    let mut btn = Button::new(label)
-        .variant(if active {
-            ButtonVariant::Neutral
-        } else {
-            ButtonVariant::Ghost
-        })
-        .control_size(ControlSize::Regular)
+    let leading = if active {
+        icon(&rune_kit::glyphs::CHECK_SMALL, 12.0).color(kit.c.icon_base)
+    } else {
+        el().size(12.0, 12.0)
+    };
+    ListRow::new(label)
+        .control_size(ControlSize::Small)
+        .selected(active)
+        .leading(leading)
         .on_press(move |s: &mut State| {
             set_source(s, target.clone());
             s.source_popover_open = false;
-        });
-    if active {
-        btn = btn.icon(&rune_kit::glyphs::CHECK_SMALL);
-    }
-    btn.build(kit).w_full()
+        })
+        .build(kit)
 }
 
 pub fn live_inspector(
@@ -469,9 +465,9 @@ pub fn live_inspector(
     overlays: &mut Vec<El>,
     dark: bool,
 ) -> El {
-    let targets = shared.targets.lock().unwrap().clone().unwrap_or_default();
+    let targets = shared.targets();
     let loading = shared.sources_loading.load(Ordering::Relaxed);
-    let snapshot = shared.snapshot.lock().unwrap().clone();
+    let snapshot = shared.snapshot();
     let caps = shared.overlay_status.lock().unwrap().capabilities;
     let click_through_ok = caps.is_none_or(|c| c.click_through != OverlaySupport::Unsupported);
 
@@ -479,11 +475,13 @@ pub fn live_inspector(
         "default",
         crate::i18n::t!("default_sink"),
     )];
-    for source in &targets {
-        source_options.push(ComboboxOption::new(
-            source.source.key().unwrap_or_else(|| "default".into()),
-            source.label.clone(),
-        ));
+    if let Some(targets) = targets.as_deref() {
+        for source in targets {
+            source_options.push(ComboboxOption::new(
+                source.source.key().unwrap_or_else(|| "default".into()),
+                source.label.clone(),
+            ));
+        }
     }
     if let Some(current) = settings.target.as_deref()
         && !source_options.iter().any(|o| o.id == current)
@@ -741,16 +739,103 @@ fn active_source_label(settings: &Settings) -> String {
     match settings.target.as_deref() {
         None => crate::i18n::t!("default_sink").to_owned(),
         Some(key) => {
-            let targets = Shared::get().targets.lock().unwrap().clone();
+            let targets = Shared::get().targets();
             targets
                 .and_then(|list| {
-                    list.into_iter()
+                    list.iter()
                         .find(|src| src.source.key().as_deref() == Some(key))
-                        .map(|src| src.label)
+                        .map(|src| src.label.clone())
                 })
                 .unwrap_or_else(|| key.to_owned())
         }
     }
+}
+
+fn translation_status_key(status: TranslationStatus) -> u8 {
+    match status {
+        TranslationStatus::NotRequested => 0,
+        TranslationStatus::Pending => 1,
+        TranslationStatus::Completed => 2,
+        TranslationStatus::Failed => 3,
+    }
+}
+
+fn cached_transcript_text(
+    s: &State,
+    shared: &Shared,
+    snapshot: &santhra_transcript::CaptionSnapshot,
+) -> String {
+    let rev = shared.snapshot_revision();
+    let mut cache = s.captions_text_cache.lock().unwrap();
+    if cache.0 == rev {
+        return cache.1.clone();
+    }
+    let mut lines: Vec<String> = snapshot
+        .finals
+        .iter()
+        .map(|l| format!("[{}] {}", format_mmss(l.start_ms), l.text))
+        .collect();
+    if !snapshot.partial.is_empty() {
+        lines.push(snapshot.partial.clone());
+    }
+    let joined = lines.join("\n");
+    *cache = (rev, joined.clone());
+    joined
+}
+
+fn build_dock_copy_button(s: &State, cx: &mut Cx<State>) -> El {
+    let shared = Shared::get();
+    let settings = shared.settings();
+    let dark = theme::resolve_dark(settings.ui_theme, cx.system_dark());
+    let kit = theme::kit(dark);
+    let snapshot = shared.snapshot();
+    let text = cached_transcript_text(s, shared, &snapshot);
+    CopyButton::new(text)
+        .bind(&s.copy_captions_state, |s: &mut State| {
+            &mut s.copy_captions_state
+        })
+        .label(crate::i18n::t!("copy_all"))
+        .copied_label(crate::i18n::t!("copied"))
+        .help(crate::i18n::t!("copy_all"))
+        .build(kit)
+}
+
+fn build_partial_caption(_: &State, cx: &mut Cx<State>) -> El {
+    let shared = Shared::get();
+    let settings = shared.settings();
+    if !settings.show_partial {
+        return el();
+    }
+    let snapshot = shared.snapshot();
+    if snapshot.partial.is_empty() {
+        return el();
+    }
+    let dark = theme::resolve_dark(settings.ui_theme, cx.system_dark());
+    let kit = theme::kit(dark);
+    let narrow = cx.layout_with("split", |r| r[2] < 760.0).unwrap_or(false);
+    let partial_status = if snapshot.partial_translation.is_some() {
+        TranslationStatus::Completed
+    } else if settings.translation_enabled {
+        TranslationStatus::Pending
+    } else {
+        TranslationStatus::NotRequested
+    };
+    caption_line(
+        CaptionContent {
+            key_prefix: None,
+            text: &snapshot.partial,
+            translated: snapshot.partial_translation.as_deref(),
+            status: partial_status,
+            mode: settings.caption_mode,
+            italic: true,
+            start_ms: None,
+        },
+        shared,
+        &settings,
+        narrow,
+        dark,
+        kit,
+    )
 }
 
 fn translation_badge(status: TranslationStatus, kit: &Kit) -> Option<El> {
@@ -763,6 +848,7 @@ fn translation_badge(status: TranslationStatus, kit: &Kit) -> Option<El> {
 }
 
 struct CaptionContent<'a> {
+    key_prefix: Option<u64>,
     text: &'a str,
     translated: Option<&'a str>,
     status: TranslationStatus,
@@ -794,8 +880,19 @@ fn caption_line(
     } else {
         kit.c.text_base
     };
+    let text_key = match content.key_prefix {
+        Some(id) => format!("cap-text-{id}"),
+        None => "cap-text-partial".to_owned(),
+    };
+    let trans_key = match content.key_prefix {
+        Some(id) => format!("cap-tr-{id}"),
+        None => "cap-tr-partial".to_owned(),
+    };
 
     let original = text(content.text.to_owned())
+        .key(text_key.clone())
+        .selectable(true)
+        .freeze_while_selected(true)
         .wrap_anywhere()
         .shrink()
         .grow(1.0)
@@ -835,6 +932,9 @@ fn caption_line(
                     .gap(4.0)
                     .child(
                         text(content.text.to_owned())
+                            .key(text_key)
+                            .selectable(true)
+                            .freeze_while_selected(true)
                             .wrap_anywhere()
                             .shrink()
                             .grow(1.0)
@@ -844,6 +944,9 @@ fn caption_line(
                     )
                     .child(
                         text(translated.to_owned())
+                            .key(trans_key)
+                            .selectable(true)
+                            .freeze_while_selected(true)
                             .wrap_anywhere()
                             .shrink()
                             .grow(1.0)
@@ -853,6 +956,9 @@ fn caption_line(
                     )
             }
             Some(translated) => text(translated.to_owned())
+                .key(trans_key)
+                .selectable(true)
+                .freeze_while_selected(true)
                 .wrap_anywhere()
                 .shrink()
                 .grow(1.0)

@@ -37,6 +37,8 @@ fn main() {
     let mut main_app = App::new(main_spec())
         .color_scheme(settings.ui_theme.to_color_scheme())
         .keep_running()
+        .release_gpu_when_closed()
+        .virtual_row_cold_budget(2 << 20, 1024)
         .on_window(|window| {
             let shared = Shared::get();
             *shared.main_window.lock().unwrap() = Some(window.clone());

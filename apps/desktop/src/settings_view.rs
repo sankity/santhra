@@ -76,7 +76,7 @@ pub(crate) fn recognition_body(
 ) -> El {
     let shared = Shared::get();
     let (targets, notices, loading) = {
-        let targets = shared.targets.lock().unwrap().clone();
+        let targets = shared.targets();
         let notices = shared.source_notices.lock().unwrap().clone();
         let loading = shared
             .sources_loading
@@ -86,7 +86,7 @@ pub(crate) fn recognition_body(
     if targets.is_none() && !loading {
         crate::app::refresh_sources();
     }
-    let targets = targets.unwrap_or_default();
+    let targets = targets.as_deref().map(Vec::as_slice).unwrap_or(&[]);
     let shortcut_error = shared.shortcut_error.lock().unwrap().clone();
     let active = settings.model_id.as_deref().and_then(entry);
     let pending = s.pending_model.and_then(entry);
@@ -402,7 +402,7 @@ pub(crate) fn recognition_body(
         "default",
         crate::i18n::t!("default_sink"),
     )];
-    for source in &targets {
+    for source in targets {
         source_options.push(ComboboxOption::new(
             source.source.key().unwrap_or_else(|| "default".into()),
             source.label.clone(),
@@ -1070,18 +1070,31 @@ pub(crate) fn appearance_body(
         crate::i18n::t!("system_default"),
     )];
     if s.font_combo.is_open() {
-        for fam in rune::text::installed_families() {
-            if fam.name().starts_with('.') {
-                continue;
+        let locale = crate::i18n::I18N.locale();
+        let mut cache = s.font_families_cache.lock().unwrap();
+        let families = match cache.as_ref() {
+            Some((cached_locale, list)) if *cached_locale == locale => list,
+            _ => {
+                let mut built = Vec::new();
+                for fam in rune::text::installed_families() {
+                    if fam.name().starts_with('.') {
+                        continue;
+                    }
+                    let n = fam.weights().len();
+                    let detail = if n == 1 {
+                        crate::i18n::t!("font_weight_one").to_owned()
+                    } else {
+                        crate::i18n::tf!("font_weights", &[("count", &n)])
+                    };
+                    built.push((fam.name(), detail));
+                }
+                &cache.insert((locale, built)).1
             }
-            let n = fam.weights().len();
-            let detail = if n == 1 {
-                crate::i18n::t!("font_weight_one").to_owned()
-            } else {
-                crate::i18n::tf!("font_weights", &[("count", &n)])
-            };
-            let mut option = ComboboxOption::new(fam.name(), fam.name());
-            option.detail = detail;
+        };
+        font_options.reserve(families.len());
+        for (name, detail) in families {
+            let mut option = ComboboxOption::new(*name, *name);
+            option.detail = detail.clone();
             font_options.push(option);
         }
     }

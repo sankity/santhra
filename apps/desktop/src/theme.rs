@@ -1,7 +1,7 @@
 use std::sync::OnceLock;
 
-use rune::{Color, ColorScheme, El, Icon, col, el, row, spacer, text};
-use rune_kit::{Kit, PopupBackdrop, Switch};
+use rune::{Color, ColorScheme, El, Icon, col, row, spacer, text};
+use rune_kit::{ControlSize, Kit, ListRow, PopupBackdrop, Progress, Switch};
 use serde::{Deserialize, Serialize};
 
 pub const FONTS: &[&[u8]] = rune_theme_opencode::FONTS;
@@ -127,26 +127,17 @@ pub fn toggle_row<S: 'static>(
     on_toggle: impl Fn(&mut S) + 'static,
     kit: &Kit,
 ) -> El {
+    let label_owned = label.to_owned();
+    let body_font = kit.ty.body;
     let ink = if disabled {
         kit.c.text_faint
     } else {
         kit.c.text_base
     };
-    row()
-        .w_full()
-        .min_w(0.0)
-        .py(2.0)
-        .gap(12.0)
-        .center_y()
-        .child(
-            text(label)
-                .font(kit.ty.body)
-                .color(ink)
-                .grow(1.0)
-                .min_w(0.0)
-                .wrap(),
-        )
-        .child(
+    ListRow::new(label)
+        .control_size(ControlSize::Small)
+        .title_with(move |_, _| text(label_owned).font(body_font).color(ink).w_full().wrap())
+        .trailing(
             Switch::new(checked)
                 .label(label)
                 .hide_label()
@@ -154,6 +145,7 @@ pub fn toggle_row<S: 'static>(
                 .on_toggle(on_toggle)
                 .build(kit),
         )
+        .build(kit)
 }
 
 /// Full-width labeled slider with a crisp right-aligned tabular mono value readout.
@@ -178,7 +170,7 @@ pub fn labeled_slider(label: &str, value_display: String, slider: El, kit: &Kit)
         .child(slider)
 }
 
-/// Clean progress meter bar with explicit accent fill so low percentages stay legible.
+/// Clean progress meter bar backed by `rune_kit::Progress` with explicit accent fill.
 pub fn ram_meter(
     label: &str,
     value_display: String,
@@ -187,41 +179,19 @@ pub fn ram_meter(
     dark: bool,
     kit: &Kit,
 ) -> El {
-    let clamped = ratio.clamp(0.0, 1.0);
     let fill_color = if heavy {
         warn_accent(dark)
     } else {
         brand_accent(dark)
     };
-    let fill_grow = clamped.max(if clamped > 0.0 { 0.04 } else { 0.0 });
-    let rest_grow = (1.0 - fill_grow).max(0.0);
-    col()
-        .w_full()
-        .min_w(0.0)
-        .gap(6.0)
-        .child(
-            row()
-                .w_full()
-                .min_w(0.0)
-                .center_y()
-                .child(text(label).font(kit.ty.small).color(kit.c.text_muted))
-                .child(spacer())
-                .child(text(value_display).font(kit.ty.mono).color(if heavy {
-                    fill_color
-                } else {
-                    kit.c.text_muted
-                })),
-        )
-        .child(
-            row()
-                .w_full()
-                .h(6.0)
-                .radius(3.0)
-                .fill(kit.c.layer_03)
-                .clip_rounded(3.0)
-                .child(el().grow(fill_grow).h(6.0).radius(3.0).fill(fill_color))
-                .child(el().grow(rest_grow).h(6.0)),
-        )
+    Progress::new(Some(ratio.clamp(0.0, 1.0)))
+        .label(label)
+        .show_value()
+        .value_text(value_display)
+        .color(fill_color)
+        .track_color(kit.c.layer_03)
+        .height(6.0)
+        .build(kit)
 }
 
 /// Cohesive 16x16 minimal vector icon catalog (consistent 1.3px stroke, zero duplicates).

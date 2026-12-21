@@ -1,9 +1,9 @@
 use std::time::Duration;
 
 use rune::{
-    Align, Availability, Cx, DisplayTarget, Drag, El, KeyPolicy, OverlayCapabilities, OverlayInput,
-    OverlayOptions, OverlayPlacement, OverlaySpec, OverlaySupport, Phase, ScreenEdge, ScrollSpec,
-    TextHighlight, Tx, col, el, text,
+    Align, Availability, Cx, DisplayTarget, Drag, El, GrowthSpec, KeyPolicy, OverlayCapabilities,
+    OverlayInput, OverlayOptions, OverlayPlacement, OverlaySpec, OverlaySupport, Phase, ScreenEdge,
+    ScrollSpec, TextHighlight, Tx, col, el, text,
 };
 
 use crate::app::{Shared, State};
@@ -742,11 +742,33 @@ fn note_availability(_: &mut State, availability: Availability, _: &mut Tx) {
 pub fn view_overlay(_: &State, cx: &mut Cx<State>) -> El {
     let shared = Shared::get();
     let settings = shared.settings();
-    let snapshot = shared.snapshot.lock().unwrap().clone();
+    let snapshot = shared.snapshot();
     let translated_mode =
         settings.translation_enabled && settings.caption_mode != CaptionMode::Original;
+    let font_key = {
+        let font = shared.font.lock().unwrap();
+        (font.family, font.size.to_bits())
+    };
+    let style_key = (
+        settings.overlay_style == OverlayStyle::TextHighlight,
+        settings.max_lines,
+        match settings.overlay_shadow {
+            OverlayShadow::Off => 0u8,
+            OverlayShadow::Soft => 1,
+            OverlayShadow::Strong => 2,
+        },
+        settings.text_color.as_str(),
+        settings.highlight_color.as_str(),
+        settings.highlight_opacity.to_bits(),
+    );
 
-    let mut body = col().w_full().min_w(0.0).px(18.0).py(14.0).gap(6.0);
+    let mut body = col()
+        .w_full()
+        .min_w(0.0)
+        .px(18.0)
+        .py(14.0)
+        .gap(6.0)
+        .growth(GrowthSpec::default());
     let partial_shown = settings.show_partial && !snapshot.partial.is_empty();
     let finals = &snapshot.finals[final_range(
         settings.overlay_layout,
@@ -778,7 +800,14 @@ pub fn view_overlay(_: &State, cx: &mut Cx<State>) -> El {
             } else {
                 &line.text
             };
-            body = body.child(caption(content, shared, &settings, false));
+            let line_id = line.id;
+            let version = (font_key, style_key, content);
+            body = body.child(
+                rune::memo(format!("ov-cap-{line_id}"), version, || {
+                    caption(content, shared, &settings, false)
+                })
+                .key(format!("ov-cap-{line_id}")),
+            );
         }
         if partial_shown {
             let content = if translated_mode {
@@ -789,7 +818,12 @@ pub fn view_overlay(_: &State, cx: &mut Cx<State>) -> El {
             } else {
                 &snapshot.partial
             };
-            body = body.child(caption(content, shared, &settings, true));
+            body = body.child(
+                caption(content, shared, &settings, true)
+                    .key("ov-cap-partial")
+                    .streaming(true)
+                    .adaptive_stream(6.0),
+            );
         }
     }
 

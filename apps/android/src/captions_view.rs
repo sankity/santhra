@@ -1,7 +1,9 @@
 //! Live Captions tab: Material 3 Top App Bar, scrollable live transcript stage,
 //! floating Extended Record FAB, and Quick Display Options bottom sheet.
 
-use rune::{Color, Cx, El, ScrollSpec, TextStyle, Tx, col, el, icon, row, spacer, text};
+use rune::{
+    Color, Cx, El, GrowthSpec, ScrollSpec, TextStyle, Tx, col, el, icon, row, spacer, text,
+};
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, Callout, ControlSize, CopyButton, IconButton,
     IconButtonVariant, Kit, RollingText, Sheet, Slider, Spinner,
@@ -24,19 +26,18 @@ pub fn captions_screen(s: &State, safe_area: [f32; 4], dark: bool, kit: &Kit) ->
     // Status pill in Top App Bar
     let status_pill = if recording {
         let elapsed = s.elapsed_secs();
-        row()
-            .px(10.0)
-            .py(4.0)
-            .radius(999.0)
-            .center_y()
-            .gap(6.0)
-            .fill(theme::recording_accent(dark).alpha(if dark { 0.22 } else { 0.14 }))
-            .child(
+        Badge::new("")
+            .colors(
+                theme::recording_accent(dark).alpha(if dark { 0.22 } else { 0.14 }),
+                theme::recording_pill_fg(dark),
+                None,
+            )
+            .leading(
                 el().size(7.0, 7.0)
                     .radius(4.0)
                     .fill(theme::recording_accent(dark)),
             )
-            .child(
+            .trailing(
                 RollingText::new("elapsed-timer", format_mmss(elapsed))
                     .font(TextStyle {
                         size: 12.0,
@@ -46,45 +47,26 @@ pub fn captions_screen(s: &State, safe_area: [f32; 4], dark: bool, kit: &Kit) ->
                     .color(theme::recording_pill_fg(dark))
                     .build(kit),
             )
+            .a11y_children(true)
+            .build(kit)
     } else if transitioning {
-        row()
-            .px(10.0)
-            .py(4.0)
-            .radius(999.0)
-            .center_y()
-            .gap(6.0)
-            .fill(kit.c.layer_02)
-            .child(Spinner::new().size(12.0).build(kit))
-            .child(
-                text(match s.capture {
-                    CaptureState::Preparing => t(l, "preparing"),
-                    CaptureState::Stopping => t(l, "stopping"),
-                    _ => t(l, "starting"),
-                })
-                .font(kit.ty.small)
-                .color(kit.c.text_muted),
-            )
+        Badge::new(match s.capture {
+            CaptureState::Preparing => t(l, "preparing"),
+            CaptureState::Stopping => t(l, "stopping"),
+            _ => t(l, "starting"),
+        })
+        .colors(kit.c.layer_02, kit.c.text_muted, None)
+        .leading(Spinner::new().size(12.0).build(kit))
+        .build(kit)
     } else {
         theme::m3_pill_badge(t(l, "ready"), false, dark, kit)
     };
 
     // Trailing Top App Bar actions: Copy live text + Quick Display Options sheet
     let mut trailing = Vec::new();
-    let transcript_text = s.live_transcript_text();
-    if !transcript_text.is_empty() {
-        let copy_text = transcript_text.clone();
-        trailing.push(
-            CopyButton::new(copy_text)
-                .label(t(l, "copy"))
-                .icon_variant(IconButtonVariant::Ghost)
-                .control_size(ControlSize::Large)
-                .on_copy(|s: &mut State, _tx: &mut Tx| {
-                    let l = lang(s);
-                    s.push_toast(t(l, "copied"), None, false);
-                })
-                .build(kit)
-                .key("captions-copy"),
-        );
+    let has_text = !s.finals.is_empty() || !s.partial.is_empty();
+    if has_text {
+        trailing.push(s.copy_region.view("captions-copy", build_copy_button));
     }
     trailing.push(
         IconButton::new(&icons::OVERLAY_PIP)
@@ -129,7 +111,7 @@ pub fn captions_screen(s: &State, safe_area: [f32; 4], dark: bool, kit: &Kit) ->
 
     // Contextual alert callouts (missing model / permission denied / runtime error)
     let mut banners = Vec::new();
-    if !core::active_model_installed(&s.settings) {
+    if !s.active_model_installed {
         banners.push(
             Callout::warning()
                 .title(t(l, "model_missing_title"))
@@ -154,7 +136,6 @@ pub fn captions_screen(s: &State, safe_area: [f32; 4], dark: bool, kit: &Kit) ->
     }
 
     // Main caption stage
-    let has_text = !s.finals.is_empty() || !s.partial.is_empty();
     let stage = if !has_text {
         let empty = if recording {
             theme::empty_state(
@@ -194,6 +175,7 @@ pub fn captions_screen(s: &State, safe_area: [f32; 4], dark: bool, kit: &Kit) ->
         stage_col.child(empty)
     } else {
         let font_size = s.settings.caption_font_size.clamp(14.0, 32.0);
+        let font_bits = font_size.to_bits();
         let caption_font = TextStyle {
             size: font_size,
             weight: 450.0,
@@ -207,15 +189,19 @@ pub fn captions_screen(s: &State, safe_area: [f32; 4], dark: bool, kit: &Kit) ->
             line_height: (trans_size * 1.42).round(),
             ..kit.ty.ui
         };
+        let show_timestamps = s.settings.show_timestamps;
 
         let mut list = col()
+            .key("caption-lines")
             .w_full()
             .min_w(0.0)
             .pl(16.0 + safe_left)
             .pr(16.0 + safe_right)
             .pt(14.0)
             .pb(100.0)
-            .gap(14.0);
+            .gap(14.0)
+            .growth(GrowthSpec::default())
+            .freeze_while_selected(true);
 
         for b in banners {
             list = list.child(b);
@@ -232,70 +218,33 @@ pub fn captions_screen(s: &State, safe_area: [f32; 4], dark: bool, kit: &Kit) ->
         }
 
         for line in &s.finals {
-            let mut block = col().w_full().min_w(0.0).gap(4.0);
-            if s.settings.show_timestamps {
-                block = block.child(
-                    text(format_mmss(line.start_ms / 1000))
-                        .font(TextStyle {
-                            size: 11.0,
-                            weight: 500.0,
-                            ..kit.ty.mono
-                        })
-                        .color(kit.c.text_muted),
-                );
-            }
-            block = block.child(
-                text(line.text.clone())
-                    .font(caption_font)
-                    .color(kit.c.text_base)
-                    .wrap_anywhere(),
+            let line_id = line.id;
+            let version = (
+                dark,
+                show_timestamps,
+                font_bits,
+                line.start_ms,
+                line.text.as_str(),
+                line.translated_text.as_deref(),
             );
-            if let Some(translated) = &line.translated_text {
-                block = block.child(
-                    text(translated.clone())
-                        .font(trans_font)
-                        .color(kit.c.text_muted)
-                        .wrap_anywhere(),
-                );
-            }
-            list = list.child(block);
+            list = list.child(
+                rune::memo(format!("cap-{line_id}"), version, || {
+                    build_final_line(line, caption_font, trans_font, show_timestamps, kit)
+                })
+                .key(format!("cap-{line_id}")),
+            );
         }
 
         if !s.partial.is_empty() {
-            let mut partial_copy = col().grow(1.0).min_w(0.0).gap(4.0).child(
-                text(s.partial.clone())
-                    .font(TextStyle {
-                        weight: 500.0,
-                        ..caption_font
-                    })
-                    .color(kit.c.text_base)
-                    .wrap_anywhere(),
+            list = list.child(
+                col()
+                    .key("caption-partial")
+                    .w_full()
+                    .min_w(0.0)
+                    .streaming(true)
+                    .adaptive_stream(12.0)
+                    .retained(&s.captions_region, build_partial_caption),
             );
-            if let Some(translation) = &s.partial_translation {
-                partial_copy = partial_copy.child(
-                    text(translation.clone())
-                        .font(trans_font)
-                        .color(kit.c.text_muted)
-                        .wrap_anywhere(),
-                );
-            }
-            let partial_card = row()
-                .w_full()
-                .min_w(0.0)
-                .padding(12.0)
-                .gap(10.0)
-                .radius(14.0)
-                .fill(kit.c.layer_01)
-                .border(1.0, theme::brand_accent(dark).alpha(0.32))
-                .child(
-                    el().w(3.0)
-                        .h_full()
-                        .min_h(22.0)
-                        .radius(2.0)
-                        .fill(theme::brand_accent(dark)),
-                )
-                .child(partial_copy);
-            list = list.child(partial_card);
         }
 
         col()
@@ -320,6 +269,118 @@ pub fn captions_screen(s: &State, safe_area: [f32; 4], dark: bool, kit: &Kit) ->
         .min_h(0.0)
         .child(top_bar)
         .child(body)
+}
+
+fn build_final_line(
+    line: &santhra_transcript::CaptionLine,
+    caption_font: TextStyle,
+    trans_font: TextStyle,
+    show_timestamps: bool,
+    kit: &Kit,
+) -> El {
+    let mut block = col().w_full().min_w(0.0).gap(4.0);
+    if show_timestamps {
+        block = block.child(
+            text(format_mmss(line.start_ms / 1000))
+                .font(TextStyle {
+                    size: 11.0,
+                    weight: 500.0,
+                    ..kit.ty.mono
+                })
+                .color(kit.c.text_muted),
+        );
+    }
+    block = block.child(
+        text(line.text.clone())
+            .font(caption_font)
+            .color(kit.c.text_base)
+            .wrap_anywhere()
+            .freeze_while_selected(true),
+    );
+    if let Some(translated) = &line.translated_text {
+        block = block.child(
+            text(translated.clone())
+                .font(trans_font)
+                .color(kit.c.text_muted)
+                .wrap_anywhere()
+                .freeze_while_selected(true),
+        );
+    }
+    block
+}
+
+fn build_partial_caption(s: &State, cx: &mut Cx<State>) -> El {
+    if s.partial.is_empty() {
+        return el();
+    }
+    let dark = theme::resolve_dark(s.settings.ui_theme, cx.system_dark());
+    let kit = theme::kit(dark);
+    let font_size = s.settings.caption_font_size.clamp(14.0, 32.0);
+    let caption_font = TextStyle {
+        size: font_size,
+        weight: 500.0,
+        line_height: (font_size * 1.42).round(),
+        ..kit.ty.ui
+    };
+    let trans_size = (font_size * 0.85).clamp(13.0, 26.0);
+    let trans_font = TextStyle {
+        size: trans_size,
+        weight: 400.0,
+        line_height: (trans_size * 1.42).round(),
+        ..kit.ty.ui
+    };
+
+    let mut partial_copy = col().grow(1.0).min_w(0.0).gap(4.0).child(
+        text(s.partial.clone())
+            .font(caption_font)
+            .color(kit.c.text_base)
+            .wrap_anywhere()
+            .freeze_while_selected(true),
+    );
+    if let Some(translation) = &s.partial_translation {
+        partial_copy = partial_copy.child(
+            text(translation.clone())
+                .font(trans_font)
+                .color(kit.c.text_muted)
+                .wrap_anywhere()
+                .freeze_while_selected(true),
+        );
+    }
+    row()
+        .w_full()
+        .min_w(0.0)
+        .padding(12.0)
+        .gap(10.0)
+        .radius(14.0)
+        .fill(kit.c.layer_01)
+        .border(1.0, theme::brand_accent(dark).alpha(0.32))
+        .child(
+            el().w(3.0)
+                .h_full()
+                .min_h(22.0)
+                .radius(2.0)
+                .fill(theme::brand_accent(dark)),
+        )
+        .child(partial_copy)
+}
+
+fn build_copy_button(s: &State, cx: &mut Cx<State>) -> El {
+    let dark = theme::resolve_dark(s.settings.ui_theme, cx.system_dark());
+    let kit = theme::kit(dark);
+    let l = lang(s);
+    let copy_text = s.live_transcript_text();
+    if copy_text.is_empty() {
+        return el();
+    }
+    CopyButton::new(copy_text)
+        .label(t(l, "copy"))
+        .icon_variant(IconButtonVariant::Ghost)
+        .control_size(ControlSize::Large)
+        .on_copy(|s: &mut State, _tx: &mut Tx| {
+            let l = lang(s);
+            s.push_toast(t(l, "copied"), None, false);
+        })
+        .build(kit)
 }
 
 fn record_fab(s: &State, dark: bool, kit: &Kit) -> El {

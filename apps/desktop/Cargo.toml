@@ -16,17 +16,20 @@ path = "src/main.rs"
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 toml = "1"
-rune = { git = "https://github.com/anomalyco/rune", rev = "89c91cda6bd59ccaf5dc0c180d8d08222ed9cef9", features = ["native-file-dialog"] }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "89c91cda6bd59ccaf5dc0c180d8d08222ed9cef9" }
-rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "89c91cda6bd59ccaf5dc0c180d8d08222ed9cef9" }
-rune-notify = { git = "https://github.com/anomalyco/rune", rev = "89c91cda6bd59ccaf5dc0c180d8d08222ed9cef9" }
-rune-i18n = { git = "https://github.com/anomalyco/rune", rev = "89c91cda6bd59ccaf5dc0c180d8d08222ed9cef9" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "08f15c0c1bf45270bcf08782ac8f9238bb29493b", default-features = false, features = ["full-runtime", "desktop-shell", "native-file-dialog", "accessibility", "retained-paint", "partial-damage", "cpu-boot", "layer-effects", "text-full", "aat", "autohint", "tt-hinting", "icons", "svg", "text-edit", "virtual-list", "x11", "wayland-csd-frame", "wayland-csd-title", "macos-standard-menus", "metal-backend", "metal-wgsl-compiler", "wgsl-compiler"] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "08f15c0c1bf45270bcf08782ac8f9238bb29493b", default-features = false, features = ["menu", "shell-layout", "extra-widgets"] }
+rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "08f15c0c1bf45270bcf08782ac8f9238bb29493b", features = ["slim-web-icons"] }
+rune-notify = { git = "https://github.com/anomalyco/rune", rev = "08f15c0c1bf45270bcf08782ac8f9238bb29493b" }
+rune-i18n = { git = "https://github.com/anomalyco/rune", rev = "08f15c0c1bf45270bcf08782ac8f9238bb29493b" }
 santhra-runtime = { path = "../../crates/santhra-runtime" }
 santhra-models = { path = "../../crates/santhra-models" }
 santhra-transcript = { path = "../../crates/santhra-transcript" }
 
+[dev-dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "08f15c0c1bf45270bcf08782ac8f9238bb29493b", default-features = false, features = ["headless"] }
+
 [build-dependencies]
-rune-i18n = { git = "https://github.com/anomalyco/rune", rev = "89c91cda6bd59ccaf5dc0c180d8d08222ed9cef9", features = ["codegen"] }
+rune-i18n = { git = "https://github.com/anomalyco/rune", rev = "08f15c0c1bf45270bcf08782ac8f9238bb29493b", default-features = false, features = ["codegen"] }
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"

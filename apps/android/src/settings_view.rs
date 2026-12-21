@@ -1,15 +1,15 @@
 //! Settings tab: grouped Material 3 cards for Appearance, Language & Recognition,
 //! and a Collapsible System & Diagnostics panel with DescriptionList and Engine Test.
 
-use rune::{Color, El, ScrollSpec, TextHighlight, TextStyle, col, el, icon, row, spacer, text};
+use rune::{Color, El, ScrollSpec, TextHighlight, TextStyle, col, el, row, spacer, text};
 use rune_kit::{
     Button, ButtonVariant, Callout, Collapsible, ControlSize, DescriptionList,
-    DescriptionListLayout, Kit, Slider, Spinner,
+    DescriptionListLayout, Kit, ListRow, Slider, Spinner,
 };
 
 use crate::core::{self, OVERLAY_HIGHLIGHT_SWATCHES, OverlayBackdrop, UiTheme};
 use crate::strings::t;
-use crate::theme::{self, icons};
+use crate::theme;
 use crate::{Screen, State, lang};
 
 pub fn settings_screen(s: &State, safe_area: [f32; 4], dark: bool, kit: &Kit) -> El {
@@ -434,38 +434,12 @@ pub fn settings_screen(s: &State, safe_area: [f32; 4], dark: bool, kit: &Kit) ->
     let active_model_label = santhra_models::entry(&s.settings.model_id)
         .map(|entry| entry.label)
         .unwrap_or(&s.settings.model_id);
-    let model_installed = core::active_model_installed(&s.settings);
+    let model_installed = s.active_model_installed;
 
-    let active_model_row = row()
+    let active_model_row = ListRow::new(t(l, "active_model"))
         .key("settings-manage-model")
-        .role("button")
-        .label(t(l, "active_model"))
-        .focusable(true)
-        .hit()
-        .w_full()
-        .min_h(52.0)
-        .py(6.0)
-        .gap(10.0)
-        .center_y()
-        .on_press(|s: &mut State| s.select_screen(Screen::Models))
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(2.0)
-                .child(
-                    text(t(l, "active_model"))
-                        .font(kit.ty.ui_medium)
-                        .color(kit.c.text_base),
-                )
-                .child(
-                    text(active_model_label.to_owned())
-                        .font(kit.ty.small)
-                        .color(kit.c.text_muted)
-                        .truncate(),
-                ),
-        )
-        .child(theme::m3_pill_badge(
+        .description(active_model_label.to_owned())
+        .trailing_accessory(theme::m3_pill_badge(
             if model_installed {
                 t(l, "installed")
             } else {
@@ -475,7 +449,10 @@ pub fn settings_screen(s: &State, safe_area: [f32; 4], dark: bool, kit: &Kit) ->
             dark,
             kit,
         ))
-        .child(icon(&icons::CHEVRON_RIGHT, 16.0).color(kit.c.text_muted));
+        .chevron()
+        .control_size(ControlSize::Large)
+        .on_press(|s: &mut State| s.select_screen(Screen::Models))
+        .build(kit);
 
     let mut rec_body = col()
         .w_full()
@@ -542,7 +519,7 @@ pub fn settings_screen(s: &State, safe_area: [f32; 4], dark: bool, kit: &Kit) ->
             kit,
         ));
 
-    if s.settings.translation_enabled && !core::translation_model_installed(&s.settings) {
+    if s.settings.translation_enabled && !s.translation_model_installed {
         rec_body = rec_body.child(
             Callout::info()
                 .description(t(l, "translation_missing_hint"))
@@ -573,20 +550,16 @@ pub fn settings_screen(s: &State, safe_area: [f32; 4], dark: bool, kit: &Kit) ->
     }
 
     let engine_btn = if s.busy {
-        row()
+        Button::new(t(l, "running"))
+            .variant(ButtonVariant::Loading)
+            .control_size(ControlSize::Large)
+            .leading(Spinner::new().size(16.0).build(kit))
+            .disabled(true)
+            .build(kit)
             .key("run-engine-test")
             .w_full()
             .h(48.0)
-            .radius(12.0)
-            .fill(kit.c.layer_02)
-            .center()
-            .gap(8.0)
-            .child(Spinner::new().size(16.0).build(kit))
-            .child(
-                text(t(l, "running"))
-                    .font(kit.ty.ui_medium)
-                    .color(kit.c.text_muted),
-            )
+            .radius(14.0)
     } else {
         theme::m3_tonal_button(
             "run-engine-test",

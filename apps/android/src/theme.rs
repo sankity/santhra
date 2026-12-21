@@ -1,8 +1,13 @@
 //! Modern Material 3 + Minimalist Professional design system for Santhra Android,
 //! built on `rune-theme-opencode` tokens and official `rune-kit` primitives.
 
-use rune::{Color, El, Icon, TextStyle, col, el, icon, row, spacer, text};
-use rune_kit::{ControlSize, Kit, PopupBackdrop, Switch};
+use std::sync::OnceLock;
+
+use rune::{Color, El, Icon, TextStyle, col, el, icon, row, text};
+use rune_kit::{
+    Badge, Button, ButtonVariant, Card, ControlSize, Divider, Kit, ListRow, PopupBackdrop,
+    Progress, SegmentedControl, Switch, Toolbar,
+};
 
 use crate::core::{DeviceMemory, UiTheme};
 use crate::strings::{Lang, t};
@@ -24,11 +29,17 @@ pub fn resolve_dark(theme: UiTheme, system_dark: bool) -> bool {
     }
 }
 
-/// Builds Santhra Android's `Kit` anchored on `rune-theme-opencode`'s WCAG-calibrated palette.
-pub fn kit(dark: bool) -> Kit {
-    let mut k = rune_theme_opencode::kit(dark).clone();
-    k.metrics.popup_backdrop = Some(PopupBackdrop::frosted(18.0, if dark { 0.88 } else { 0.94 }));
-    k
+/// Returns Santhra Android's cached `Kit` anchored on `rune-theme-opencode`'s WCAG-calibrated palette.
+pub fn kit(dark: bool) -> &'static Kit {
+    static DARK: OnceLock<Kit> = OnceLock::new();
+    static LIGHT: OnceLock<Kit> = OnceLock::new();
+    let slot = if dark { &DARK } else { &LIGHT };
+    slot.get_or_init(|| {
+        let mut k = rune_theme_opencode::kit(dark).clone();
+        k.metrics.popup_backdrop =
+            Some(PopupBackdrop::frosted(18.0, if dark { 0.88 } else { 0.94 }));
+        k
+    })
 }
 
 /// Primary brand accent (Material 3 primary / cobalt).
@@ -64,7 +75,7 @@ pub fn recording_pill_fg(dark: bool) -> Color {
     rune::color::hex(if dark { "#FCA5A5" } else { "#B91C1C" }).unwrap_or(Color::WHITE)
 }
 
-/// Material 3 filled primary button (`48dp` height, rounded 14dp, flat brand cobalt).
+/// Material 3 filled primary button (`48dp` height, flat brand cobalt) built on `rune_kit::Button`.
 pub fn m3_filled_button<S: 'static>(
     key: impl Into<String>,
     label: &str,
@@ -74,48 +85,38 @@ pub fn m3_filled_button<S: 'static>(
     dark: bool,
     kit: &Kit,
 ) -> El {
-    let mut btn = row()
-        .key(key.into())
-        .role("button")
-        .label(label.to_owned())
-        .focusable(!disabled)
-        .hit()
-        .w_full()
-        .h(48.0)
-        .px(18.0)
-        .gap(8.0)
-        .center()
-        .radius(14.0)
-        .fill(if disabled {
-            kit.c.layer_02
-        } else {
-            brand_accent(dark)
-        });
+    let fill = if disabled {
+        kit.c.layer_02
+    } else {
+        brand_accent(dark)
+    };
     let fg = if disabled {
         kit.c.text_muted
     } else {
         Color::WHITE
     };
+    let mut btn = Button::new(label.to_owned())
+        .variant(ButtonVariant::Contrast)
+        .control_size(ControlSize::Large)
+        .disabled(disabled)
+        .skin_with(move |s| {
+            s.fill(fill)
+                .sheen(None)
+                .shadows(Vec::new())
+                .ring(None)
+                .ink(fg)
+                .icon(fg)
+        });
     if let Some(ic) = leading {
-        btn = btn.child(icon(ic, 16.0).color(fg));
+        btn = btn.leading(icon(ic, 16.0).color(fg));
     }
-    btn = btn.child(
-        text(label.to_owned())
-            .font(TextStyle {
-                size: 14.5,
-                weight: 600.0,
-                line_height: 18.0,
-                ..kit.ty.ui
-            })
-            .color(fg),
-    );
     if !disabled {
         btn = btn.on_press(on_press);
     }
-    btn
+    btn.build(kit).key(key.into()).w_full().h(48.0).radius(14.0)
 }
 
-/// Material 3 tonal button (`48dp` height, soft brand tonal container + high-contrast ink).
+/// Material 3 tonal button (`48dp` height, soft brand tonal container + high-contrast ink) built on `rune_kit::Button`.
 pub fn m3_tonal_button<S: 'static>(
     key: impl Into<String>,
     label: &str,
@@ -125,7 +126,7 @@ pub fn m3_tonal_button<S: 'static>(
     dark: bool,
     kit: &Kit,
 ) -> El {
-    let bg = if disabled {
+    let fill = if disabled {
         kit.c.layer_02
     } else {
         tonal_container(dark)
@@ -135,72 +136,46 @@ pub fn m3_tonal_button<S: 'static>(
     } else {
         on_tonal_container(dark)
     };
-    let mut btn = row()
-        .key(key.into())
-        .role("button")
-        .label(label.to_owned())
-        .focusable(!disabled)
-        .hit()
-        .w_full()
-        .h(48.0)
-        .px(16.0)
-        .gap(8.0)
-        .center()
-        .radius(14.0)
-        .fill(bg)
-        .border(
-            1.0,
-            if disabled {
-                kit.c.border_muted
-            } else {
-                brand_accent(dark).alpha(if dark { 0.30 } else { 0.20 })
-            },
-        );
+    let border = if disabled {
+        kit.c.border_muted
+    } else {
+        brand_accent(dark).alpha(if dark { 0.30 } else { 0.20 })
+    };
+    let mut btn = Button::new(label.to_owned())
+        .variant(ButtonVariant::Neutral)
+        .control_size(ControlSize::Large)
+        .disabled(disabled)
+        .skin_with(move |s| {
+            s.fill(fill)
+                .sheen(None)
+                .shadows(Vec::new())
+                .ring(Some((1.0, border)))
+                .ink(fg)
+                .icon(fg)
+        });
     if let Some(ic) = leading {
-        btn = btn.child(icon(ic, 16.0).color(fg));
+        btn = btn.leading(icon(ic, 16.0).color(fg));
     }
-    btn = btn.child(
-        text(label.to_owned())
-            .font(TextStyle {
-                size: 14.5,
-                weight: 600.0,
-                line_height: 18.0,
-                ..kit.ty.ui
-            })
-            .color(fg),
-    );
     if !disabled {
         btn = btn.on_press(on_press);
     }
-    btn
+    btn.build(kit).key(key.into()).w_full().h(48.0).radius(14.0)
 }
 
-/// Material 3 pill badge with soft full-pill rounding and comfortable padding.
+/// Material 3 pill badge built on `rune_kit::Badge`.
 pub fn m3_pill_badge(label: impl Into<String>, accent: bool, dark: bool, kit: &Kit) -> El {
     let (bg, fg) = if accent {
         (tonal_container(dark), on_tonal_container(dark))
     } else {
         (kit.c.layer_02, kit.c.text_muted)
     };
-    row()
-        .px(10.0)
-        .py(3.0)
-        .radius(999.0)
-        .center()
-        .fill(bg)
-        .child(
-            text(label.into())
-                .font(TextStyle {
-                    size: 11.5,
-                    weight: 600.0,
-                    line_height: 15.0,
-                    ..kit.ty.ui
-                })
-                .color(fg),
-        )
+    Badge::new(label.into())
+        .colors(bg, fg, None)
+        .non_live()
+        .build(kit)
 }
 
-/// Material 3 high-contrast segmented button group (clear track vs tonal active pill in Light & Dark).
+/// Material 3 high-contrast segmented button group built on `rune_kit::SegmentedControl`.
 pub fn m3_segmented<S: 'static>(
     key: impl Into<String>,
     labels: &[&str],
@@ -209,79 +184,29 @@ pub fn m3_segmented<S: 'static>(
     dark: bool,
     kit: &Kit,
 ) -> El {
-    let track_bg = if dark {
-        kit.c.page
+    let (active_fill, active_ink, active_border) = if dark {
+        (
+            tonal_container(true),
+            on_tonal_container(true),
+            brand_accent(true).alpha(0.42),
+        )
     } else {
-        rune::color::hex("#EEF0F4").unwrap_or(kit.c.layer_02)
+        (
+            Color::WHITE,
+            brand_accent(false),
+            brand_accent(false).alpha(0.28),
+        )
     };
-    let mut track = row()
+    let mut seg = SegmentedControl::new(labels, Some(selected))
         .key(key.into())
-        .role("radiogroup")
-        .w_full()
-        .padding(4.0)
-        .gap(4.0)
-        .radius(14.0)
-        .fill(track_bg)
-        .border(1.0, kit.c.border_muted);
-
-    for (idx, &lbl) in labels.iter().enumerate() {
-        let active = idx == selected;
-        let handler = on_pick.clone();
-        let seg = row()
-            .role("radio")
-            .label(lbl)
-            .focusable(true)
-            .hit()
-            .grow(1.0)
-            .min_w(0.0)
-            .h(40.0)
-            .px(10.0)
-            .center()
-            .radius(10.0)
-            .fill(if active {
-                if dark {
-                    tonal_container(true)
-                } else {
-                    Color::WHITE
-                }
-            } else {
-                Color::TRANSPARENT
-            })
-            .border(
-                1.0,
-                if active {
-                    if dark {
-                        brand_accent(true).alpha(0.42)
-                    } else {
-                        brand_accent(false).alpha(0.28)
-                    }
-                } else {
-                    Color::TRANSPARENT
-                },
-            )
-            .on_press(move |s: &mut S| handler(s, idx))
-            .child(
-                text(lbl)
-                    .font(TextStyle {
-                        size: 13.5,
-                        weight: if active { 600.0 } else { 500.0 },
-                        line_height: 18.0,
-                        ..kit.ty.ui
-                    })
-                    .color(if active {
-                        if dark {
-                            on_tonal_container(true)
-                        } else {
-                            brand_accent(false)
-                        }
-                    } else {
-                        kit.c.text_muted
-                    })
-                    .truncate(),
-            );
-        track = track.child(seg);
+        .width(None)
+        .on_pick(move |s: &mut S, idx, _tx| on_pick(s, idx));
+    for idx in 0..labels.len() {
+        seg = seg
+            .segment_active_tint(idx, active_fill, active_ink)
+            .segment_active_border(idx, active_border);
     }
-    track
+    seg.build(kit).w_full()
 }
 
 /// Semantic active / ready green.
@@ -294,8 +219,7 @@ pub fn warn_accent(dark: bool) -> Color {
     rune_theme_opencode::scale("amber", dark, 9)
 }
 
-/// Material 3 Top App Bar with safe-area top inset, crisp title, optional leading status/badge,
-/// and right-aligned contextual actions.
+/// Material 3 Top App Bar built on `rune_kit::Toolbar` + `Divider` with safe-area top inset.
 pub fn top_app_bar(
     title: &str,
     badge: Option<El>,
@@ -305,7 +229,7 @@ pub fn top_app_bar(
     safe_right: f32,
     kit: &Kit,
 ) -> El {
-    let mut left_group = row().grow(1.0).min_w(0.0).center_y().gap(10.0).child(
+    let mut left_group = row().min_w(0.0).center_y().gap(10.0).child(
         text(title.to_owned())
             .font(TextStyle {
                 size: 20.0,
@@ -320,26 +244,20 @@ pub fn top_app_bar(
         left_group = left_group.child(b);
     }
 
-    let mut bar = row()
-        .w_full()
-        .h(TOP_BAR_HEIGHT)
-        .pl(16.0 + safe_left)
-        .pr(12.0 + safe_right)
-        .center_y()
-        .gap(8.0)
-        .child(left_group);
-
-    if !trailing.is_empty() {
-        bar = bar.child(row().center_y().gap(4.0).children(trailing));
+    let mut bar = Toolbar::new().leading(left_group);
+    for act in trailing {
+        bar = bar.trailing(act);
     }
 
     col()
         .key("top-app-bar")
         .w_full()
         .pt(safe_top)
+        .pl(safe_left)
+        .pr(safe_right)
         .fill(kit.c.bg_base)
-        .child(bar)
-        .child(el().w_full().h(1.0).fill(kit.c.border_muted))
+        .child(bar.build(kit).h(TOP_BAR_HEIGHT))
+        .child(Divider::horizontal().build(kit))
 }
 
 /// Material 3 Bottom Navigation Bar with 4 destinations, active tonal indicator pill (64x32dp),
@@ -454,7 +372,7 @@ pub fn bottom_nav_bar(
         .child(nav_row)
 }
 
-/// Clean Material 3 tonal surface card (`radius(16.0)`, `16dp` padding, subtle hairline border).
+/// Clean Material 3 tonal surface card built on `rune_kit::Card`.
 pub fn m3_card(
     title: Option<&str>,
     subtitle: Option<&str>,
@@ -462,53 +380,29 @@ pub fn m3_card(
     content: El,
     kit: &Kit,
 ) -> El {
-    let mut card = col()
+    let mut card = Card::new().accent(kit.c.border_muted);
+    if let Some(t) = title {
+        card = card.title(t.to_owned(), None);
+    }
+    if let Some(sub) = subtitle {
+        card = card.description(sub.to_owned());
+    }
+    if let Some(tr) = trailing {
+        card = card.action(tr);
+    }
+    card = card.child(content);
+
+    col()
         .w_full()
         .min_w(0.0)
-        .padding(16.0)
-        .gap(12.0)
+        .padding(6.0)
         .radius(16.0)
         .fill(kit.c.layer_01)
-        .border(1.0, kit.c.border_muted);
-
-    if title.is_some() || subtitle.is_some() || trailing.is_some() {
-        let mut heading = col().grow(1.0).min_w(0.0).gap(2.0);
-        if let Some(t) = title {
-            heading = heading.child(
-                text(t.to_owned())
-                    .font(TextStyle {
-                        size: 15.0,
-                        weight: 600.0,
-                        line_height: 20.0,
-                        ..kit.ty.ui
-                    })
-                    .color(kit.c.text_base),
-            );
-        }
-        if let Some(sub) = subtitle {
-            heading = heading.child(
-                text(sub.to_owned())
-                    .wrap()
-                    .font(kit.ty.small)
-                    .color(kit.c.text_muted),
-            );
-        }
-        let mut header = row()
-            .w_full()
-            .min_w(0.0)
-            .gap(12.0)
-            .center_y()
-            .child(heading);
-        if let Some(tr) = trailing {
-            header = header.child(tr);
-        }
-        card = card.child(header);
-    }
-
-    card.child(content)
+        .border(1.0, kit.c.border_muted)
+        .child(card.build(kit))
 }
 
-/// Mobile-ergonomic toggle row (`min_h(52.0)`) with title, optional description, and official Switch.
+/// Mobile-ergonomic toggle row built on `rune_kit::ListRow` with official `Switch`.
 pub fn m3_toggle_row<S: 'static>(
     key: &str,
     label: &str,
@@ -518,21 +412,6 @@ pub fn m3_toggle_row<S: 'static>(
     on_toggle: impl Fn(&mut S) + 'static,
     kit: &Kit,
 ) -> El {
-    let mut copy = col().grow(1.0).min_w(0.0).gap(2.0).child(
-        text(label.to_owned())
-            .font(kit.ty.ui_medium)
-            .color(kit.c.text_base)
-            .wrap(),
-    );
-    if let Some(desc) = description {
-        copy = copy.child(
-            text(desc.to_owned())
-                .font(kit.ty.small)
-                .color(kit.c.text_muted)
-                .wrap(),
-        );
-    }
-
     let mut sw = Switch::new(checked)
         .label(label)
         .hide_label()
@@ -542,19 +421,17 @@ pub fn m3_toggle_row<S: 'static>(
         sw = sw.on_toggle(move |s: &mut S| on_toggle(s));
     }
 
-    row()
+    let mut r = ListRow::new(label.to_owned())
         .key(key.to_owned())
-        .w_full()
-        .min_w(0.0)
-        .min_h(52.0)
-        .py(4.0)
-        .gap(12.0)
-        .center_y()
-        .child(copy)
-        .child(sw.build(kit))
+        .control_size(ControlSize::Large)
+        .trailing(sw.build(kit));
+    if let Some(desc) = description {
+        r = r.description(desc.to_owned());
+    }
+    r.build(kit)
 }
 
-/// Visual device memory meter showing total RAM, available RAM, and safe model budget.
+/// Visual device memory meter built on `rune_kit::Progress`.
 pub fn ram_meter(mem: DeviceMemory, dark: bool, kit: &Kit) -> El {
     let total = mem.total_mb.max(1);
     let used = total.saturating_sub(mem.available_mb);
@@ -565,8 +442,6 @@ pub fn ram_meter(mem: DeviceMemory, dark: bool, kit: &Kit) -> El {
     } else {
         brand_accent(dark)
     };
-    let fill_grow = used_ratio.max(if used_ratio > 0.0 { 0.04 } else { 0.0 });
-    let rest_grow = (1.0 - fill_grow).max(0.0);
 
     let total_gb = mem.total_mb as f32 / 1024.0;
     let free_gb = mem.available_mb as f32 / 1024.0;
@@ -580,36 +455,19 @@ pub fn ram_meter(mem: DeviceMemory, dark: bool, kit: &Kit) -> El {
     col()
         .w_full()
         .min_w(0.0)
-        .gap(10.0)
+        .gap(8.0)
         .child(
-            row()
-                .w_full()
-                .min_w(0.0)
-                .center_y()
-                .child(
-                    text(format!("{used_gb:.1} / {total_gb:.1} GB used"))
-                        .font(kit.ty.ui_medium)
-                        .color(kit.c.text_base),
-                )
-                .child(spacer())
-                .child(
-                    text(format!(
-                        "{free_gb:.1} GB free · {} cores",
-                        mem.logical_cores
-                    ))
-                    .font(kit.ty.mono)
-                    .color(kit.c.text_muted),
-                ),
-        )
-        .child(
-            row()
-                .w_full()
-                .h(8.0)
-                .radius(4.0)
-                .fill(kit.c.layer_03)
-                .clip_rounded(4.0)
-                .child(el().grow(fill_grow).h(8.0).radius(4.0).fill(fill_color))
-                .child(el().grow(rest_grow).h(8.0)),
+            Progress::new(Some(used_ratio))
+                .label(format!("{used_gb:.1} / {total_gb:.1} GB used"))
+                .show_value()
+                .value_text(format!(
+                    "{free_gb:.1} GB free · {} cores",
+                    mem.logical_cores
+                ))
+                .color(fill_color)
+                .track_color(kit.c.layer_03)
+                .height(8.0)
+                .build(kit),
         )
         .child(
             text(format!(
@@ -755,12 +613,6 @@ pub mod icons {
         name: "m3-check",
         view: 16.0,
         body: r#"<path d="M3.25 8.5L6.5 11.75L12.75 4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
-    };
-
-    pub static CHEVRON_RIGHT: Icon = Icon {
-        name: "m3-chevron-right",
-        view: 16.0,
-        body: r#"<path d="M6 3.5L10.5 8L6 12.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
     };
 
     pub static OVERLAY_PIP: Icon = Icon {

@@ -2,7 +2,7 @@
 //! model management, history/export helpers, plus the 6.1 diagnostics.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -516,15 +516,32 @@ pub fn model_rows(settings: &AndroidSettings) -> Vec<ModelRow> {
         .collect()
 }
 
+/// Returns true when download progress crosses a new whole-percent step or completes.
+pub(crate) fn should_wake_download(last_pct: &AtomicU32, ratio: f32, force: bool) -> bool {
+    let pct = (ratio.clamp(0.0, 1.0) * 100.0).floor() as u32;
+    let prev = last_pct.load(Ordering::Relaxed);
+    if force || pct != prev {
+        last_pct.store(pct, Ordering::Relaxed);
+        true
+    } else {
+        false
+    }
+}
+
 /// Downloads a model (plus the VAD model alongside ASR models), reporting overall
-/// progress as a 0..=1 fraction through `progress`.
-pub fn download_model(id: &str, progress: Arc<Mutex<f32>>) -> Result<()> {
+/// progress as a 0..=1 fraction through `progress` and invoking `on_wake` on >=1% steps or completion.
+pub fn download_model(
+    id: &str,
+    progress: Arc<Mutex<f32>>,
+    on_wake: impl Fn() + Send + Sync + 'static,
+) -> Result<()> {
     let entry = santhra_models::entry(id).ok_or_else(|| anyhow!("unknown model {id}"))?;
     let cancel = AtomicBool::new(false);
     let downloaded = Arc::new(Mutex::new(0u64));
     let total = entry.total_bytes().max(1);
     let progress_done = progress.clone();
     let downloaded_bytes = downloaded.clone();
+    let last_pct = Arc::new(AtomicU32::new(u32::MAX));
     let files: Vec<(&'static str, u64)> = entry.files.iter().map(|f| (f.name, f.bytes)).collect();
     let on_progress = move |event: santhra_models::download::Progress| {
         use santhra_models::download::Progress;
@@ -532,6 +549,9 @@ pub fn download_model(id: &str, progress: Arc<Mutex<f32>>) -> Result<()> {
             Progress::Bytes { done, .. } => {
                 let value = (*downloaded_bytes.lock().unwrap() + done) as f32 / total as f32;
                 *progress_done.lock().unwrap() = value;
+                if should_wake_download(&last_pct, value, false) {
+                    on_wake();
+                }
             }
             Progress::Done { file } => {
                 if let Some((_, bytes)) = files.iter().find(|(name, _)| *name == file) {
@@ -539,6 +559,9 @@ pub fn download_model(id: &str, progress: Arc<Mutex<f32>>) -> Result<()> {
                 }
                 let value = *downloaded_bytes.lock().unwrap() as f32 / total as f32;
                 *progress_done.lock().unwrap() = value;
+                if should_wake_download(&last_pct, value, true) {
+                    on_wake();
+                }
             }
             Progress::Start { .. } => {}
         }

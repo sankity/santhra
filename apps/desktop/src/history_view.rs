@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rune::{
@@ -115,6 +116,23 @@ pub struct OpenTranscript {
     pub rename: TextEdit,
     pub renaming: bool,
     pub confirm_delete: bool,
+    pub cached_txt: Mutex<Option<String>>,
+}
+
+impl OpenTranscript {
+    pub fn plain_text(&self) -> String {
+        let mut cache = self.cached_txt.lock().unwrap();
+        if let Some(text) = cache.as_ref() {
+            return text.clone();
+        }
+        let rendered = santhra_transcript::render(ExportFormat::Txt, &self.session, &self.segments);
+        *cache = Some(rendered.clone());
+        rendered
+    }
+
+    pub fn invalidate_text_cache(&self) {
+        *self.cached_txt.lock().unwrap() = None;
+    }
 }
 
 fn now_ms() -> i64 {
@@ -295,6 +313,7 @@ fn open_session(s: &mut State, id: i64) {
                 rename: TextEdit::new(String::new()),
                 renaming: false,
                 confirm_delete: false,
+                cached_txt: Mutex::new(None),
             });
         }
         Ok((None, _, _)) => {
@@ -317,6 +336,7 @@ fn save_rename(s: &mut State) {
             if let Some(open) = &mut s.history.open {
                 open.session.title = title;
                 open.renaming = false;
+                open.invalidate_text_cache();
             }
             s.history.error = None;
             s.history.dirty = true;
@@ -470,6 +490,7 @@ fn save_edit(s: &mut State) {
             {
                 seg.source_text = text;
                 seg.revision += 1;
+                open.invalidate_text_cache();
             }
             s.history.editing = None;
             set_notice(s, "Segment updated");
@@ -488,6 +509,7 @@ fn save_notes(s: &mut State) {
         Ok(()) => {
             if let Some(open) = &mut s.history.open {
                 open.session.notes = notes;
+                open.invalidate_text_cache();
             }
             s.history.notes_open = false;
             set_notice(s, "Notes saved");
@@ -569,11 +591,7 @@ pub fn history_body(s: &State, kit: &Kit, overlays: &mut Vec<El>, narrow: bool) 
             .px(20.0)
             .py(16.0)
             .gap(12.0)
-            .scroll(ScrollSpec {
-                stick_bottom: false,
-            })
             .child(list_view(s, kit, overlays))
-            .scroll_bar(kit)
     };
     let content = if narrow {
         if s.history.open.is_some() {
@@ -585,15 +603,12 @@ pub fn history_body(s: &State, kit: &Kit, overlays: &mut Vec<El>, narrow: bool) 
         let first = col()
             .key("history-list-pane")
             .w_full()
+            .h_full()
             .min_w(0.0)
             .min_h(0.0)
             .px(16.0)
             .py(16.0)
-            .scroll(ScrollSpec {
-                stick_bottom: false,
-            })
-            .child(list_view(s, kit, overlays))
-            .scroll_bar(kit);
+            .child(list_view(s, kit, overlays));
         let second = if s.history.open.is_some() {
             transcript_body(s, kit, overlays, false)
         } else {
@@ -851,32 +866,62 @@ fn list_view(s: &State, kit: &Kit, overlays: &mut Vec<El>) -> El {
         );
     }
 
-    let mut rows = col().w_full().gap(2.0).pt(4.0);
-    for session in &s.history.sessions {
-        let id = session.id;
-        let active = s
-            .history
-            .open
-            .as_ref()
-            .is_some_and(|open| open.session.id == id);
-        let title = if session.title.trim().is_empty() {
-            crate::i18n::t!("untitled_session").to_owned()
-        } else {
-            session.title.clone()
-        };
-        let mut meta = vec![ago(session.updated_at_ms)];
-        if let Some(language) = &session.source_language {
-            meta.push(language.clone());
-        }
-        let item = ListRow::new(title)
-            .key(format!("session-{id}"))
-            .description(meta.join(" · "))
-            .selected(active)
-            .on_press(move |s: &mut State| open_session(s, id))
-            .build(kit);
-        rows = rows.child(item);
-    }
-    content.child(rows)
+    let open_key = s
+        .history
+        .open
+        .as_ref()
+        .map(|open| format!("session-{}", open.session.id));
+    let rows = col()
+        .key("history-session-list")
+        .w_full()
+        .gap(2.0)
+        .pt(4.0)
+        .growth(GrowthSpec::default())
+        .virtual_rows(
+            s.history.sessions.len(),
+            56.0,
+            |s: &State, i| format!("session-{}", s.history.sessions[i].id).into(),
+            |s: &State, i| {
+                let session = &s.history.sessions[i];
+                let id = session.id;
+                let active = s
+                    .history
+                    .open
+                    .as_ref()
+                    .is_some_and(|open| open.session.id == id);
+                let title = if session.title.trim().is_empty() {
+                    crate::i18n::t!("untitled_session").to_owned()
+                } else {
+                    session.title.clone()
+                };
+                let mut meta = vec![ago(session.updated_at_ms)];
+                if let Some(language) = &session.source_language {
+                    meta.push(language.clone());
+                }
+                let dark = Shared::get().dark.load(Ordering::Relaxed);
+                let kit = theme::kit(dark);
+                ListRow::new(title)
+                    .key(format!("session-{id}"))
+                    .description(meta.join(" · "))
+                    .selected(active)
+                    .on_press(move |s: &mut State| open_session(s, id))
+                    .build(kit)
+            },
+        )
+        .reveal_selected(true)
+        .virtual_selected_row(open_key.as_deref());
+    let viewport = col()
+        .key("history-session-viewport")
+        .grow(1.0)
+        .w_full()
+        .min_h(0.0)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .clip_fade(0.0, 8.0, 0.0, 12.0)
+        .child(rows)
+        .scroll_bar(kit);
+    content.grow(1.0).min_h(0.0).child(viewport)
 }
 
 fn transcript_body(s: &State, kit: &Kit, overlays: &mut Vec<El>, narrow: bool) -> El {
@@ -900,7 +945,7 @@ fn transcript_body(s: &State, kit: &Kit, overlays: &mut Vec<El>, narrow: bool) -
         seg_count,
     );
 
-    let full_text = santhra_transcript::render(ExportFormat::Txt, &open.session, &open.segments);
+    let full_text = open.plain_text();
     let copy_all_btn = CopyButton::new(full_text)
         .bind(&s.copy_transcript_state, |s: &mut State| {
             &mut s.copy_transcript_state
@@ -1299,6 +1344,11 @@ fn transcript_body(s: &State, kit: &Kit, overlays: &mut Vec<El>, narrow: bool) -
 
     let show_checkboxes = s.history.selecting || !s.history.selected.is_empty();
     let pad_x = if narrow { 16.0 } else { 24.0 };
+    let find_needle: Arc<str> = if s.history.find_open {
+        Arc::from(s.history.find_query.text.trim().to_lowercase())
+    } else {
+        Arc::from("")
+    };
     let rows = col()
         .key("history-segments")
         .w_full()
@@ -1324,10 +1374,8 @@ fn transcript_body(s: &State, kit: &Kit, overlays: &mut Vec<El>, narrow: bool) -
                     .editing
                     .as_ref()
                     .is_some_and(|(edit_id, _)| *edit_id == id);
-                let find_needle = s.history.find_query.text.trim().to_lowercase();
-                let is_find_match = s.history.find_open
-                    && !find_needle.is_empty()
-                    && seg.source_text.to_lowercase().contains(&find_needle);
+                let is_find_match = !find_needle.is_empty()
+                    && seg.source_text.to_lowercase().contains(&*find_needle);
                 let dark = Shared::get().dark.load(Ordering::Relaxed);
                 let kit = theme::kit(dark);
 
@@ -1337,15 +1385,14 @@ fn transcript_body(s: &State, kit: &Kit, overlays: &mut Vec<El>, narrow: bool) -
                     .min_w(44.0)
                     .pt(2.0);
                 let star = if bookmarked {
-                    row()
-                        .size(20.0, 20.0)
-                        .radius(4.0)
-                        .center()
-                        .role("button")
-                        .label("Remove bookmark")
-                        .hit()
-                        .on_press(move |s: &mut State| toggle_bookmark(s, id))
-                        .child(icon(&glyphs::STAR_FILLED, 13.0).color(theme::warn_accent(dark)))
+                    IconButton::from_el(
+                        icon(&glyphs::STAR_FILLED, 13.0).color(theme::warn_accent(dark)),
+                    )
+                    .variant(IconButtonVariant::Ghost)
+                    .control_size(ControlSize::Small)
+                    .label("Remove bookmark")
+                    .on_press(move |s: &mut State| toggle_bookmark(s, id))
+                    .build(kit)
                 } else {
                     IconButton::new(&glyphs::STAR)
                         .variant(IconButtonVariant::GhostMuted)
@@ -1354,22 +1401,36 @@ fn transcript_body(s: &State, kit: &Kit, overlays: &mut Vec<El>, narrow: bool) -
                         .on_press(move |s: &mut State| toggle_bookmark(s, id))
                         .build(kit)
                 };
-                let edit_text = seg.source_text.clone();
                 let edit_button = IconButton::new(&icons::PENCIL)
                     .variant(IconButtonVariant::GhostMuted)
                     .control_size(ControlSize::Small)
                     .label("Edit segment text")
                     .on_press(move |s: &mut State| {
-                        s.history.editing = Some((id, TextEdit::new(edit_text.clone())));
+                        if let Some(text) = s
+                            .history
+                            .open
+                            .as_ref()
+                            .and_then(|o| o.visible.iter().find(|seg| seg.id == id))
+                            .map(|seg| seg.source_text.clone())
+                        {
+                            s.history.editing = Some((id, TextEdit::new(text)));
+                        }
                     })
                     .build(kit);
-                let copy_text = seg.source_text.clone();
                 let copy_button = IconButton::new(&glyphs::COPY)
                     .variant(IconButtonVariant::GhostMuted)
                     .control_size(ControlSize::Small)
                     .label("Copy segment text")
-                    .on_press(move |_: &mut State, tx: &mut Tx| {
-                        tx.copy(copy_text.clone());
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        if let Some(text) = s
+                            .history
+                            .open
+                            .as_ref()
+                            .and_then(|o| o.visible.iter().find(|seg| seg.id == id))
+                            .map(|seg| seg.source_text.clone())
+                        {
+                            tx.copy(text);
+                        }
                     })
                     .build(kit);
 
@@ -1549,6 +1610,69 @@ pub fn seed_demo_transcript(s: &mut State) {
         rename: TextEdit::new(String::new()),
         renaming: false,
         confirm_delete: false,
+        cached_txt: Mutex::new(None),
     });
     s.inspector_pane.set_open(true);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_transcript_caches_and_invalidates_plain_text() {
+        let session = TranscriptSession {
+            id: 1,
+            title: "Original".into(),
+            created_at_ms: 0,
+            updated_at_ms: 1000,
+            ended_at_ms: Some(1000),
+            source_language: Some("english".into()),
+            target_language: None,
+            model_id: "m".into(),
+            source_id: "s".into(),
+            notes: String::new(),
+        };
+        let seg = TranscriptSegment {
+            id: 10,
+            session_id: 1,
+            source_text: "hello world".into(),
+            translated_text: None,
+            source_language: Some("english".into()),
+            target_language: None,
+            start_ms: 0,
+            end_ms: Some(1000),
+            speaker_id: None,
+            status: SegmentStatus::Final,
+            confidence: None,
+            translation_status: TranslationStatus::NotRequested,
+            updated_at_ms: 1000,
+            revision: 1,
+        };
+        let mut open = OpenTranscript {
+            session,
+            visible: vec![seg.clone()],
+            segments: vec![seg],
+            filter: None,
+            show_all: true,
+            reveal_key: None,
+            rename: TextEdit::new(String::new()),
+            renaming: false,
+            confirm_delete: false,
+            cached_txt: Mutex::new(None),
+        };
+
+        let first = open.plain_text();
+        assert!(first.contains("hello world"));
+
+        // Mutating without invalidating returns cached copy.
+        open.segments[0].source_text = "updated line".into();
+        assert_eq!(open.plain_text(), first);
+
+        // Invalidating refreshes rendered plain text.
+        open.invalidate_text_cache();
+        let refreshed = open.plain_text();
+        assert!(refreshed.contains("updated line"));
+        assert!(!refreshed.contains("hello world"));
+    }
 }
