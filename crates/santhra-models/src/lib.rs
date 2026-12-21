@@ -223,7 +223,7 @@ pub enum FileKind {
     Config,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RemoteFile {
     pub name: &'static str,
     pub url: &'static str,
@@ -232,7 +232,7 @@ pub struct RemoteFile {
     pub kind: FileKind,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ModelEntry {
     pub id: &'static str,
     pub label: &'static str,
@@ -241,6 +241,7 @@ pub struct ModelEntry {
     pub language_support: LanguageSupport,
     pub translation_source: Option<&'static str>,
     pub translation_target: Option<&'static str>,
+    pub translation_target_prefix: Option<&'static str>,
     pub kind: ModelKind,
     pub license: &'static str,
     pub source: &'static str,
@@ -265,6 +266,7 @@ static CATALOG: &[ModelEntry] = &[
         language_support: LanguageSupport::Languages(&["english"]),
         translation_source: None,
         translation_target: None,
+        translation_target_prefix: None,
         kind: ModelKind::ZipformerTransducer,
         license: "Apache-2.0",
         source: "csukuangfj/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17",
@@ -308,6 +310,7 @@ static CATALOG: &[ModelEntry] = &[
         language_support: LanguageSupport::Languages(&["chinese"]),
         translation_source: None,
         translation_target: None,
+        translation_target_prefix: None,
         kind: ModelKind::ParaformerOffline,
         license: "MIT",
         source: "csukuangfj/sherpa-onnx-paraformer-zh-2023-03-28",
@@ -337,6 +340,7 @@ static CATALOG: &[ModelEntry] = &[
         language_support: LanguageSupport::Languages(&["chinese"]),
         translation_source: None,
         translation_target: None,
+        translation_target_prefix: None,
         kind: ModelKind::ParaformerOnline,
         license: "Apache-2.0",
         source: "csukuangfj/sherpa-onnx-streaming-paraformer-zh",
@@ -373,6 +377,7 @@ static CATALOG: &[ModelEntry] = &[
         language_support: LanguageSupport::WhisperMultilingual,
         translation_source: None,
         translation_target: None,
+        translation_target_prefix: None,
         kind: ModelKind::WhisperOffline,
         license: "MIT",
         source: "csukuangfj/sherpa-onnx-whisper-tiny",
@@ -409,6 +414,7 @@ static CATALOG: &[ModelEntry] = &[
         language_support: LanguageSupport::WhisperMultilingual,
         translation_source: None,
         translation_target: None,
+        translation_target_prefix: None,
         kind: ModelKind::WhisperOffline,
         license: "MIT",
         source: "csukuangfj/sherpa-onnx-whisper-base",
@@ -445,6 +451,7 @@ static CATALOG: &[ModelEntry] = &[
         language_support: LanguageSupport::WhisperMultilingual,
         translation_source: None,
         translation_target: None,
+        translation_target_prefix: None,
         kind: ModelKind::WhisperOffline,
         license: "MIT",
         source: "csukuangfj/sherpa-onnx-whisper-small",
@@ -484,6 +491,7 @@ static CATALOG: &[ModelEntry] = &[
         language_support: LanguageSupport::Languages(&["indonesia"]),
         translation_source: None,
         translation_target: None,
+        translation_target_prefix: None,
         kind: ModelKind::WhisperOffline,
         license: "Apache-2.0",
         source: "maleo-ai/whisper-tiny-id",
@@ -528,6 +536,7 @@ static CATALOG: &[ModelEntry] = &[
         ]),
         translation_source: None,
         translation_target: None,
+        translation_target_prefix: None,
         kind: ModelKind::ZipformerTransducer,
         license: "Apache-2.0",
         source: "csukuangfj/sherpa-onnx-streaming-zipformer-ar_en_id_ja_ru_th_vi_zh-2025-02-10",
@@ -585,6 +594,7 @@ static CATALOG: &[ModelEntry] = &[
         ]),
         translation_source: None,
         translation_target: None,
+        translation_target_prefix: None,
         kind: ModelKind::NemoStreamingTransducer,
         license: "OpenMDW-1.1",
         source: "csukuangfj2/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11",
@@ -630,6 +640,7 @@ static CATALOG: &[ModelEntry] = &[
         language_support: LanguageSupport::Languages(&[]),
         translation_source: None,
         translation_target: None,
+        translation_target_prefix: None,
         kind: ModelKind::Vad,
         license: "MIT",
         source: "k2-fsa/sherpa-onnx (silero-vad)",
@@ -650,6 +661,7 @@ static CATALOG: &[ModelEntry] = &[
         language_support: LanguageSupport::Languages(&["english"]),
         translation_source: Some("en"),
         translation_target: Some("id"),
+        translation_target_prefix: None,
         kind: ModelKind::Translation,
         license: "Apache-2.0 / CC BY 4.0 attribution",
         source: "sankity/opus-mt-en-id-ct2-int8",
@@ -707,6 +719,7 @@ static CATALOG: &[ModelEntry] = &[
         language_support: LanguageSupport::Languages(&["indonesia"]),
         translation_source: Some("id"),
         translation_target: Some("en"),
+        translation_target_prefix: None,
         kind: ModelKind::Translation,
         license: "Apache-2.0 / CC BY 4.0 attribution",
         source: "sankity/opus-mt-id-en-ct2-int8",
@@ -798,6 +811,81 @@ pub fn for_category(category: ModelCategory) -> Vec<&'static ModelEntry> {
         .iter()
         .filter(|model| model.category == category)
         .collect()
+}
+
+/// How a `(source, target)` translation pair is fulfilled by catalog models.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TranslationRoute {
+    /// Single direct model `source -> target`.
+    Direct(&'static ModelEntry),
+    /// Two-hop pivot through English (`source -> en`, then `en -> target`).
+    Pivot {
+        first: &'static ModelEntry,
+        second: &'static ModelEntry,
+    },
+}
+
+impl TranslationRoute {
+    pub fn is_pivot(self) -> bool {
+        matches!(self, Self::Pivot { .. })
+    }
+
+    pub fn models(self) -> Vec<&'static ModelEntry> {
+        match self {
+            Self::Direct(entry) => vec![entry],
+            Self::Pivot { first, second } => vec![first, second],
+        }
+    }
+}
+
+fn find_pair_in<'a>(
+    entries: &'a [ModelEntry],
+    source: &str,
+    target: &str,
+) -> Option<&'a ModelEntry> {
+    entries.iter().find(|model| {
+        model.category == ModelCategory::Translation
+            && model
+                .translation_source
+                .is_some_and(|value| value.eq_ignore_ascii_case(source))
+            && model
+                .translation_target
+                .is_some_and(|value| value.eq_ignore_ascii_case(target))
+    })
+}
+
+fn find_route_in<'a>(
+    entries: &'a [ModelEntry],
+    source: &str,
+    target: &str,
+) -> Option<(&'a ModelEntry, Option<&'a ModelEntry>)> {
+    if source.is_empty() || target.is_empty() || source.eq_ignore_ascii_case(target) {
+        return None;
+    }
+    if let Some(direct) = find_pair_in(entries, source, target) {
+        return Some((direct, None));
+    }
+    if !source.eq_ignore_ascii_case("en")
+        && !target.eq_ignore_ascii_case("en")
+        && let (Some(first), Some(second)) = (
+            find_pair_in(entries, source, "en"),
+            find_pair_in(entries, "en", target),
+        )
+    {
+        return Some((first, Some(second)));
+    }
+    None
+}
+
+pub fn translation_model_for_pair(source: &str, target: &str) -> Option<&'static ModelEntry> {
+    find_pair_in(CATALOG, source, target)
+}
+
+pub fn translation_route(source: &str, target: &str) -> Option<TranslationRoute> {
+    match find_route_in(CATALOG, source, target)? {
+        (entry, None) => Some(TranslationRoute::Direct(entry)),
+        (first, Some(second)) => Some(TranslationRoute::Pivot { first, second }),
+    }
 }
 
 pub fn default_for(language: Language) -> &'static ModelEntry {
@@ -1313,5 +1401,83 @@ mod tests {
         let id_en = entry("opus-mt-id-en-ct2-int8").unwrap();
         assert_eq!(id_en.translation_source, Some("id"));
         assert_eq!(id_en.translation_target, Some("en"));
+    }
+
+    #[test]
+    fn translation_routing_supports_direct_pivot_and_rejects_invalid_pairs() {
+        let en_id = entry("opus-mt-en-id-ct2-int8").unwrap();
+        let id_en = entry("opus-mt-id-en-ct2-int8").unwrap();
+
+        assert_eq!(
+            translation_model_for_pair("EN", "ID").map(|m| m.id),
+            Some("opus-mt-en-id-ct2-int8")
+        );
+        assert!(translation_model_for_pair("xx", "yy").is_none());
+
+        let direct = translation_route("en", "id").unwrap();
+        assert_eq!(direct, TranslationRoute::Direct(en_id));
+        assert!(!direct.is_pivot());
+        assert_eq!(direct.models(), vec![en_id]);
+
+        assert_eq!(
+            translation_route("ID", "en"),
+            Some(TranslationRoute::Direct(id_en))
+        );
+        assert_eq!(translation_route("en", "en"), None);
+        assert_eq!(translation_route("", "en"), None);
+        assert_eq!(translation_route("en", ""), None);
+        assert_eq!(translation_route("xx", "yy"), None);
+
+        let pivot = TranslationRoute::Pivot {
+            first: id_en,
+            second: en_id,
+        };
+        assert!(pivot.is_pivot());
+        assert_eq!(pivot.models(), vec![id_en, en_id]);
+
+        let sample = [
+            ModelEntry {
+                id: "ja-en",
+                label: "JA->EN",
+                category: ModelCategory::Translation,
+                language: Language::Multilingual,
+                language_support: LanguageSupport::Languages(&["japanese"]),
+                translation_source: Some("ja"),
+                translation_target: Some("en"),
+                translation_target_prefix: None,
+                kind: ModelKind::Translation,
+                license: "Apache-2.0",
+                source: "test/ja-en",
+                ram_mb: 100,
+                files: &[],
+            },
+            ModelEntry {
+                id: "en-id",
+                label: "EN->ID",
+                category: ModelCategory::Translation,
+                language: Language::English,
+                language_support: LanguageSupport::Languages(&["english"]),
+                translation_source: Some("en"),
+                translation_target: Some("id"),
+                translation_target_prefix: Some(">>ind<<"),
+                kind: ModelKind::Translation,
+                license: "Apache-2.0",
+                source: "test/en-id",
+                ram_mb: 100,
+                files: &[],
+            },
+        ];
+
+        assert_eq!(
+            find_route_in(&sample, "JA", "ID").map(|(a, b)| (a.id, b.map(|m| m.id))),
+            Some(("ja-en", Some("en-id")))
+        );
+        assert_eq!(
+            find_route_in(&sample, "ja", "en").map(|(a, b)| (a.id, b.map(|m| m.id))),
+            Some(("ja-en", None))
+        );
+        assert_eq!(find_route_in(&sample, "ja", "ja"), None);
+        assert_eq!(find_route_in(&sample, "ja", "fr"), None);
+        assert_eq!(find_route_in(&sample, "en", "fr"), None);
     }
 }

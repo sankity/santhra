@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
@@ -14,8 +14,8 @@ use crate::translation::Ct2Provider;
 #[cfg(not(target_os = "android"))]
 use crate::translation::SidecarProvider;
 use crate::translation::{
-    LanguagePair, TranslationCoordinator, TranslationModelMetadata, TranslationQueue,
-    TranslationResourceProfile,
+    LanguagePair, PivotProvider, TranslationCoordinator, TranslationModelMetadata,
+    TranslationQueue, TranslationResourceProfile,
 };
 use crate::vad::{Vad, VadOptions};
 use anyhow::Result;
@@ -114,10 +114,24 @@ fn entry_matches_pair(entry: &santhra_models::ModelEntry, pair: &LanguagePair) -
             .is_some_and(|value| value.eq_ignore_ascii_case(&pair.target))
 }
 
-fn resolve_translation_model(
+enum ResolvedTranslationRoute {
+    Direct(&'static santhra_models::ModelEntry, PathBuf),
+    Pivot {
+        first: (&'static santhra_models::ModelEntry, PathBuf),
+        second: (&'static santhra_models::ModelEntry, PathBuf),
+    },
+}
+
+fn resolve_translation_route(
     pair: &LanguagePair,
     preferred_id: Option<&str>,
-) -> Result<(&'static santhra_models::ModelEntry, PathBuf), String> {
+) -> Result<ResolvedTranslationRoute, String> {
+    if pair.source.eq_ignore_ascii_case(&pair.target) {
+        return Err(format!(
+            "source and target language are both {}",
+            pair.source
+        ));
+    }
     if let Some(id) = preferred_id {
         if let Some(entry) = santhra_models::entry(id)
             && entry_matches_pair(entry, pair)
@@ -126,7 +140,7 @@ fn resolve_translation_model(
             if !santhra_models::files_present(entry, &dir) {
                 return Err(format!("model {id} is not downloaded"));
             }
-            return Ok((entry, dir));
+            return Ok(ResolvedTranslationRoute::Direct(entry, dir));
         }
         eprintln!(
             "translation: {id} does not support {}→{}, searching installed models",
@@ -141,13 +155,75 @@ fn resolve_translation_model(
         if let Ok(dir) = santhra_models::model_dir(entry.id)
             && santhra_models::files_present(entry, &dir)
         {
-            return Ok((entry, dir));
+            return Ok(ResolvedTranslationRoute::Direct(entry, dir));
         }
     }
-    Err(format!(
-        "no installed model supports {}→{}",
-        pair.source, pair.target
-    ))
+
+    match santhra_models::translation_route(&pair.source, &pair.target) {
+        Some(santhra_models::TranslationRoute::Direct(entry)) => {
+            Err(format!("model {} is not downloaded", entry.id))
+        }
+        Some(santhra_models::TranslationRoute::Pivot { first, second }) => {
+            let dir1 = santhra_models::model_dir(first.id).map_err(|err| format!("{err:#}"))?;
+            let dir2 = santhra_models::model_dir(second.id).map_err(|err| format!("{err:#}"))?;
+            let mut missing = Vec::new();
+            if !santhra_models::files_present(first, &dir1) {
+                missing.push(first.id);
+            }
+            if !santhra_models::files_present(second, &dir2) {
+                missing.push(second.id);
+            }
+            if !missing.is_empty() {
+                return Err(format!(
+                    "pivot translation {}→en→{} requires downloading: {}",
+                    pair.source,
+                    pair.target,
+                    missing.join(", ")
+                ));
+            }
+            Ok(ResolvedTranslationRoute::Pivot {
+                first: (first, dir1),
+                second: (second, dir2),
+            })
+        }
+        None => Err(format!(
+            "no supported model for {}→{}",
+            pair.source, pair.target
+        )),
+    }
+}
+
+#[cfg(target_os = "android")]
+type DirectProvider = Ct2Provider;
+#[cfg(not(target_os = "android"))]
+type DirectProvider = SidecarProvider;
+
+fn open_direct_provider(
+    entry: &santhra_models::ModelEntry,
+    dir: &Path,
+    pair: &LanguagePair,
+    threads: usize,
+) -> Result<DirectProvider, String> {
+    let metadata = TranslationModelMetadata {
+        id: entry.id.to_owned(),
+        pair: pair.clone(),
+        size_bytes: entry.total_bytes(),
+        license: entry.license.to_owned(),
+        local_path: dir.to_path_buf(),
+    };
+    #[cfg(target_os = "android")]
+    let created =
+        Ct2Provider::new_with_options(metadata, dir, threads, entry.translation_target_prefix);
+    #[cfg(not(target_os = "android"))]
+    let created = SidecarProvider::new_with_options(
+        metadata,
+        dir,
+        &pair.source,
+        &pair.target,
+        threads,
+        entry.translation_target_prefix,
+    );
+    created.map_err(|err| format!("cannot load {}: {err:#}", entry.id))
 }
 
 pub fn open_translation_coordinator(
@@ -173,25 +249,40 @@ fn try_open_translation_coordinator(
     profile: TranslationResourceProfile,
 ) -> Result<TranslationCoordinator, String> {
     let pair = LanguagePair::new(source, target);
-    let (entry, dir) = resolve_translation_model(&pair, model_id)?;
-    let metadata = TranslationModelMetadata {
-        id: entry.id.to_owned(),
-        pair: pair.clone(),
-        size_bytes: entry.total_bytes(),
-        license: entry.license.to_owned(),
-        local_path: dir.clone(),
-    };
     let threads = profile.threads();
-    #[cfg(target_os = "android")]
-    let created = Ct2Provider::new_with_threads(metadata, &dir, threads);
-    #[cfg(not(target_os = "android"))]
-    let created =
-        SidecarProvider::new_with_threads(metadata, &dir, &pair.source, &pair.target, threads);
-    created
-        .map(|provider| {
-            TranslationCoordinator::new(TranslationQueue::new(provider), pair, partial_enabled)
-        })
-        .map_err(|err| format!("cannot load {}: {err:#}", entry.id))
+    let queue = match resolve_translation_route(&pair, model_id)? {
+        ResolvedTranslationRoute::Direct(entry, dir) => {
+            let provider = open_direct_provider(entry, &dir, &pair, threads)?;
+            TranslationQueue::new(provider)
+        }
+        ResolvedTranslationRoute::Pivot {
+            first: (e1, d1),
+            second: (e2, d2),
+        } => {
+            let hop1_pair = LanguagePair::new(&pair.source, "en");
+            let hop2_pair = LanguagePair::new("en", &pair.target);
+            let p1 = open_direct_provider(e1, &d1, &hop1_pair, threads)?;
+            let p2 = open_direct_provider(e2, &d2, &hop2_pair, threads)?;
+            let license = if e1.license == e2.license {
+                e1.license.to_owned()
+            } else {
+                format!("{} + {}", e1.license, e2.license)
+            };
+            let metadata = TranslationModelMetadata {
+                id: format!("{}+{}", e1.id, e2.id),
+                pair: pair.clone(),
+                size_bytes: e1.total_bytes() + e2.total_bytes(),
+                license,
+                local_path: d1,
+            };
+            eprintln!(
+                "translation: using English pivot {}→en→{} ({} + {})",
+                pair.source, pair.target, e1.id, e2.id
+            );
+            TranslationQueue::new(PivotProvider::new(Box::new(p1), Box::new(p2), metadata))
+        }
+    };
+    Ok(TranslationCoordinator::new(queue, pair, partial_enabled))
 }
 
 pub fn open_translation_coordinator_with_profile(
@@ -1255,6 +1346,28 @@ mod tests {
                 !segment_ids.contains_key(caption_id),
                 "inactive early caption {caption_id} should be pruned"
             );
+        }
+    }
+
+    #[test]
+    fn resolve_translation_route_errors_on_same_missing_and_unsupported_pairs() {
+        let same = LanguagePair::new("en", "EN");
+        assert!(matches!(
+            resolve_translation_route(&same, None),
+            Err(err) if err == "source and target language are both en"
+        ));
+
+        let unsupported = LanguagePair::new("xx", "yy");
+        assert!(matches!(
+            resolve_translation_route(&unsupported, None),
+            Err(err) if err == "no supported model for xx→yy"
+        ));
+
+        // Direct model not present in a clean temp data root returns a download error.
+        let direct = LanguagePair::new("en", "id");
+        let err = resolve_translation_route(&direct, Some("opus-mt-en-id-ct2-int8"));
+        if let Err(msg) = err {
+            assert_eq!(msg, "model opus-mt-en-id-ct2-int8 is not downloaded");
         }
     }
 }

@@ -4,15 +4,15 @@ use super::{
 };
 
 pub struct PivotProvider {
-    first: Box<dyn TranslationProvider>,
-    second: Box<dyn TranslationProvider>,
+    first: Box<dyn TranslationProvider + Send>,
+    second: Box<dyn TranslationProvider + Send>,
     metadata: TranslationModelMetadata,
 }
 
 impl PivotProvider {
     pub fn new(
-        first: Box<dyn TranslationProvider>,
-        second: Box<dyn TranslationProvider>,
+        first: Box<dyn TranslationProvider + Send>,
+        second: Box<dyn TranslationProvider + Send>,
         metadata: TranslationModelMetadata,
     ) -> Self {
         Self {

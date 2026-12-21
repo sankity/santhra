@@ -193,7 +193,10 @@ struct Common {
     )]
     translate: bool,
 
-    #[arg(long, help = "Target language id for translation, e.g. id or en")]
+    #[arg(
+        long,
+        help = "Target language code for translation, e.g. id, en, zh, ja, es, fr, de, hi, pt, ru"
+    )]
     target_language: Option<String>,
 }
 
@@ -287,17 +290,18 @@ impl Common {
 
     fn translation_model_id(&self, source: &str) -> Option<String> {
         let target = self.target_language.as_deref()?;
-        santhra_models::for_category(santhra_models::ModelCategory::Translation)
-            .into_iter()
-            .find(|model| {
-                model
-                    .translation_source
-                    .is_some_and(|value| value.eq_ignore_ascii_case(source))
-                    && model
-                        .translation_target
-                        .is_some_and(|value| value.eq_ignore_ascii_case(target))
-            })
-            .map(|model| model.id.to_owned())
+        santhra_models::translation_model_for_pair(source, target).map(|model| model.id.to_owned())
+    }
+
+    fn note_pivot_route(&self, source: &str, target: &str) {
+        if let Some(santhra_models::TranslationRoute::Pivot { first, second }) =
+            santhra_models::translation_route(source, target)
+        {
+            eprintln!(
+                "Note: translating {source}→{target} via English pivot ({} + {})",
+                first.id, second.id
+            );
+        }
     }
 
     fn options(&self) -> AsrOptions {
@@ -334,6 +338,12 @@ impl Common {
         let translation_model_id = language
             .as_deref()
             .and_then(|source| self.translation_model_id(source));
+        if self.translate
+            && let (Some(source), Some(target)) =
+                (language.as_deref(), self.target_language.as_deref())
+        {
+            self.note_pivot_route(source, target);
+        }
         Ok(SessionOptions {
             target: Target::from_key(target.as_deref()),
             model_dir: self.model_dir()?,
@@ -420,6 +430,7 @@ fn transcribe_wav(wav: PathBuf, common: Common) -> Result<()> {
     let mut translation = if common.translate {
         match (common.whisper_language(), common.target_language.as_deref()) {
             (Some(source), Some(target)) => {
+                common.note_pivot_route(&source, target);
                 santhra_runtime::session::open_translation_coordinator(&source, target, None, false)
             }
             (None, _) => {
