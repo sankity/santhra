@@ -1246,7 +1246,10 @@ for _ in sys.stdin:
             elapsed < Duration::from_secs(2),
             "queue shutdown waited too long on hung sidecar: {elapsed:?}"
         );
-        let update = queue.updates().recv_timeout(Duration::from_secs(1)).unwrap();
+        let update = queue
+            .updates()
+            .recv_timeout(Duration::from_secs(1))
+            .unwrap();
         assert!(matches!(
             update,
             super::super::TranslationUpdate::Failed {

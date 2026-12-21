@@ -956,9 +956,7 @@ mod tests {
         assert!(is_contextual_continuation_candidate(
             "the new settings will not take effect until a restart."
         ));
-        assert!(is_contextual_continuation_candidate(
-            "we checked the logs,"
-        ));
+        assert!(is_contextual_continuation_candidate("we checked the logs,"));
 
         // Empty, whitespace, short, internal punctuation, questions, and subordinator openers
         for rejected in [
@@ -1040,9 +1038,19 @@ mod tests {
         );
 
         // Extreme short and extreme long outputs
-        assert_eq!(split_contextual_translation("a b, c d", first, second), None);
-        let very_long = format!("{} mati, {} layanan", "sangat ".repeat(20), "ulang ".repeat(20));
-        assert_eq!(split_contextual_translation(&very_long, first, second), None);
+        assert_eq!(
+            split_contextual_translation("a b, c d", first, second),
+            None
+        );
+        let very_long = format!(
+            "{} mati, {} layanan",
+            "sangat ".repeat(20),
+            "ulang ".repeat(20)
+        );
+        assert_eq!(
+            split_contextual_translation(&very_long, first, second),
+            None
+        );
 
         // Sentence reordering causing word/char ratio failure
         assert_eq!(
@@ -1056,27 +1064,15 @@ mod tests {
 
         // EN↔ID punctuation differences: single semicolon works; missing or mixed comma+semicolon -> None
         assert_eq!(
-            split_contextual_translation(
-                "Karena server mati; kami ulang layanan",
-                first,
-                second
-            ),
+            split_contextual_translation("Karena server mati; kami ulang layanan", first, second),
             Some(("Karena server mati;".into(), "kami ulang layanan".into()))
         );
         assert_eq!(
-            split_contextual_translation(
-                "Karena server mati kami ulang layanan",
-                first,
-                second
-            ),
+            split_contextual_translation("Karena server mati kami ulang layanan", first, second),
             None
         );
         assert_eq!(
-            split_contextual_translation(
-                "Karena server mati, kami; ulang layanan",
-                first,
-                second
-            ),
+            split_contextual_translation("Karena server mati, kami; ulang layanan", first, second),
             None
         );
     }
