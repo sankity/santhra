@@ -1,9 +1,9 @@
 use std::collections::VecDeque;
 use std::env;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -16,6 +16,7 @@ use super::{
 const MAX_SIDECAR_RESTARTS: u8 = 2;
 const SIDECAR_READY_PREFIX: &str = "santhra-translate ready:";
 const SIDECAR_READY_TIMEOUT: Duration = Duration::from_secs(15);
+const SIDECAR_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_STDERR_TAIL_LINES: usize = 4;
 
 enum SendError {
@@ -26,13 +27,15 @@ enum SendError {
 pub struct SidecarProvider {
     child: Child,
     stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
+    stdout_rx: Receiver<io::Result<String>>,
     metadata: TranslationModelMetadata,
     binary: PathBuf,
     dir: PathBuf,
     source: String,
     target: String,
     threads: usize,
+    ready_timeout: Duration,
+    request_timeout: Duration,
     restarts: u8,
     next_id: u64,
 }
@@ -50,7 +53,7 @@ fn spawn_sidecar(
     target: &str,
     threads: usize,
     ready_timeout: Duration,
-) -> Result<(Child, ChildStdin, BufReader<ChildStdout>)> {
+) -> Result<(Child, ChildStdin, Receiver<io::Result<String>>)> {
     let bin_name = format!("santhra-translate{}", env::consts::EXE_SUFFIX);
     let mut cmd = Command::new(binary);
     cmd.arg("--model-dir")
@@ -132,7 +135,7 @@ fn spawn_sidecar(
         }
     };
     let (stdin, stdout) = match (child.stdin.take(), child.stdout.take()) {
-        (Some(stdin), Some(stdout)) => (stdin, BufReader::new(stdout)),
+        (Some(stdin), Some(stdout)) => (stdin, stdout),
         (None, _) => {
             kill_and_reap(&mut child);
             bail!("translation process stdin is unavailable");
@@ -142,8 +145,33 @@ fn spawn_sidecar(
             bail!("translation process stdout is unavailable");
         }
     };
+    let (stdout_tx, stdout_rx) = mpsc::sync_channel::<io::Result<String>>(1);
+    let mut stdout_reader = BufReader::new(stdout);
+    if let Err(err) = std::thread::Builder::new()
+        .name("santhra-translate-stdout".into())
+        .spawn(move || {
+            loop {
+                let mut line = String::new();
+                match stdout_reader.read_line(&mut line) {
+                    Ok(0) => break,
+                    Ok(_) => {
+                        if stdout_tx.send(Ok(line)).is_err() {
+                            break;
+                        }
+                    }
+                    Err(err) => {
+                        let _ = stdout_tx.send(Err(err));
+                        break;
+                    }
+                }
+            }
+        })
+    {
+        kill_and_reap(&mut child);
+        return Err(err).context("spawn translation stdout reader thread");
+    }
     match ready_rx.recv_timeout(ready_timeout) {
-        Ok(Ok(())) => Ok((child, stdin, stdout)),
+        Ok(Ok(())) => Ok((child, stdin, stdout_rx)),
         Ok(Err(summary)) => {
             kill_and_reap(&mut child);
             bail!("{} failed to start: {summary}", binary.display());
@@ -202,7 +230,7 @@ impl SidecarProvider {
         target: &str,
         threads: usize,
     ) -> Result<Self> {
-        Self::new_with_binary_timeout(
+        Self::new_with_binary_timeouts(
             binary,
             metadata,
             dir,
@@ -210,10 +238,12 @@ impl SidecarProvider {
             target,
             threads,
             SIDECAR_READY_TIMEOUT,
+            SIDECAR_REQUEST_TIMEOUT,
         )
     }
 
-    fn new_with_binary_timeout(
+    #[allow(clippy::too_many_arguments)]
+    fn new_with_binary_timeouts(
         binary: PathBuf,
         metadata: TranslationModelMetadata,
         dir: &Path,
@@ -221,8 +251,9 @@ impl SidecarProvider {
         target: &str,
         threads: usize,
         ready_timeout: Duration,
+        request_timeout: Duration,
     ) -> Result<Self> {
-        let (child, stdin, stdout) = spawn_sidecar(
+        let (child, stdin, stdout_rx) = spawn_sidecar(
             &binary,
             dir,
             &metadata.id,
@@ -234,13 +265,15 @@ impl SidecarProvider {
         Ok(Self {
             child,
             stdin,
-            stdout,
+            stdout_rx,
             metadata,
             binary,
             dir: dir.to_path_buf(),
             source: source.to_owned(),
             target: target.to_owned(),
             threads,
+            ready_timeout,
+            request_timeout,
             restarts: 0,
             next_id: 0,
         })
@@ -248,18 +281,18 @@ impl SidecarProvider {
 
     fn respawn(&mut self) -> Result<()> {
         kill_and_reap(&mut self.child);
-        let (child, stdin, stdout) = spawn_sidecar(
+        let (child, stdin, stdout_rx) = spawn_sidecar(
             &self.binary,
             &self.dir,
             &self.metadata.id,
             &self.source,
             &self.target,
             self.threads,
-            SIDECAR_READY_TIMEOUT,
+            self.ready_timeout,
         )?;
         self.child = child;
         self.stdin = stdin;
-        self.stdout = stdout;
+        self.stdout_rx = stdout_rx;
         Ok(())
     }
 
@@ -282,14 +315,16 @@ impl SidecarProvider {
         self.stdin
             .flush()
             .map_err(|err| SendError::Ipc(err.to_string()))?;
-        let mut line = String::new();
-        let read = self
-            .stdout
-            .read_line(&mut line)
-            .map_err(|err| SendError::Ipc(err.to_string()))?;
-        if read == 0 {
-            return Err(SendError::Ipc("translation process exited".into()));
-        }
+        let line = match self.stdout_rx.recv_timeout(self.request_timeout) {
+            Ok(Ok(line)) => line,
+            Ok(Err(err)) => return Err(SendError::Ipc(err.to_string())),
+            Err(RecvTimeoutError::Timeout) => {
+                return Err(SendError::Ipc("translation request timed out".into()));
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(SendError::Ipc("translation process exited".into()));
+            }
+        };
         let response: serde_json::Value = serde_json::from_str(&line)
             .map_err(|err| SendError::Backend(TranslationError::Backend(err.to_string())))?;
         if response["id"].as_u64() != Some(id) {
@@ -820,7 +855,7 @@ import time
 time.sleep(5)
 "#;
         let mock = write_mock_sidecar(&root, "mock-hang", script);
-        let err = SidecarProvider::new_with_binary_timeout(
+        let err = SidecarProvider::new_with_binary_timeouts(
             mock,
             test_metadata(),
             &root,
@@ -828,6 +863,7 @@ time.sleep(5)
             "id",
             1,
             Duration::from_millis(150),
+            SIDECAR_REQUEST_TIMEOUT,
         )
         .err()
         .expect("expected timeout error when sidecar never reports ready");
@@ -923,6 +959,301 @@ for line in sys.stdin:
         }
         assert_eq!(provider.restarts, 0);
         drop(provider);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sidecar_rejects_batch_with_too_many_results() {
+        let _guard = MOCK_SIDECAR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let root = make_temp_dir("too-many-results");
+        let script = r#"#!/usr/bin/env python3
+import json, sys
+print("santhra-translate ready: mock", file=sys.stderr, flush=True)
+for line in sys.stdin:
+    req = json.loads(line)
+    print(json.dumps({"id": req["id"], "texts": ["one", "two", "three"], "error": None}), flush=True)
+"#;
+        let mock = write_mock_sidecar(&root, "mock-too-many", script);
+        let mut provider =
+            SidecarProvider::new_with_binary(mock, test_metadata(), &root, "en", "id", 1).unwrap();
+        let pair = super::super::LanguagePair::new("en", "id");
+        let results = provider.translate_batch(&[
+            TranslationRequest {
+                segment_id: 1,
+                pair: pair.clone(),
+                text: "First.".into(),
+            },
+            TranslationRequest {
+                segment_id: 2,
+                pair,
+                text: "Second.".into(),
+            },
+        ]);
+        assert_eq!(results.len(), 2);
+        for res in results {
+            assert!(
+                matches!(res, Err(TranslationError::Backend(msg)) if msg.contains("size mismatch"))
+            );
+        }
+        assert_eq!(provider.restarts, 0);
+        drop(provider);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sidecar_recovers_from_mid_request_hang_timeout() {
+        let _guard = MOCK_SIDECAR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let root = make_temp_dir("hang-recover");
+        let counter = root.join("spawns.txt");
+        let script = format!(
+            r#"#!/usr/bin/env python3
+import json, os, sys, time
+counter_path = {counter:?}
+count = 0
+if os.path.exists(counter_path):
+    with open(counter_path) as f:
+        count = int(f.read().strip() or "0")
+count += 1
+with open(counter_path, "w") as f:
+    f.write(str(count))
+print("santhra-translate ready: mock", file=sys.stderr, flush=True)
+for line in sys.stdin:
+    req = json.loads(line)
+    if count == 1:
+        time.sleep(10)
+        continue
+    texts = [f"ok{{count}}:{{t}}" for t in req["texts"]]
+    print(json.dumps({{"id": req["id"], "texts": texts, "error": None}}), flush=True)
+"#,
+            counter = counter.to_str().unwrap()
+        );
+        let mock = write_mock_sidecar(&root, "mock-hang-once", &script);
+        let mut provider = SidecarProvider::new_with_binary_timeouts(
+            mock,
+            test_metadata(),
+            &root,
+            "en",
+            "id",
+            1,
+            SIDECAR_READY_TIMEOUT,
+            Duration::from_millis(150),
+        )
+        .unwrap();
+
+        let started = std::time::Instant::now();
+        let res = provider
+            .translate(&TranslationRequest {
+                segment_id: 1,
+                pair: super::super::LanguagePair::new("en", "id"),
+                text: "hello".into(),
+            })
+            .unwrap();
+        let elapsed = started.elapsed();
+
+        assert_eq!(res.text, "ok2:hello");
+        assert_eq!(provider.restarts, 1);
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "hang recovery took too long: {elapsed:?}"
+        );
+        assert_eq!(fs::read_to_string(&counter).unwrap().trim(), "2");
+
+        drop(provider);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sidecar_fails_cleanly_when_hang_exhausts_restarts() {
+        let _guard = MOCK_SIDECAR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let root = make_temp_dir("hang-exhaust");
+        let counter = root.join("spawns.txt");
+        let script = format!(
+            r#"#!/usr/bin/env python3
+import os, sys, time
+counter_path = {counter:?}
+count = 0
+if os.path.exists(counter_path):
+    with open(counter_path) as f:
+        count = int(f.read().strip() or "0")
+count += 1
+with open(counter_path, "w") as f:
+    f.write(str(count))
+print("santhra-translate ready: mock", file=sys.stderr, flush=True)
+for _ in sys.stdin:
+    time.sleep(10)
+"#,
+            counter = counter.to_str().unwrap()
+        );
+        let mock = write_mock_sidecar(&root, "mock-hang-always", &script);
+        let mut provider = SidecarProvider::new_with_binary_timeouts(
+            mock,
+            test_metadata(),
+            &root,
+            "en",
+            "id",
+            1,
+            SIDECAR_READY_TIMEOUT,
+            Duration::from_millis(150),
+        )
+        .unwrap();
+        let pair = super::super::LanguagePair::new("en", "id");
+
+        let started = std::time::Instant::now();
+        let r1 = provider.translate(&TranslationRequest {
+            segment_id: 1,
+            pair: pair.clone(),
+            text: "one".into(),
+        });
+        assert!(matches!(r1, Err(TranslationError::Backend(msg)) if msg.contains("timed out")));
+        assert_eq!(provider.restarts, 1);
+
+        let r2 = provider.translate(&TranslationRequest {
+            segment_id: 2,
+            pair: pair.clone(),
+            text: "two".into(),
+        });
+        assert!(matches!(r2, Err(TranslationError::Backend(msg)) if msg.contains("timed out")));
+        assert_eq!(provider.restarts, MAX_SIDECAR_RESTARTS);
+
+        let r3 = provider.translate(&TranslationRequest {
+            segment_id: 3,
+            pair,
+            text: "three".into(),
+        });
+        assert!(
+            matches!(r3, Err(TranslationError::Backend(msg)) if msg.contains("timed out") && msg.contains("restart limit"))
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "hang exhaustion took too long: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(fs::read_to_string(&counter).unwrap().trim(), "3");
+
+        drop(provider);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sidecar_recovers_from_unexpected_stdout_eof() {
+        let _guard = MOCK_SIDECAR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let root = make_temp_dir("stdout-eof");
+        let counter = root.join("spawns.txt");
+        let script = format!(
+            r#"#!/usr/bin/env python3
+import json, os, sys, time
+counter_path = {counter:?}
+count = 0
+if os.path.exists(counter_path):
+    with open(counter_path) as f:
+        count = int(f.read().strip() or "0")
+count += 1
+with open(counter_path, "w") as f:
+    f.write(str(count))
+print("santhra-translate ready: mock", file=sys.stderr, flush=True)
+while True:
+    line = sys.stdin.readline()
+    if not line:
+        break
+    if count == 1:
+        sys.stdout.flush()
+        os.close(1)
+        time.sleep(5)
+        break
+    req = json.loads(line)
+    texts = [f"ok{{count}}:{{t}}" for t in req["texts"]]
+    print(json.dumps({{"id": req["id"], "texts": texts, "error": None}}), flush=True)
+"#,
+            counter = counter.to_str().unwrap()
+        );
+        let mock = write_mock_sidecar(&root, "mock-stdout-eof", &script);
+        let mut provider = SidecarProvider::new_with_binary_timeouts(
+            mock,
+            test_metadata(),
+            &root,
+            "en",
+            "id",
+            1,
+            SIDECAR_READY_TIMEOUT,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+
+        let started = std::time::Instant::now();
+        let res = provider
+            .translate(&TranslationRequest {
+                segment_id: 1,
+                pair: super::super::LanguagePair::new("en", "id"),
+                text: "hello".into(),
+            })
+            .unwrap();
+        let elapsed = started.elapsed();
+
+        assert_eq!(res.text, "ok2:hello");
+        assert_eq!(provider.restarts, 1);
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "stdout EOF recovery should not wait for timeout: {elapsed:?}"
+        );
+        assert_eq!(fs::read_to_string(&counter).unwrap().trim(), "2");
+
+        drop(provider);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn queue_shutdown_with_pending_hung_sidecar_does_not_deadlock() {
+        let _guard = MOCK_SIDECAR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let root = make_temp_dir("queue-shutdown-hang");
+        let script = r#"#!/usr/bin/env python3
+import sys, time
+print("santhra-translate ready: mock", file=sys.stderr, flush=True)
+for _ in sys.stdin:
+    time.sleep(10)
+"#;
+        let mock = write_mock_sidecar(&root, "mock-queue-hang", script);
+        let provider = SidecarProvider::new_with_binary_timeouts(
+            mock,
+            test_metadata(),
+            &root,
+            "en",
+            "id",
+            1,
+            SIDECAR_READY_TIMEOUT,
+            Duration::from_millis(150),
+        )
+        .unwrap();
+
+        let mut queue = super::super::TranslationQueue::new(provider);
+        queue
+            .submit(super::super::TranslationJob::Final {
+                segment_id: 42,
+                text: "hello".into(),
+                pair: super::super::LanguagePair::new("en", "id"),
+            })
+            .unwrap();
+
+        let started = std::time::Instant::now();
+        queue.shutdown();
+        let elapsed = started.elapsed();
+
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "queue shutdown waited too long on hung sidecar: {elapsed:?}"
+        );
+        let update = queue.updates().recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(matches!(
+            update,
+            super::super::TranslationUpdate::Failed {
+                segment_id: Some(42),
+                message,
+            } if message.contains("timed out")
+        ));
         let _ = fs::remove_dir_all(&root);
     }
 }
