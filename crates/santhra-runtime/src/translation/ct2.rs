@@ -11,8 +11,8 @@ use ct2rs::{Config, Tokenizer as Ct2Tokenizer, TranslationOptions, Translator};
 use sentencepiece_rust::SentencePieceProcessor;
 
 use super::{
-    TRANSLATION_CHUNK_WORDS, TranslationError, TranslationModelMetadata, TranslationProvider,
-    TranslationRequest, TranslationResult, normalize_source_for_mt, split_for_translation,
+    PreparedTranslationBatch, TranslationDecodeOptions, TranslationError, TranslationModelMetadata,
+    TranslationProvider, TranslationRequest, TranslationResourceProfile, TranslationResult,
 };
 
 struct SpTokenizer {
@@ -43,11 +43,23 @@ pub struct Ct2Provider {
 
 impl Ct2Provider {
     pub fn new(metadata: TranslationModelMetadata, dir: &Path) -> Result<Self> {
+        Self::new_with_threads(metadata, dir, TranslationResourceProfile::Low.threads())
+    }
+
+    pub fn new_with_threads(
+        metadata: TranslationModelMetadata,
+        dir: &Path,
+        threads: usize,
+    ) -> Result<Self> {
         let tokenizer = SpTokenizer {
             encoder: SentencePieceProcessor::open(dir.join("source.spm"))?,
             decoder: SentencePieceProcessor::open(dir.join("target.spm"))?,
         };
-        let translator = Translator::with_tokenizer(dir, tokenizer, &Config::default())?;
+        let config = Config {
+            num_threads_per_replica: threads,
+            ..Config::default()
+        };
+        let translator = Translator::with_tokenizer(dir, tokenizer, &config)?;
         Ok(Self {
             translator,
             metadata,
@@ -64,32 +76,43 @@ impl TranslationProvider for Ct2Provider {
         &mut self,
         request: &TranslationRequest,
     ) -> Result<TranslationResult, TranslationError> {
-        if !self.supports(&request.pair) {
-            return Err(TranslationError::UnsupportedPair(request.pair.clone()));
-        }
-        let source = normalize_source_for_mt(&request.text);
-        let options = TranslationOptions {
-            beam_size: 1,
-            ..Default::default()
+        self.translate_batch_with_options(
+            std::slice::from_ref(request),
+            TranslationDecodeOptions::default(),
+        )
+        .into_iter()
+        .next()
+        .expect("single-request batch returns one result")
+    }
+
+    fn translate_batch(
+        &mut self,
+        requests: &[TranslationRequest],
+    ) -> Vec<Result<TranslationResult, TranslationError>> {
+        self.translate_batch_with_options(requests, TranslationDecodeOptions::default())
+    }
+
+    fn translate_batch_with_options(
+        &mut self,
+        requests: &[TranslationRequest],
+        options: TranslationDecodeOptions,
+    ) -> Vec<Result<TranslationResult, TranslationError>> {
+        let batch = PreparedTranslationBatch::prepare(requests, |pair| self.supports(pair));
+        let translated = if batch.chunks.is_empty() {
+            Ok(Vec::new())
+        } else {
+            let ct2_options = TranslationOptions {
+                beam_size: options.beam_size,
+                no_repeat_ngram_size: options.no_repeat_ngram_size,
+                repetition_penalty: options.repetition_penalty,
+                ..Default::default()
+            };
+            let refs: Vec<&str> = batch.chunks.iter().map(String::as_str).collect();
+            self.translator
+                .translate_batch(&refs, &ct2_options, None)
+                .map(|results| results.into_iter().map(|(text, _)| text).collect())
+                .map_err(|err| TranslationError::Backend(err.to_string()))
         };
-        let mut translated = Vec::new();
-        for chunk in split_for_translation(&source, TRANSLATION_CHUNK_WORDS) {
-            let out = self
-                .translator
-                .translate_batch(&[chunk.as_str()], &options, None)
-                .map_err(|err| TranslationError::Backend(err.to_string()))?;
-            translated.push(
-                out.first()
-                    .map(|(text, _)| text.clone())
-                    .unwrap_or_default(),
-            );
-        }
-        Ok(TranslationResult {
-            segment_id: request.segment_id,
-            pair: request.pair.clone(),
-            text: translated.join(" "),
-            model_id: self.metadata.id.clone(),
-            confidence: None,
-        })
+        batch.reassemble(requests, &self.metadata.id, translated)
     }
 }

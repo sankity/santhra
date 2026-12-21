@@ -109,6 +109,68 @@ impl fmt::Display for TranslationError {
 
 impl std::error::Error for TranslationError {}
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TranslationResourceProfile {
+    Low,
+    Balanced,
+    Performance,
+}
+
+impl TranslationResourceProfile {
+    pub fn threads(self) -> usize {
+        match self {
+            Self::Low => 1,
+            Self::Balanced => 2,
+            Self::Performance => std::thread::available_parallelism()
+                .map(|n| (n.get() / 2).clamp(2, 4))
+                .unwrap_or(2),
+        }
+    }
+
+    pub fn from_preset(preset: Option<crate::preset::RecognitionPreset>) -> Self {
+        match preset {
+            Some(crate::preset::RecognitionPreset::Fast) => Self::Low,
+            Some(crate::preset::RecognitionPreset::Balanced) => Self::Balanced,
+            Some(crate::preset::RecognitionPreset::Accurate) => Self::Performance,
+            #[cfg(target_os = "android")]
+            None => Self::Low,
+            #[cfg(not(target_os = "android"))]
+            None => Self::Balanced,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TranslationDecodeOptions {
+    pub beam_size: usize,
+    pub no_repeat_ngram_size: usize,
+    pub repetition_penalty: f32,
+}
+
+impl Default for TranslationDecodeOptions {
+    fn default() -> Self {
+        Self::preview()
+    }
+}
+
+impl TranslationDecodeOptions {
+    pub fn preview() -> Self {
+        Self {
+            beam_size: 1,
+            no_repeat_ngram_size: 0,
+            repetition_penalty: 1.0,
+        }
+    }
+
+    pub fn final_default() -> Self {
+        Self {
+            beam_size: 2,
+            no_repeat_ngram_size: 3,
+            repetition_penalty: 1.05,
+        }
+    }
+}
+
 pub trait TranslationProvider {
     fn metadata(&self) -> &TranslationModelMetadata;
 
@@ -120,6 +182,103 @@ pub trait TranslationProvider {
         &mut self,
         request: &TranslationRequest,
     ) -> Result<TranslationResult, TranslationError>;
+
+    fn translate_batch(
+        &mut self,
+        requests: &[TranslationRequest],
+    ) -> Vec<Result<TranslationResult, TranslationError>> {
+        requests.iter().map(|req| self.translate(req)).collect()
+    }
+
+    fn translate_batch_with_options(
+        &mut self,
+        requests: &[TranslationRequest],
+        _options: TranslationDecodeOptions,
+    ) -> Vec<Result<TranslationResult, TranslationError>> {
+        self.translate_batch(requests)
+    }
+}
+
+pub(crate) struct PreparedTranslationBatch {
+    pub chunks: Vec<String>,
+    slots: Vec<PreparedSlot>,
+}
+
+enum PreparedSlot {
+    Err(TranslationError),
+    Chunks { start: usize, len: usize },
+}
+
+impl PreparedTranslationBatch {
+    pub(crate) fn prepare(
+        requests: &[TranslationRequest],
+        mut supports: impl FnMut(&LanguagePair) -> bool,
+    ) -> Self {
+        let mut chunks = Vec::new();
+        let mut slots = Vec::with_capacity(requests.len());
+        for request in requests {
+            if !supports(&request.pair) {
+                slots.push(PreparedSlot::Err(TranslationError::UnsupportedPair(
+                    request.pair.clone(),
+                )));
+                continue;
+            }
+            let normalized = normalize_source_for_mt(&request.text);
+            let start = chunks.len();
+            chunks.extend(segment_for_translation(&normalized));
+            slots.push(PreparedSlot::Chunks {
+                start,
+                len: chunks.len() - start,
+            });
+        }
+        Self { chunks, slots }
+    }
+
+    pub(crate) fn reassemble(
+        self,
+        requests: &[TranslationRequest],
+        model_id: &str,
+        translated_chunks: Result<Vec<String>, TranslationError>,
+    ) -> Vec<Result<TranslationResult, TranslationError>> {
+        let translated = match translated_chunks {
+            Ok(items) => {
+                if items.len() != self.chunks.len() {
+                    Err(TranslationError::Backend(format!(
+                        "translation batch size mismatch: expected {}, got {}",
+                        self.chunks.len(),
+                        items.len()
+                    )))
+                } else {
+                    Ok(items)
+                }
+            }
+            Err(err) => Err(err),
+        };
+        self.slots
+            .into_iter()
+            .zip(requests)
+            .map(|(slot, request)| match slot {
+                PreparedSlot::Err(err) => Err(err),
+                PreparedSlot::Chunks { len: 0, .. } => Ok(TranslationResult {
+                    segment_id: request.segment_id,
+                    pair: request.pair.clone(),
+                    text: String::new(),
+                    model_id: model_id.to_owned(),
+                    confidence: None,
+                }),
+                PreparedSlot::Chunks { start, len } => match &translated {
+                    Ok(items) => Ok(TranslationResult {
+                        segment_id: request.segment_id,
+                        pair: request.pair.clone(),
+                        text: items[start..start + len].join(" "),
+                        model_id: model_id.to_owned(),
+                        confidence: None,
+                    }),
+                    Err(err) => Err(err.clone()),
+                },
+            })
+            .collect()
+    }
 }
 
 pub const TRANSLATION_QUEUE_CAPACITY: usize = 16;
@@ -625,5 +784,101 @@ mod tests {
     #[test]
     fn queue_is_bounded() {
         assert_eq!(TRANSLATION_QUEUE_CAPACITY, 16);
+    }
+
+    #[test]
+    fn resource_profile_threads_and_presets() {
+        use crate::preset::RecognitionPreset;
+
+        assert_eq!(TranslationResourceProfile::Low.threads(), 1);
+        assert_eq!(TranslationResourceProfile::Balanced.threads(), 2);
+        let perf = TranslationResourceProfile::Performance.threads();
+        assert!((2..=4).contains(&perf));
+
+        assert_eq!(
+            TranslationResourceProfile::from_preset(Some(RecognitionPreset::Fast)),
+            TranslationResourceProfile::Low
+        );
+        assert_eq!(
+            TranslationResourceProfile::from_preset(Some(RecognitionPreset::Balanced)),
+            TranslationResourceProfile::Balanced
+        );
+        assert_eq!(
+            TranslationResourceProfile::from_preset(Some(RecognitionPreset::Accurate)),
+            TranslationResourceProfile::Performance
+        );
+        #[cfg(target_os = "android")]
+        assert_eq!(
+            TranslationResourceProfile::from_preset(None),
+            TranslationResourceProfile::Low
+        );
+        #[cfg(not(target_os = "android"))]
+        assert_eq!(
+            TranslationResourceProfile::from_preset(None),
+            TranslationResourceProfile::Balanced
+        );
+
+        assert_eq!(
+            TranslationDecodeOptions::default(),
+            TranslationDecodeOptions::preview()
+        );
+        assert_eq!(
+            TranslationDecodeOptions::final_default(),
+            TranslationDecodeOptions {
+                beam_size: 2,
+                no_repeat_ngram_size: 3,
+                repetition_penalty: 1.05,
+            }
+        );
+    }
+
+    #[test]
+    fn prepared_batch_flattens_and_reassembles_mixed_requests() {
+        let supported = LanguagePair::new("en", "id");
+        let unsupported = LanguagePair::new("fr", "id");
+        let requests = vec![
+            TranslationRequest {
+                segment_id: 1,
+                pair: supported.clone(),
+                text: "HELLO WORLD. SECOND SENTENCE!".into(),
+            },
+            TranslationRequest {
+                segment_id: 2,
+                pair: supported.clone(),
+                text: "   ".into(),
+            },
+            TranslationRequest {
+                segment_id: 3,
+                pair: unsupported.clone(),
+                text: "bonjour".into(),
+            },
+            TranslationRequest {
+                segment_id: 4,
+                pair: supported.clone(),
+                text: "Final line.".into(),
+            },
+        ];
+        let batch = PreparedTranslationBatch::prepare(&requests, |pair| pair.matches(&supported));
+        assert_eq!(
+            batch.chunks,
+            vec!["hello world.", "second sentence!", "Final line."]
+        );
+        let mapped = batch
+            .chunks
+            .iter()
+            .map(|c| format!("ID[{c}]"))
+            .collect::<Vec<_>>();
+        let out = batch.reassemble(&requests, "model-x", Ok(mapped));
+        assert_eq!(out.len(), 4);
+        assert_eq!(
+            out[0].as_ref().unwrap().text,
+            "ID[hello world.] ID[second sentence!]"
+        );
+        assert_eq!(out[0].as_ref().unwrap().segment_id, 1);
+        assert_eq!(out[1].as_ref().unwrap().text, "");
+        assert_eq!(out[1].as_ref().unwrap().segment_id, 2);
+        assert_eq!(out[2], Err(TranslationError::UnsupportedPair(unsupported)));
+        assert_eq!(out[3].as_ref().unwrap().text, "ID[Final line.]");
+        assert_eq!(out[3].as_ref().unwrap().segment_id, 4);
     }
 }
