@@ -14,6 +14,7 @@ struct CliArgs {
     model_id: String,
     source: String,
     target: String,
+    target_prefix: Option<String>,
     threads: usize,
     beam_size: usize,
     no_repeat_ngram: usize,
@@ -48,11 +49,16 @@ struct Response {
 struct SpTokenizer {
     encoder: SentencePieceProcessor,
     decoder: SentencePieceProcessor,
+    target_prefix: Option<String>,
 }
 
 impl Ct2Tokenizer for SpTokenizer {
     fn encode(&self, input: &str) -> Result<Vec<String>> {
-        let mut pieces = self.encoder.encode_pieces(input)?;
+        let mut pieces = Vec::new();
+        if let Some(prefix) = &self.target_prefix {
+            pieces.push(prefix.clone());
+        }
+        pieces.extend(self.encoder.encode_pieces(input)?);
         pieces.push("</s>".to_string());
         Ok(pieces)
     }
@@ -83,6 +89,7 @@ fn parse_args_from(mut args: impl Iterator<Item = String>) -> Result<CliArgs> {
     let mut model_id = None;
     let mut source = None;
     let mut target = None;
+    let mut target_prefix = None;
     let mut threads = 0usize;
     let mut beam_size = 1usize;
     let mut no_repeat_ngram = 0usize;
@@ -93,6 +100,7 @@ fn parse_args_from(mut args: impl Iterator<Item = String>) -> Result<CliArgs> {
             "--model-id" => model_id = args.next(),
             "--source" => source = args.next(),
             "--target" => target = args.next(),
+            "--target-prefix" => target_prefix = args.next().filter(|v| !v.is_empty()),
             "--threads" => threads = next_arg(&mut args, "--threads")?,
             "--beam-size" => beam_size = next_arg(&mut args, "--beam-size")?,
             "--no-repeat-ngram" => no_repeat_ngram = next_arg(&mut args, "--no-repeat-ngram")?,
@@ -107,6 +115,7 @@ fn parse_args_from(mut args: impl Iterator<Item = String>) -> Result<CliArgs> {
         model_id: model_id.context("missing --model-id")?,
         source: source.context("missing --source")?,
         target: target.context("missing --target")?,
+        target_prefix,
         threads,
         beam_size,
         no_repeat_ngram,
@@ -209,6 +218,7 @@ fn main() -> Result<()> {
     let tokenizer = SpTokenizer {
         encoder: SentencePieceProcessor::open(args.model_dir.join("source.spm"))?,
         decoder: SentencePieceProcessor::open(args.model_dir.join("target.spm"))?,
+        target_prefix: args.target_prefix.clone(),
     };
     let config = Config {
         num_threads_per_replica: args.threads,
@@ -266,6 +276,7 @@ mod tests {
         assert_eq!(defaults.beam_size, 1);
         assert_eq!(defaults.no_repeat_ngram, 0);
         assert_eq!(defaults.repetition_penalty, 1.0);
+        assert_eq!(defaults.target_prefix, None);
 
         let custom = parse_args_from(
             [
@@ -294,6 +305,49 @@ mod tests {
         assert_eq!(custom.beam_size, 3);
         assert_eq!(custom.no_repeat_ngram, 3);
         assert_eq!(custom.repetition_penalty, 1.05);
+        assert_eq!(custom.target_prefix, None);
+    }
+
+    #[test]
+    fn parse_args_handles_optional_target_prefix() {
+        let with_prefix = parse_args_from(
+            [
+                "--model-dir",
+                "/tmp/model",
+                "--model-id",
+                "opus-mt-en-zh",
+                "--source",
+                "en",
+                "--target",
+                "zh",
+                "--target-prefix",
+                ">>cmn_Hans<<",
+            ]
+            .into_iter()
+            .map(String::from),
+        )
+        .unwrap();
+        assert_eq!(with_prefix.target_prefix.as_deref(), Some(">>cmn_Hans<<"));
+
+        let empty_prefix = parse_args_from(
+            [
+                "--model-dir",
+                "/tmp/model",
+                "--model-id",
+                "opus-mt-en-zh",
+                "--source",
+                "en",
+                "--target",
+                "zh",
+                "--target-prefix",
+                "",
+            ]
+            .into_iter()
+            .map(String::from),
+        )
+        .unwrap();
+        assert_eq!(empty_prefix.target_prefix, None);
+        assert_eq!(default_args().target_prefix, None);
     }
 
     #[test]

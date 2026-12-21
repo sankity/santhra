@@ -117,6 +117,11 @@ pub fn split_for_translation(text: &str, max_words: usize) -> Vec<String> {
 
     let words: Vec<&str> = trimmed.split_whitespace().collect();
     let mut out = Vec::new();
+    if is_cjk_dominant(trimmed) {
+        let max_cjk_chars = max_words.saturating_mul(2).max(16);
+        split_cjk_for_translation(trimmed, max_cjk_chars, &mut out);
+        return out;
+    }
     let mut start = 0;
     for idx in 0..words.len() {
         if idx + 1 < words.len() && is_sentence_boundary(words[idx], words[idx + 1]) {
@@ -396,6 +401,113 @@ fn ends_with_clause_punct(word: &str) -> bool {
         .chars()
         .last()
         .is_some_and(|ch| matches!(ch, ',' | ';' | ':' | '—' | '–'))
+}
+
+fn is_cjk_ideograph_or_kana(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{4E00}'..='\u{9FFF}'
+            | '\u{3400}'..='\u{4DBF}'
+            | '\u{3040}'..='\u{309F}'
+            | '\u{30A0}'..='\u{30FF}'
+    )
+}
+
+fn is_cjk(ch: char) -> bool {
+    is_cjk_ideograph_or_kana(ch) || matches!(ch, '\u{3000}'..='\u{303F}' | '\u{FF00}'..='\u{FFEF}')
+}
+
+fn is_cjk_dominant(text: &str) -> bool {
+    let mut has_cjk_script = false;
+    let mut cjk_chars = 0usize;
+    let mut non_ws_chars = 0usize;
+    for ch in text.chars() {
+        if ch.is_whitespace() {
+            continue;
+        }
+        non_ws_chars += 1;
+        if is_cjk(ch) {
+            cjk_chars += 1;
+            if is_cjk_ideograph_or_kana(ch) {
+                has_cjk_script = true;
+            }
+        }
+    }
+    has_cjk_script && cjk_chars * 2 >= non_ws_chars
+}
+
+fn is_cjk_sentence_end(ch: char) -> bool {
+    matches!(ch, '。' | '！' | '？' | '!' | '?')
+}
+
+fn is_cjk_closing_quote(ch: char) -> bool {
+    matches!(ch, '」' | '』' | '”' | '）' | ')' | '"')
+}
+
+fn is_cjk_clause_punct(ch: char) -> bool {
+    matches!(ch, '，' | '、' | '；' | '：' | ',' | ';')
+}
+
+fn trim_char_slice(mut chars: &[char]) -> &[char] {
+    while let Some((first, rest)) = chars.split_first() {
+        if first.is_whitespace() {
+            chars = rest;
+        } else {
+            break;
+        }
+    }
+    while let Some((last, rest)) = chars.split_last() {
+        if last.is_whitespace() {
+            chars = rest;
+        } else {
+            break;
+        }
+    }
+    chars
+}
+
+fn split_cjk_for_translation(text: &str, max_cjk_chars: usize, out: &mut Vec<String>) {
+    let chars: Vec<char> = text.chars().collect();
+    let mut start = 0;
+    let mut i = 0;
+    while i < chars.len() {
+        if is_cjk_sentence_end(chars[i]) {
+            while i + 1 < chars.len()
+                && (is_cjk_sentence_end(chars[i + 1]) || is_cjk_closing_quote(chars[i + 1]))
+            {
+                i += 1;
+            }
+            split_long_cjk_sentence(&chars[start..=i], max_cjk_chars, out);
+            start = i + 1;
+        }
+        i += 1;
+    }
+    if start < chars.len() {
+        split_long_cjk_sentence(&chars[start..], max_cjk_chars, out);
+    }
+}
+
+fn split_long_cjk_sentence(chars: &[char], max_cjk_chars: usize, out: &mut Vec<String>) {
+    let mut rest = trim_char_slice(chars);
+    while rest.len() > max_cjk_chars {
+        let len = rest.len();
+        let n_chunks = len.div_ceil(max_cjk_chars);
+        let balanced = len.div_ceil(n_chunks);
+        let min_side = 8.min(max_cjk_chars / 2).max(1);
+        let min_for_count = len.saturating_sub((n_chunks - 1) * max_cjk_chars);
+        let lo = min_side.max(min_for_count);
+        let hi = max_cjk_chars.min(len.saturating_sub(min_side));
+        let split_at =
+            best_split(lo, hi, balanced, |i| is_cjk_clause_punct(rest[i - 1])).unwrap_or(balanced);
+        let chunk = trim_char_slice(&rest[..split_at]);
+        if !chunk.is_empty() {
+            out.push(chunk.iter().collect());
+        }
+        rest = trim_char_slice(&rest[split_at..]);
+    }
+    if !rest.is_empty() {
+        out.push(rest.iter().collect());
+    }
 }
 
 fn is_conjunction(word: &str) -> bool {
@@ -1075,5 +1187,61 @@ mod tests {
             split_contextual_translation("Karena server mati, kami; ulang layanan", first, second),
             None
         );
+    }
+
+    #[test]
+    fn splits_cjk_sentences_on_fullwidth_punctuation() {
+        let zh = "你好世界。今天天气很好！你想去哪里？";
+        assert_eq!(
+            segment_for_translation(zh),
+            vec!["你好世界。", "今天天气很好！", "你想去哪里？"]
+        );
+
+        let ja = "こんにちは。「大丈夫ですか？」はい、元気です。";
+        assert_eq!(
+            segment_for_translation(ja),
+            vec!["こんにちは。", "「大丈夫ですか？」", "はい、元気です。"]
+        );
+    }
+
+    #[test]
+    fn splits_long_cjk_sentence_on_clause_punctuation_and_char_budget() {
+        let punctuated = "今天的会议讨论了系统的整体架构和未来的扩展计划，然后团队一起确认了下一季度的开发重点，以及各个模块之间如何进行高效协作与测试验证。";
+        let chunks = segment_for_translation(punctuated);
+        assert!(chunks.len() >= 2, "chunks={chunks:?}");
+        assert!(
+            chunks[0].ends_with('，'),
+            "expected split at CJK comma, got {:?}",
+            chunks[0]
+        );
+        let max_cjk_chars = TRANSLATION_CHUNK_WORDS * 2;
+        assert!(
+            chunks
+                .iter()
+                .all(|chunk| chunk.chars().count() <= max_cjk_chars),
+            "chunks={chunks:?}"
+        );
+        assert_eq!(chunks.concat(), punctuated);
+
+        let unpunctuated = "这是一个没有标点符号的非常长的中文句子用于测试在没有逗号或者句号的情况下是否能够按照字符数量均衡切分避免超过模型输入长度限制导致翻译质量下降或者被截断丢失重要信息";
+        let chunks = segment_for_translation(unpunctuated);
+        assert_eq!(chunks.len(), 2, "chunks={chunks:?}");
+        assert!(
+            chunks
+                .iter()
+                .all(|chunk| chunk.chars().count() <= max_cjk_chars),
+            "chunks={chunks:?}"
+        );
+        assert_eq!(chunks.concat(), unpunctuated);
+    }
+
+    #[test]
+    fn normalize_source_for_mt_leaves_cjk_and_devanagari_untouched() {
+        let zh = "你好世界今天天气真好";
+        let ja = "今日はとても良い天気です";
+        let hi = "नमस्ते दुनिया आज मौसम अच्छा है";
+        assert_eq!(normalize_source_for_mt(zh), zh);
+        assert_eq!(normalize_source_for_mt(ja), ja);
+        assert_eq!(normalize_source_for_mt(hi), hi);
     }
 }

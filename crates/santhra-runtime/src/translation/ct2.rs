@@ -18,11 +18,16 @@ use super::{
 struct SpTokenizer {
     encoder: SentencePieceProcessor,
     decoder: SentencePieceProcessor,
+    target_prefix: Option<String>,
 }
 
 impl Ct2Tokenizer for SpTokenizer {
     fn encode(&self, input: &str) -> Result<Vec<String>> {
-        let mut pieces = self.encoder.encode_pieces(input)?;
+        let mut pieces = Vec::new();
+        if let Some(prefix) = &self.target_prefix {
+            pieces.push(prefix.clone());
+        }
+        pieces.extend(self.encoder.encode_pieces(input)?);
         pieces.push("</s>".to_string());
         Ok(pieces)
     }
@@ -51,9 +56,19 @@ impl Ct2Provider {
         dir: &Path,
         threads: usize,
     ) -> Result<Self> {
+        Self::new_with_options(metadata, dir, threads, None)
+    }
+
+    pub fn new_with_options(
+        metadata: TranslationModelMetadata,
+        dir: &Path,
+        threads: usize,
+        target_prefix: Option<&str>,
+    ) -> Result<Self> {
         let tokenizer = SpTokenizer {
             encoder: SentencePieceProcessor::open(dir.join("source.spm"))?,
             decoder: SentencePieceProcessor::open(dir.join("target.spm"))?,
+            target_prefix: target_prefix.filter(|p| !p.is_empty()).map(str::to_owned),
         };
         let config = Config {
             num_threads_per_replica: threads,

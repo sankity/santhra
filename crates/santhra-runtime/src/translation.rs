@@ -1,6 +1,7 @@
 pub mod coordinator;
 #[cfg(target_os = "android")]
 pub mod ct2;
+pub mod pivot;
 pub mod scheduler;
 pub mod segmenter;
 pub mod sidecar;
@@ -11,6 +12,7 @@ use std::path::PathBuf;
 pub use coordinator::{MAX_DEFERRED_FINALS, PARTIAL_DEBOUNCE_MAX_MS, TranslationCoordinator};
 #[cfg(target_os = "android")]
 pub use ct2::Ct2Provider;
+pub use pivot::PivotProvider;
 pub use scheduler::{
     DEFAULT_MAX_BATCH_SIZE, DEFAULT_MAX_BATCH_WAIT_MS, TRANSLATION_QUEUE_CAPACITY,
     TRANSLATION_UPDATES_CAPACITY, TranslationMetricsSnapshot, TranslationQueue,

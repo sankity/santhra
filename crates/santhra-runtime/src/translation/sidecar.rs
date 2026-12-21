@@ -34,6 +34,7 @@ pub struct SidecarProvider {
     dir: PathBuf,
     source: String,
     target: String,
+    target_prefix: Option<String>,
     threads: usize,
     ready_timeout: Duration,
     request_timeout: Duration,
@@ -42,32 +43,40 @@ pub struct SidecarProvider {
     next_id: u64,
 }
 
+struct SidecarLaunch<'a> {
+    binary: &'a Path,
+    dir: &'a Path,
+    model_id: &'a str,
+    source: &'a str,
+    target: &'a str,
+    target_prefix: Option<&'a str>,
+    threads: usize,
+    ready_timeout: Duration,
+}
+
 fn kill_and_reap(child: &mut Child) {
     let _ = child.kill();
     let _ = child.wait();
 }
 
 fn spawn_sidecar(
-    binary: &Path,
-    dir: &Path,
-    model_id: &str,
-    source: &str,
-    target: &str,
-    threads: usize,
-    ready_timeout: Duration,
+    launch: &SidecarLaunch<'_>,
 ) -> Result<(Child, ChildStdin, Receiver<io::Result<String>>)> {
     let bin_name = format!("santhra-translate{}", env::consts::EXE_SUFFIX);
-    let mut cmd = Command::new(binary);
+    let mut cmd = Command::new(launch.binary);
     cmd.arg("--model-dir")
-        .arg(dir)
+        .arg(launch.dir)
         .arg("--model-id")
-        .arg(model_id)
+        .arg(launch.model_id)
         .arg("--source")
-        .arg(source)
+        .arg(launch.source)
         .arg("--target")
-        .arg(target);
-    if threads > 0 {
-        cmd.arg("--threads").arg(threads.to_string());
+        .arg(launch.target);
+    if let Some(prefix) = launch.target_prefix.filter(|p| !p.is_empty()) {
+        cmd.arg("--target-prefix").arg(prefix);
+    }
+    if launch.threads > 0 {
+        cmd.arg("--threads").arg(launch.threads.to_string());
     }
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -81,7 +90,7 @@ fn spawn_sidecar(
     let mut child = cmd.spawn().with_context(|| {
         format!(
             "start {} (ensure {bin_name} is installed beside Santhra, in /usr/libexec/santhra or /usr/lib/santhra, or set SANTHRA_TRANSLATE_BIN)",
-            binary.display()
+            launch.binary.display()
         )
     })?;
     let ready_rx = match child.stderr.take() {
@@ -174,25 +183,25 @@ fn spawn_sidecar(
         kill_and_reap(&mut child);
         return Err(err).context("spawn translation stdout reader thread");
     }
-    match ready_rx.recv_timeout(ready_timeout) {
+    match ready_rx.recv_timeout(launch.ready_timeout) {
         Ok(Ok(())) => Ok((child, stdin, stdout_rx)),
         Ok(Err(summary)) => {
             kill_and_reap(&mut child);
-            bail!("{} failed to start: {summary}", binary.display());
+            bail!("{} failed to start: {summary}", launch.binary.display());
         }
         Err(RecvTimeoutError::Timeout) => {
             kill_and_reap(&mut child);
             bail!(
                 "{} timed out after {:.1}s waiting for startup readiness",
-                binary.display(),
-                ready_timeout.as_secs_f32()
+                launch.binary.display(),
+                launch.ready_timeout.as_secs_f32()
             );
         }
         Err(RecvTimeoutError::Disconnected) => {
             kill_and_reap(&mut child);
             bail!(
                 "{} stderr reader stopped before startup readiness",
-                binary.display()
+                launch.binary.display()
             );
         }
     }
@@ -221,11 +230,31 @@ impl SidecarProvider {
         target: &str,
         threads: usize,
     ) -> Result<Self> {
-        let bin_name = format!("santhra-translate{}", env::consts::EXE_SUFFIX);
-        let binary = resolve_sidecar_binary(&bin_name);
-        Self::new_with_binary(binary, metadata, dir, source, target, threads)
+        Self::new_with_options(metadata, dir, source, target, threads, None)
     }
 
+    pub fn new_with_options(
+        metadata: TranslationModelMetadata,
+        dir: &Path,
+        source: &str,
+        target: &str,
+        threads: usize,
+        target_prefix: Option<&str>,
+    ) -> Result<Self> {
+        let bin_name = format!("santhra-translate{}", env::consts::EXE_SUFFIX);
+        let binary = resolve_sidecar_binary(&bin_name);
+        Self::new_with_binary_options(
+            binary,
+            metadata,
+            dir,
+            source,
+            target,
+            threads,
+            target_prefix,
+        )
+    }
+
+    #[cfg(test)]
     fn new_with_binary(
         binary: PathBuf,
         metadata: TranslationModelMetadata,
@@ -234,18 +263,32 @@ impl SidecarProvider {
         target: &str,
         threads: usize,
     ) -> Result<Self> {
-        Self::new_with_binary_timeouts(
+        Self::new_with_binary_options(binary, metadata, dir, source, target, threads, None)
+    }
+
+    fn new_with_binary_options(
+        binary: PathBuf,
+        metadata: TranslationModelMetadata,
+        dir: &Path,
+        source: &str,
+        target: &str,
+        threads: usize,
+        target_prefix: Option<&str>,
+    ) -> Result<Self> {
+        Self::new_with_binary_inner(
             binary,
             metadata,
             dir,
             source,
             target,
+            target_prefix,
             threads,
             SIDECAR_READY_TIMEOUT,
             SIDECAR_REQUEST_TIMEOUT,
         )
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     fn new_with_binary_timeouts(
         binary: PathBuf,
@@ -257,15 +300,43 @@ impl SidecarProvider {
         ready_timeout: Duration,
         request_timeout: Duration,
     ) -> Result<Self> {
-        let (child, stdin, stdout_rx) = spawn_sidecar(
-            &binary,
+        Self::new_with_binary_inner(
+            binary,
+            metadata,
             dir,
-            &metadata.id,
             source,
             target,
+            None,
             threads,
             ready_timeout,
-        )?;
+            request_timeout,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn new_with_binary_inner(
+        binary: PathBuf,
+        metadata: TranslationModelMetadata,
+        dir: &Path,
+        source: &str,
+        target: &str,
+        target_prefix: Option<&str>,
+        threads: usize,
+        ready_timeout: Duration,
+        request_timeout: Duration,
+    ) -> Result<Self> {
+        let target_prefix = target_prefix.filter(|p| !p.is_empty()).map(str::to_owned);
+        let launch = SidecarLaunch {
+            binary: &binary,
+            dir,
+            model_id: &metadata.id,
+            source,
+            target,
+            target_prefix: target_prefix.as_deref(),
+            threads,
+            ready_timeout,
+        };
+        let (child, stdin, stdout_rx) = spawn_sidecar(&launch)?;
         Ok(Self {
             child,
             stdin,
@@ -275,6 +346,7 @@ impl SidecarProvider {
             dir: dir.to_path_buf(),
             source: source.to_owned(),
             target: target.to_owned(),
+            target_prefix,
             threads,
             ready_timeout,
             request_timeout,
@@ -286,15 +358,17 @@ impl SidecarProvider {
 
     fn respawn(&mut self) -> Result<()> {
         kill_and_reap(&mut self.child);
-        let (child, stdin, stdout_rx) = spawn_sidecar(
-            &self.binary,
-            &self.dir,
-            &self.metadata.id,
-            &self.source,
-            &self.target,
-            self.threads,
-            self.ready_timeout,
-        )?;
+        let launch = SidecarLaunch {
+            binary: &self.binary,
+            dir: &self.dir,
+            model_id: &self.metadata.id,
+            source: &self.source,
+            target: &self.target,
+            target_prefix: self.target_prefix.as_deref(),
+            threads: self.threads,
+            ready_timeout: self.ready_timeout,
+        };
+        let (child, stdin, stdout_rx) = spawn_sidecar(&launch)?;
         self.child = child;
         self.stdin = stdin;
         self.stdout_rx = stdout_rx;
@@ -1342,6 +1416,81 @@ for line in sys.stdin:
         assert_eq!(fs::read_to_string(&counter).unwrap().trim(), "2");
 
         drop(provider);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sidecar_forwards_target_prefix_when_configured_and_omits_when_none() {
+        let _guard = MOCK_SIDECAR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let root = make_temp_dir("target-prefix");
+        let log = root.join("argv.log");
+        let script = format!(
+            r#"#!/usr/bin/env python3
+import json, sys
+with open({log:?}, "a") as f:
+    f.write(json.dumps(sys.argv[1:]) + "\n")
+print("santhra-translate ready: mock-en-zh (en→zh)", file=sys.stderr, flush=True)
+for _ in sys.stdin:
+    break
+"#,
+            log = log.to_str().unwrap()
+        );
+        let mock = write_mock_sidecar(&root, "mock-prefix", &script);
+
+        let mut with_prefix = SidecarProvider::new_with_binary_options(
+            mock.clone(),
+            test_metadata(),
+            &root,
+            "en",
+            "zh",
+            1,
+            Some(">>cmn_Hans<<"),
+        )
+        .unwrap();
+        with_prefix.respawn().unwrap();
+        drop(with_prefix);
+
+        let without_prefix = SidecarProvider::new_with_binary_options(
+            mock.clone(),
+            test_metadata(),
+            &root,
+            "en",
+            "zh",
+            1,
+            None,
+        )
+        .unwrap();
+        drop(without_prefix);
+
+        let empty_prefix = SidecarProvider::new_with_binary_options(
+            mock,
+            test_metadata(),
+            &root,
+            "en",
+            "zh",
+            1,
+            Some(""),
+        )
+        .unwrap();
+        drop(empty_prefix);
+
+        let lines: Vec<Vec<String>> = fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 4);
+        for argv in &lines[..2] {
+            let pos = argv
+                .iter()
+                .position(|a| a == "--target-prefix")
+                .expect("expected --target-prefix in argv");
+            assert_eq!(argv.get(pos + 1).map(String::as_str), Some(">>cmn_Hans<<"));
+        }
+        assert!(!lines[2].iter().any(|a| a == "--target-prefix"));
+        assert!(!lines[3].iter().any(|a| a == "--target-prefix"));
+
         let _ = fs::remove_dir_all(&root);
     }
 }
