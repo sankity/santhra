@@ -12,6 +12,10 @@ authors = ["sankity <rifkisani.rs@gmail.com>"]
 name = "santhra-desktop"
 path = "src/main.rs"
 
+[features]
+default = []
+headless-tooling = ["rune/tooling"]
+
 [dependencies]
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }

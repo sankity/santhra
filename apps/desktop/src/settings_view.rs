@@ -817,7 +817,8 @@ pub(crate) fn recognition_body(
         .min_w(0.0)
         .gap(12.0)
         .pt(8.0)
-        .child(theme::toggle_row(
+        .child(theme::toggle_row_keyed(
+            "toggle-live-translation",
             crate::i18n::t!("live_translation"),
             settings.experimental_translation,
             false,
@@ -871,7 +872,8 @@ pub(crate) fn recognition_body(
             exp_inner = exp_inner.child(
                 Callout::info()
                     .description(crate::i18n::t!("translation_same_language"))
-                    .build(kit),
+                    .build(kit)
+                    .key("translation-same-language"),
             );
         } else if let (
             Some((src, tgt)),
@@ -889,7 +891,8 @@ pub(crate) fn recognition_body(
                             ("second", &second.label),
                         ]
                     ))
-                    .build(kit),
+                    .build(kit)
+                    .key("translation-pivot-note"),
             );
             let missing: Vec<_> = [first, second]
                 .into_iter()
@@ -934,7 +937,8 @@ pub(crate) fn recognition_body(
             }
         }
         exp_inner = exp_inner
-            .child(theme::toggle_row(
+            .child(theme::toggle_row_keyed(
+                "toggle-enable-translation",
                 crate::i18n::t!("enable_translation"),
                 settings.translation_enabled,
                 false,
@@ -944,7 +948,8 @@ pub(crate) fn recognition_body(
                 },
                 kit,
             ))
-            .child(theme::toggle_row(
+            .child(theme::toggle_row_keyed(
+                "toggle-partial-translation",
                 crate::i18n::t!("translate_partial"),
                 settings.partial_translation_enabled,
                 false,
@@ -975,6 +980,7 @@ pub(crate) fn recognition_body(
         None,
         None,
         Collapsible::new(crate::i18n::t!("live_translation"), s.advanced.experimental)
+            .key("live-translation-collapsible")
             .arrow_always()
             .arrow_end()
             .trailing(

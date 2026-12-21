@@ -139,7 +139,8 @@ pub fn captions_body(
                 col().w_full().max_w(780.0).child(
                     Callout::warning()
                         .description(format!("Translation unavailable: {err}"))
-                        .build(kit),
+                        .build(kit)
+                        .key("translation-unavailable-banner"),
                 ),
             ),
         );
@@ -315,6 +316,7 @@ fn transport_dock(
             s.source_popover_open = !s.source_popover_open;
         })
         .build(kit)
+        .key("dock-source-trigger")
         .max_w(if compact_dock { 140.0 } else { 220.0 })
         .shrink();
 
@@ -336,6 +338,7 @@ fn transport_dock(
             ],
             Some(caption_mode_index(settings.caption_mode)),
         )
+        .key("caption-mode-switch")
         .label(crate::i18n::t!("caption_display"))
         .fit()
         .on_pick(|s: &mut State, index, _| set_caption_mode(s, index))

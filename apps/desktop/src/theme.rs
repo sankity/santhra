@@ -127,6 +127,29 @@ pub fn toggle_row<S: 'static>(
     on_toggle: impl Fn(&mut S) + 'static,
     kit: &Kit,
 ) -> El {
+    toggle_row_inner(None, label, checked, disabled, on_toggle, kit)
+}
+
+/// Full-width settings toggle row with a stable element key placed directly on the switch.
+pub fn toggle_row_keyed<S: 'static>(
+    key: &str,
+    label: &str,
+    checked: bool,
+    disabled: bool,
+    on_toggle: impl Fn(&mut S) + 'static,
+    kit: &Kit,
+) -> El {
+    toggle_row_inner(Some(key), label, checked, disabled, on_toggle, kit)
+}
+
+fn toggle_row_inner<S: 'static>(
+    key: Option<&str>,
+    label: &str,
+    checked: bool,
+    disabled: bool,
+    on_toggle: impl Fn(&mut S) + 'static,
+    kit: &Kit,
+) -> El {
     let label_owned = label.to_owned();
     let body_font = kit.ty.body;
     let ink = if disabled {
@@ -134,17 +157,18 @@ pub fn toggle_row<S: 'static>(
     } else {
         kit.c.text_base
     };
+    let mut switch = Switch::new(checked)
+        .label(label)
+        .hide_label()
+        .disabled(disabled)
+        .on_toggle(on_toggle);
+    if let Some(key) = key {
+        switch = switch.key(key);
+    }
     ListRow::new(label)
         .control_size(ControlSize::Small)
         .title_with(move |_, _| text(label_owned).font(body_font).color(ink).w_full().wrap())
-        .trailing(
-            Switch::new(checked)
-                .label(label)
-                .hide_label()
-                .disabled(disabled)
-                .on_toggle(on_toggle)
-                .build(kit),
-        )
+        .trailing(switch.build(kit))
         .build(kit)
 }
 

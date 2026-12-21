@@ -1405,6 +1405,7 @@ dependencies = [
  "rune-image",
  "rune-json",
  "rune-motion",
+ "rune-preview",
  "rune-runtime",
  "rune-runtime-a11y",
  "rune-runtime-paint",
@@ -1667,6 +1668,15 @@ dependencies = [
  "rune-core",
  "rune-motion",
  "rune-paint",
+]
+
+[[package]]
+name = "rune-preview"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=08f15c0c1bf45270bcf08782ac8f9238bb29493b#08f15c0c1bf45270bcf08782ac8f9238bb29493b"
+dependencies = [
+ "libc",
+ "rune-json",
 ]
 
 [[package]]
