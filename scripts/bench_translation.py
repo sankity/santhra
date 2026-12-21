@@ -542,7 +542,7 @@ def benchmark_direction(
     beam_size: int | None = None,
     chunk_mode: str = "fixed20",
     chunk_words: int = 20,
-    simulate_burst_ms: float = 0.0,
+    simulate_burst_ms: float | None = None,
 ) -> dict[str, Any]:
     if direction not in DEFAULT_MODELS:
         raise ValueError(f"unsupported direction: {direction}")
@@ -551,7 +551,7 @@ def benchmark_direction(
 
     if batch_size < 1:
         raise ValueError("batch_size must be >= 1")
-    if simulate_burst_ms < 0:
+    if simulate_burst_ms is not None and simulate_burst_ms < 0:
         raise ValueError("simulate_burst_ms must be >= 0")
 
     runner = _SidecarRunner(
@@ -574,8 +574,12 @@ def benchmark_direction(
         seg_inference_ms: list[float] = [0.0] * len(items)
 
         start_wall = time.monotonic()
-        burst_s = simulate_burst_ms / 1000.0
-        seg_arrival_t = [start_wall + idx * burst_s for idx in range(len(items))]
+        burst_s = (simulate_burst_ms / 1000.0) if simulate_burst_ms is not None else None
+        seg_arrival_t: list[float | None] = (
+            [start_wall + idx * burst_s for idx in range(len(items))]
+            if burst_s is not None
+            else [None] * len(items)
+        )
 
         queue: deque[tuple[int, int, str]] = deque()
         for seg_idx, chunks in enumerate(seg_chunks):
@@ -587,18 +591,26 @@ def benchmark_direction(
         while queue:
             first_seg = queue[0][0]
             now = time.monotonic()
-            if now < seg_arrival_t[first_seg]:
-                time.sleep(seg_arrival_t[first_seg] - now)
+            first_arrival = seg_arrival_t[first_seg]
+            if first_arrival is not None and now < first_arrival:
+                time.sleep(first_arrival - now)
                 now = time.monotonic()
 
             batch: list[tuple[int, int, str]] = [queue.popleft()]
             while queue and len(batch) < batch_size:
-                if burst_s > 0.0 and seg_arrival_t[queue[0][0]] > now:
+                next_seg = queue[0][0]
+                if burst_s is None and next_seg != first_seg:
+                    # Sequential mode: batch chunks of the same segment only.
+                    break
+                next_arrival = seg_arrival_t[next_seg]
+                if burst_s is not None and burst_s > 0.0 and next_arrival is not None and next_arrival > now:
                     break
                 batch.append(queue.popleft())
 
             dispatch_t = time.monotonic()
             for seg_idx, _, _ in batch:
+                if seg_arrival_t[seg_idx] is None:
+                    seg_arrival_t[seg_idx] = dispatch_t
                 if seg_dispatch_t[seg_idx] is None:
                     seg_dispatch_t[seg_idx] = dispatch_t
 
@@ -636,7 +648,7 @@ def benchmark_direction(
     for idx, item in enumerate(items):
         hyp = normalize_translation(" ".join(seg_translated[idx]))
         total_source_words += len(item["source"].split())
-        if seg_dispatch_t[idx] is not None and seg_finish_t[idx] is not None:
+        if seg_dispatch_t[idx] is not None and seg_finish_t[idx] is not None and seg_arrival_t[idx] is not None:
             wait = max(0.0, seg_dispatch_t[idx] - seg_arrival_t[idx]) * 1000.0
             total = max(0.0, seg_finish_t[idx] - seg_arrival_t[idx]) * 1000.0
         else:
@@ -677,6 +689,8 @@ def benchmark_direction(
             "p50_ms": round(percentile(end_to_end_ms, 50), 2),
             "p95_ms": round(percentile(end_to_end_ms, 95), 2),
             "mean_ms": round(statistics.mean(end_to_end_ms), 2) if end_to_end_ms else 0.0,
+            "inference_p50_ms": round(percentile(seg_inference_ms, 50), 2),
+            "inference_p95_ms": round(percentile(seg_inference_ms, 95), 2),
             "inference_mean_ms": round(statistics.mean(seg_inference_ms), 2)
             if seg_inference_ms
             else 0.0,
@@ -818,7 +832,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--beam-size", type=int, default=None)
     parser.add_argument("--chunk-mode", choices=("fixed20", "none", "sentence"), default="fixed20")
     parser.add_argument("--chunk-words", type=int, default=20)
-    parser.add_argument("--simulate-burst-ms", type=float, default=0.0)
+    parser.add_argument("--simulate-burst-ms", type=float, default=None)
     return parser.parse_args(argv)
 
 
