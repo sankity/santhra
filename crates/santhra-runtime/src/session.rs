@@ -373,7 +373,16 @@ impl Session {
                             if let (Some(store), Some(id)) = (storage.as_ref(), session_id) {
                                 match store.append_final(id, &segment) {
                                     Ok(inserted) => {
-                                        record_segment_id(&mut segment_ids, caption_id, inserted);
+                                        record_segment_id(
+                                            &mut segment_ids,
+                                            caption_id,
+                                            inserted,
+                                            |id| {
+                                                translation
+                                                    .as_ref()
+                                                    .is_some_and(|c| c.is_segment_active(id))
+                                            },
+                                        );
                                         db_id = Some(inserted);
                                     }
                                     Err(err) => {
@@ -704,10 +713,17 @@ fn process_chunk(
 
 const MAX_TRACKED_SEGMENT_IDS: u64 = 128;
 
-fn record_segment_id(segment_ids: &mut HashMap<u64, i64>, caption_id: u64, db_id: i64) {
+fn record_segment_id(
+    segment_ids: &mut HashMap<u64, i64>,
+    caption_id: u64,
+    db_id: i64,
+    mut is_active: impl FnMut(u64) -> bool,
+) {
     segment_ids.insert(caption_id, db_id);
     if segment_ids.len() > MAX_TRACKED_SEGMENT_IDS as usize {
-        segment_ids.retain(|id, _| caption_id.saturating_sub(*id) < MAX_TRACKED_SEGMENT_IDS);
+        segment_ids.retain(|id, _| {
+            caption_id.saturating_sub(*id) < MAX_TRACKED_SEGMENT_IDS || is_active(*id)
+        });
     }
 }
 
@@ -956,7 +972,12 @@ mod tests {
     fn record_segment_id_keeps_map_bounded_to_recent_window() {
         let mut segment_ids = HashMap::new();
         for caption_id in 0..300u64 {
-            record_segment_id(&mut segment_ids, caption_id, caption_id as i64 + 1000);
+            record_segment_id(
+                &mut segment_ids,
+                caption_id,
+                caption_id as i64 + 1000,
+                |_| false,
+            );
         }
         assert!(segment_ids.len() <= MAX_TRACKED_SEGMENT_IDS as usize);
         assert_eq!(segment_ids.len(), MAX_TRACKED_SEGMENT_IDS as usize);
@@ -969,6 +990,271 @@ mod tests {
         }
         for id in cutoff..300u64 {
             assert_eq!(segment_ids.get(&id), Some(&(id as i64 + 1000)));
+        }
+    }
+
+    #[test]
+    fn record_segment_id_retains_active_ids_past_window_and_reclaims_once_inactive() {
+        let mut segment_ids = HashMap::new();
+        for caption_id in 0..200u64 {
+            record_segment_id(
+                &mut segment_ids,
+                caption_id,
+                caption_id as i64 + 2000,
+                |id| matches!(id, 1 | 5 | 10),
+            );
+        }
+        assert_eq!(segment_ids.len(), MAX_TRACKED_SEGMENT_IDS as usize + 3);
+        let cutoff = 200u64 - MAX_TRACKED_SEGMENT_IDS;
+        for id in [1u64, 5, 10] {
+            assert_eq!(segment_ids.get(&id), Some(&(id as i64 + 2000)));
+        }
+        for id in 0..cutoff {
+            if !matches!(id, 1 | 5 | 10) {
+                assert!(
+                    !segment_ids.contains_key(&id),
+                    "inactive old id {id} should be pruned"
+                );
+            }
+        }
+        for id in cutoff..200u64 {
+            assert_eq!(segment_ids.get(&id), Some(&(id as i64 + 2000)));
+        }
+
+        // Once inactive, inserting the next caption reclaims the pinned IDs.
+        record_segment_id(&mut segment_ids, 200, 2200, |_| false);
+        assert_eq!(segment_ids.len(), MAX_TRACKED_SEGMENT_IDS as usize);
+        for id in [1u64, 5, 10] {
+            assert!(
+                !segment_ids.contains_key(&id),
+                "reclaimed id {id} should be pruned once inactive"
+            );
+        }
+    }
+
+    #[test]
+    fn slow_provider_burst_past_128_captions_persists_in_flight_translations_to_sqlite() {
+        use std::sync::{Condvar, Mutex, atomic::AtomicU64};
+
+        use santhra_transcript::{
+            CaptionEvent, Segment, SegmentStatus, Storage, TranslationStatus,
+        };
+
+        use crate::translation::{
+            TranslationError, TranslationProvider, TranslationRequest, TranslationResult,
+            TranslationSchedulerConfig,
+        };
+
+        struct TempDb {
+            dir: PathBuf,
+            path: PathBuf,
+        }
+
+        impl TempDb {
+            fn open() -> (Self, Storage) {
+                static COUNTER: AtomicU64 = AtomicU64::new(0);
+                let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+                let dir = std::env::temp_dir().join(format!(
+                    "santhra-session-prune-test-{}-{n}",
+                    std::process::id()
+                ));
+                std::fs::create_dir_all(&dir).expect("create temp dir");
+                let path = dir.join("transcripts.db");
+                let store = Storage::open(&path).expect("open temp sqlite db");
+                (Self { dir, path }, store)
+            }
+        }
+
+        impl Drop for TempDb {
+            fn drop(&mut self) {
+                for suffix in ["", "-wal", "-shm"] {
+                    let mut p = self.path.as_os_str().to_owned();
+                    p.push(suffix);
+                    let _ = std::fs::remove_file(p);
+                }
+                let _ = std::fs::remove_dir_all(&self.dir);
+            }
+        }
+
+        struct GatedProvider {
+            gate: Arc<(Mutex<(bool, bool)>, Condvar)>,
+        }
+
+        impl TranslationProvider for GatedProvider {
+            fn metadata(&self) -> &TranslationModelMetadata {
+                unreachable!()
+            }
+
+            fn translate(
+                &mut self,
+                request: &TranslationRequest,
+            ) -> Result<TranslationResult, TranslationError> {
+                let (lock, cv) = &*self.gate;
+                let mut state = lock.lock().unwrap();
+                if !state.0 {
+                    state.0 = true;
+                    cv.notify_all();
+                    while !state.1 {
+                        state = cv.wait(state).unwrap();
+                    }
+                }
+                drop(state);
+                Ok(TranslationResult {
+                    segment_id: request.segment_id,
+                    pair: request.pair.clone(),
+                    text: format!("id:{}", request.text),
+                    model_id: "mock-gate".into(),
+                    confidence: None,
+                })
+            }
+        }
+
+        let (_tmp, store) = TempDb::open();
+        let session = store
+            .create_session("prune-regression", "mock-asr", "default", Some("en".into()))
+            .unwrap();
+        let gate = Arc::new((Mutex::new((false, false)), Condvar::new()));
+        let config = TranslationSchedulerConfig {
+            max_batch_size: 1,
+            max_batch_wait_ms: 0,
+            ..TranslationSchedulerConfig::default()
+        };
+        let queue = TranslationQueue::new_with_config(GatedProvider { gate: gate.clone() }, config);
+        let mut coordinator =
+            TranslationCoordinator::new(queue, LanguagePair::new("en", "id"), false);
+        let mut captions = Captions::new(CaptionConfig {
+            max_lines: 200,
+            show_partial: false,
+        });
+        let mut segment_ids = HashMap::new();
+        let mut expected = Vec::with_capacity(150);
+
+        for i in 1..=150u64 {
+            let text = format!("Gated sentence number {i}.");
+            let seg = Segment {
+                text: text.clone(),
+                start_ms: (i - 1) * 100,
+                end_ms: Some(i * 100),
+                status: SegmentStatus::Final,
+                confidence: None,
+            };
+            let Some(CaptionEvent::Final {
+                id: caption_id,
+                segment,
+            }) = captions.add_final(&seg)
+            else {
+                panic!("expected final event for caption {i}");
+            };
+            let db_id = store.append_final(session.id, &segment).unwrap();
+            record_segment_id(&mut segment_ids, caption_id, db_id, |id| {
+                coordinator.is_segment_active(id)
+            });
+            assert!(
+                segment_ids.len() <= (MAX_TRACKED_SEGMENT_IDS as usize) + 64,
+                "segment_ids exceeded bound during burst at caption {i}: {}",
+                segment_ids.len()
+            );
+            coordinator.on_final(
+                caption_id,
+                &segment.text,
+                &mut captions,
+                Some(&store),
+                Some(db_id),
+            );
+            expected.push((caption_id, db_id, text));
+
+            if i == 1 {
+                let (lock, cv) = &*gate;
+                let state = lock.lock().unwrap();
+                let (state, timeout) = cv
+                    .wait_timeout_while(state, Duration::from_secs(2), |s| !s.0)
+                    .unwrap();
+                assert!(
+                    !timeout.timed_out() && state.0,
+                    "provider never entered gate"
+                );
+            }
+        }
+
+        let first_id = expected[0].0;
+        assert!(segment_ids.len() <= (MAX_TRACKED_SEGMENT_IDS as usize) + 64);
+        assert!(
+            segment_ids.contains_key(&first_id),
+            "active in-flight caption {first_id} must not be pruned"
+        );
+        assert!(
+            coordinator.metrics().dropped_finals > 0,
+            "burst must overflow deferred buffer"
+        );
+
+        {
+            let (lock, cv) = &*gate;
+            let mut state = lock.lock().unwrap();
+            state.1 = true;
+            cv.notify_all();
+        }
+
+        coordinator.shutdown_and_drain(&mut captions, Some(&store), &segment_ids);
+        assert_eq!(coordinator.pending_finals(), 0);
+
+        let rows = store.segments(session.id).unwrap();
+        assert_eq!(rows.len(), 150);
+        let finals = captions.snapshot().finals;
+
+        for (caption_id, db_id, source_text) in &expected[..4] {
+            let row = rows.iter().find(|r| r.id == *db_id).unwrap();
+            assert_eq!(
+                row.translation_status,
+                TranslationStatus::Completed,
+                "early caption {caption_id} should complete and persist"
+            );
+            assert_eq!(
+                row.translated_text.as_deref(),
+                Some(format!("id:{source_text}").as_str())
+            );
+        }
+
+        let mut completed = 0usize;
+        let mut dropped = 0usize;
+        for (caption_id, db_id, source_text) in &expected {
+            let line = finals.iter().find(|l| l.id == *caption_id).unwrap();
+            let row = rows.iter().find(|r| r.id == *db_id).unwrap();
+            assert_eq!(row.source_text, *source_text);
+            match line.translation_status {
+                TranslationStatus::Completed => {
+                    completed += 1;
+                    assert_eq!(row.translation_status, TranslationStatus::Completed);
+                    assert_eq!(
+                        row.translated_text.as_deref(),
+                        Some(format!("id:{source_text}").as_str())
+                    );
+                }
+                TranslationStatus::Failed => {
+                    dropped += 1;
+                    assert_eq!(line.translated_text, None);
+                    assert_eq!(row.translated_text, None);
+                }
+                other => panic!("unexpected terminal status {other:?} for caption {caption_id}"),
+            }
+        }
+        assert!(completed > 0);
+        assert!(dropped > 0);
+        assert_eq!(completed + dropped, 150);
+
+        let next_caption_id = expected.last().unwrap().0 + 1;
+        record_segment_id(&mut segment_ids, next_caption_id, 999_999, |id| {
+            coordinator.is_segment_active(id)
+        });
+        assert!(
+            segment_ids.len() <= MAX_TRACKED_SEGMENT_IDS as usize,
+            "post-completion prune should reclaim inactive IDs, got {}",
+            segment_ids.len()
+        );
+        for (caption_id, _, _) in &expected[..4] {
+            assert!(
+                !segment_ids.contains_key(caption_id),
+                "inactive early caption {caption_id} should be pruned"
+            );
         }
     }
 }

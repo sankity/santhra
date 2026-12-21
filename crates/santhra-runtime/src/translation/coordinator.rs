@@ -8,7 +8,7 @@ use super::{
     LanguagePair, PARTIAL_DEBOUNCE_MS, PARTIAL_MAX_WORDS, TRANSLATION_CHUNK_WORDS, TranslationJob,
     TranslationMetricsSnapshot, TranslationQueue, TranslationUpdate,
     is_contextual_continuation_candidate, is_incomplete_clause, join_incomplete_clause,
-    normalize_translation, split_contextual_translation,
+    normalize_source_for_mt, normalize_translation, split_contextual_translation,
 };
 
 pub const PARTIAL_DEBOUNCE_MAX_MS: u64 = 800;
@@ -99,6 +99,31 @@ impl TranslationCoordinator {
 
     pub fn pending_finals(&self) -> usize {
         self.pending_finals.len() + self.deferred_finals.len()
+    }
+
+    /// Returns true while a caption ID may still receive a final or contextual
+    /// translation update (in-flight, deferred, contextual parent, or active
+    /// incomplete clause). Used to keep `segment_ids` SQLite mappings alive.
+    pub fn is_segment_active(&self, caption_id: u64) -> bool {
+        self.pending_finals.contains_key(&caption_id)
+            || self.pending_finals.values().any(|pending| {
+                pending
+                    .context
+                    .as_ref()
+                    .is_some_and(|ctx| ctx.parent_id == caption_id)
+            })
+            || self.deferred_finals.iter().any(|deferred| {
+                deferred.caption_id == caption_id
+                    || deferred
+                        .pending
+                        .context
+                        .as_ref()
+                        .is_some_and(|ctx| ctx.parent_id == caption_id)
+            })
+            || self
+                .last_incomplete
+                .as_ref()
+                .is_some_and(|inc| inc.caption_id == caption_id)
     }
 
     pub fn metrics(&self) -> TranslationMetricsSnapshot {
@@ -622,6 +647,17 @@ fn collapse_lower(text: &str) -> String {
     out
 }
 
+fn collapse_whitespace(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for word in text.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
+    out
+}
+
 pub(crate) fn partial_dedup_key(text: &str) -> String {
     collapse_lower(text)
         .trim_end_matches([',', '.', '!', '?', ';', ':'])
@@ -630,7 +666,13 @@ pub(crate) fn partial_dedup_key(text: &str) -> String {
 }
 
 pub(crate) fn final_cache_key(pair: &LanguagePair, text: &str) -> String {
-    format!("{}:{}:{}", pair.source, pair.target, collapse_lower(text))
+    let normalized = normalize_source_for_mt(text);
+    format!(
+        "{}:{}:{}",
+        pair.source,
+        pair.target,
+        collapse_whitespace(&normalized)
+    )
 }
 
 fn persist_translation(storage: Option<&Storage>, db_id: Option<i64>, text: &str) {
@@ -884,8 +926,8 @@ mod tests {
             .unwrap();
         assert!(coord.drain(&mut captions, Some(&storage), &HashMap::new()));
 
-        // Same normalized source fingerprint (pair + collapse_lower).
-        let (id, seg) = add_final(&mut captions, "good   morning", 0, 1200);
+        // Same normalized source fingerprint (pair + normalize_source_for_mt + collapse_whitespace).
+        let (id, seg) = add_final(&mut captions, "Good   morning", 0, 1200);
         let db_id = storage.append_final(session.id, &seg).unwrap();
         coord.on_final(id, &seg.text, &mut captions, Some(&storage), Some(db_id));
 
@@ -1060,7 +1102,7 @@ mod tests {
         }
         assert_eq!(calls.load(Ordering::SeqCst), 1);
 
-        let (id2, seg2) = add_final(&mut captions, "  thank   you ", 1500, 2500);
+        let (id2, seg2) = add_final(&mut captions, "  Thank   you ", 1500, 2500);
         let db2 = storage.append_final(session.id, &seg2).unwrap();
         segment_ids.insert(id2, db2);
         coord.on_final(id2, &seg2.text, &mut captions, Some(&storage), Some(db2));
@@ -2627,5 +2669,123 @@ mod tests {
             }
             coord.drain(&mut captions, None, &segment_ids);
         }
+    }
+
+    #[test]
+    fn final_cache_key_preserves_case_sensitive_terms_and_acronyms() {
+        let p = pair();
+        for (a, b) in [
+            ("March", "march"),
+            ("REST API", "rest api"),
+            ("US", "us"),
+            ("Apple", "apple"),
+            ("IT", "it"),
+            ("really?", "really!"),
+        ] {
+            assert_ne!(
+                final_cache_key(&p, a),
+                final_cache_key(&p, b),
+                "expected distinct cache keys for {a:?} vs {b:?}"
+            );
+        }
+
+        for (a, b) in [
+            ("REST   API", "REST API"),
+            ("  Good   morning ", "Good morning"),
+            ("GOOD MORNING", "good morning"),
+            ("HELLO WORLD TODAY", "hello   world   today"),
+        ] {
+            assert_eq!(
+                final_cache_key(&p, a),
+                final_cache_key(&p, b),
+                "expected identical cache keys for {a:?} vs {b:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn final_cache_does_not_collide_between_case_sensitive_finals() {
+        let (queue, updates_tx, jobs_rx) = TranslationQueue::test_channel();
+        let mut coord = TranslationCoordinator::new(queue, pair(), false);
+        let mut captions = captions();
+
+        let (id1, seg1) = add_final(&mut captions, "March", 0, 500);
+        coord.on_final(id1, &seg1.text, &mut captions, None, None);
+        match jobs_rx.try_recv().unwrap() {
+            TranslationJob::Final {
+                segment_id, text, ..
+            } => {
+                assert_eq!(segment_id, id1 as i64);
+                assert_eq!(text, "March");
+            }
+            other => panic!("expected final job for March, got {other:?}"),
+        }
+        updates_tx
+            .send(TranslationUpdate::Final {
+                segment_id: id1 as i64,
+                result: result(id1 as i64, "Maret"),
+            })
+            .unwrap();
+        assert!(coord.drain(&mut captions, None, &HashMap::new()));
+
+        let (id2, seg2) = add_final(&mut captions, "march", 500, 1000);
+        coord.on_final(id2, &seg2.text, &mut captions, None, None);
+        match jobs_rx.try_recv().unwrap() {
+            TranslationJob::Final {
+                segment_id, text, ..
+            } => {
+                assert_eq!(segment_id, id2 as i64);
+                assert_eq!(text, "march");
+            }
+            other => panic!("expected final job for march, got {other:?}"),
+        }
+        updates_tx
+            .send(TranslationUpdate::Final {
+                segment_id: id2 as i64,
+                result: result(id2 as i64, "Berbaris"),
+            })
+            .unwrap();
+        assert!(coord.drain(&mut captions, None, &HashMap::new()));
+
+        let (id3, seg3) = add_final(&mut captions, "  March  ", 1000, 1500);
+        coord.on_final(id3, &seg3.text, &mut captions, None, None);
+        assert!(
+            jobs_rx.try_recv().is_err(),
+            "whitespace-variant repeat of March must hit the cache"
+        );
+
+        let finals = captions.snapshot().finals;
+        for (id, expected) in [(id1, "Maret"), (id2, "Berbaris"), (id3, "Maret")] {
+            let line = finals.iter().find(|l| l.id == id).expect("caption present");
+            assert_eq!(line.translation_status, TranslationStatus::Completed);
+            assert_eq!(line.translated_text.as_deref(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn is_segment_active_tracks_contextual_parents_in_pending_and_deferred() {
+        let (queue, _updates_tx, _jobs_rx) = TranslationQueue::test_channel();
+        let mut coord = TranslationCoordinator::new(queue, pair(), false);
+        let mk_pending = |parent_id: u64| PendingFinal {
+            cache_key: "en:id:child".into(),
+            raw_source: "child".into(),
+            context: Some(ContextJoin {
+                parent_id,
+                parent_source: "parent".into(),
+            }),
+        };
+
+        coord.pending_finals.insert(10, mk_pending(1));
+        coord.deferred_finals.push_back(DeferredFinal {
+            caption_id: 20,
+            submit_text: "parent child".into(),
+            pending: mk_pending(2),
+        });
+
+        assert!(coord.is_segment_active(1));
+        assert!(coord.is_segment_active(10));
+        assert!(coord.is_segment_active(2));
+        assert!(coord.is_segment_active(20));
+        assert!(!coord.is_segment_active(3));
     }
 }
