@@ -2049,8 +2049,7 @@ mod tests {
             let (id, seg) = add_final(&mut captions, &text, (i as u64) * 100, (i as u64 + 1) * 100);
             expected.push((id, format!("id:{text}")));
             coord.on_final(id, &seg.text, &mut captions, None, None);
-        }
-        for _ in 0..prefill {
+            // Wait per item so prefill never saturates the 16-slot job queue into deferred_finals.
             completed_rx.recv_timeout(Duration::from_secs(2)).unwrap();
         }
 
