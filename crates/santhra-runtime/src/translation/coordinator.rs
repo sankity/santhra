@@ -4,8 +4,9 @@ use std::time::{Duration, Instant};
 use santhra_transcript::{Captions, Storage, TranslationStatus};
 
 use super::{
-    LanguagePair, PARTIAL_DEBOUNCE_MS, PARTIAL_MAX_WORDS, TranslationJob,
-    TranslationMetricsSnapshot, TranslationQueue, TranslationUpdate, normalize_translation,
+    LanguagePair, PARTIAL_DEBOUNCE_MS, PARTIAL_MAX_WORDS, TRANSLATION_CHUNK_WORDS, TranslationJob,
+    TranslationMetricsSnapshot, TranslationQueue, TranslationUpdate, is_incomplete_clause,
+    join_incomplete_clause, normalize_translation, split_contextual_translation,
 };
 
 pub const PARTIAL_DEBOUNCE_MAX_MS: u64 = 800;
@@ -14,6 +15,26 @@ const PARTIAL_LATENCY_THRESHOLD_MS: u64 = 250;
 const PARTIAL_LONG_WORDS: usize = 12;
 const FINAL_CACHE_CAPACITY: usize = 64;
 const DROP_WARN_INTERVAL: Duration = Duration::from_secs(30);
+const CONTEXT_WINDOW: Duration = Duration::from_secs(4);
+
+struct IncompleteClause {
+    caption_id: u64,
+    text: String,
+    words: usize,
+    at: Instant,
+}
+
+struct ContextJoin {
+    parent_id: u64,
+    parent_words: usize,
+    child_words: usize,
+}
+
+struct PendingFinal {
+    cache_key: String,
+    raw_source: String,
+    context: Option<ContextJoin>,
+}
 
 pub struct TranslationCoordinator {
     queue: TranslationQueue,
@@ -25,8 +46,9 @@ pub struct TranslationCoordinator {
     last_partial_sent: Option<(Instant, String)>,
     last_partial_latency_ms: u64,
     deferred_partial: Option<String>,
-    pending_finals: HashMap<u64, String>,
+    pending_finals: HashMap<u64, PendingFinal>,
     final_cache: VecDeque<(String, String)>,
+    last_incomplete: Option<IncompleteClause>,
     last_final_drop: Option<Instant>,
 }
 
@@ -44,6 +66,7 @@ impl TranslationCoordinator {
             deferred_partial: None,
             pending_finals: HashMap::new(),
             final_cache: VecDeque::new(),
+            last_incomplete: None,
             last_final_drop: None,
         }
     }
@@ -81,17 +104,20 @@ impl TranslationCoordinator {
         // Invalidate in-flight previews so they cannot resurrect a ghost caption after finalization.
         self.invalidate_partial();
         let cache_key = final_cache_key(&self.pair, text);
+        let child_words = text.split_whitespace().count();
 
         if let Some(preview) = captions.translation_for(caption_id) {
             captions.set_translation(caption_id, preview.clone(), TranslationStatus::Completed);
             self.cache_insert(cache_key, preview.clone());
             persist_translation(storage, db_id, &preview);
+            self.update_last_incomplete(caption_id, text, child_words);
             return;
         }
 
         if let Some(cached) = self.cache_lookup(&cache_key) {
             captions.set_translation(caption_id, cached.clone(), TranslationStatus::Completed);
             persist_translation(storage, db_id, &cached);
+            self.update_last_incomplete(caption_id, text, child_words);
             return;
         }
 
@@ -99,14 +125,49 @@ impl TranslationCoordinator {
             return;
         }
 
+        let parent = self.last_incomplete.take().filter(|p| {
+            p.at.elapsed() <= CONTEXT_WINDOW
+                && p.words + child_words <= TRANSLATION_CHUNK_WORDS
+                && !text.trim().is_empty()
+        });
+
+        let (submit_text, context) = match parent {
+            Some(p) => (
+                join_incomplete_clause(&p.text, text),
+                Some(ContextJoin {
+                    parent_id: p.caption_id,
+                    parent_words: p.words,
+                    child_words,
+                }),
+            ),
+            None => (text.to_owned(), None),
+        };
+        let joined = context.is_some();
+
         match self.queue.submit(TranslationJob::Final {
             segment_id: caption_id as i64,
-            text: text.to_owned(),
+            text: submit_text,
             pair: self.pair.clone(),
         }) {
             Ok(()) => {
-                self.pending_finals.insert(caption_id, cache_key);
+                self.pending_finals.insert(
+                    caption_id,
+                    PendingFinal {
+                        cache_key,
+                        raw_source: text.to_owned(),
+                        context,
+                    },
+                );
                 captions.set_translation_status(caption_id, TranslationStatus::Pending);
+                // Only record incomplete clauses after standalone finals to cap chaining at 2 segments.
+                if !joined && is_incomplete_clause(text) {
+                    self.last_incomplete = Some(IncompleteClause {
+                        caption_id,
+                        text: text.trim().to_owned(),
+                        words: child_words,
+                        at: Instant::now(),
+                    });
+                }
             }
             Err(_) => {
                 captions.set_translation_status(caption_id, TranslationStatus::Failed);
@@ -132,12 +193,79 @@ impl TranslationCoordinator {
             match update {
                 TranslationUpdate::Final { segment_id, result } => {
                     let id = segment_id as u64;
-                    if let Some(cache_key) = self.pending_finals.remove(&id) {
-                        let text = normalize_translation(&result.text);
-                        self.cache_insert(cache_key, text.clone());
-                        captions.set_translation(id, text.clone(), TranslationStatus::Completed);
-                        persist_translation(storage, segment_ids.get(&id).copied(), &text);
-                        changed = true;
+                    if let Some(pending) = self.pending_finals.remove(&id) {
+                        let normalized = normalize_translation(&result.text);
+                        if let Some(ctx) = pending.context {
+                            if let Some((parent_tr, child_tr)) = split_contextual_translation(
+                                &normalized,
+                                ctx.parent_words,
+                                ctx.child_words,
+                            ) {
+                                // Drop any still-pending standalone parent job so it cannot overwrite the refined text.
+                                self.pending_finals.remove(&ctx.parent_id);
+                                captions.set_translation(
+                                    ctx.parent_id,
+                                    parent_tr.clone(),
+                                    TranslationStatus::Completed,
+                                );
+                                persist_translation(
+                                    storage,
+                                    segment_ids.get(&ctx.parent_id).copied(),
+                                    &parent_tr,
+                                );
+                                self.cache_insert(pending.cache_key, child_tr.clone());
+                                captions.set_translation(
+                                    id,
+                                    child_tr.clone(),
+                                    TranslationStatus::Completed,
+                                );
+                                persist_translation(
+                                    storage,
+                                    segment_ids.get(&id).copied(),
+                                    &child_tr,
+                                );
+                                changed = true;
+                            } else {
+                                // Resubmit child standalone so S2 completes cleanly without duplicating S1.
+                                match self.queue.submit(TranslationJob::Final {
+                                    segment_id,
+                                    text: pending.raw_source.clone(),
+                                    pair: self.pair.clone(),
+                                }) {
+                                    Ok(()) => {
+                                        self.pending_finals.insert(
+                                            id,
+                                            PendingFinal {
+                                                cache_key: pending.cache_key,
+                                                raw_source: pending.raw_source,
+                                                context: None,
+                                            },
+                                        );
+                                    }
+                                    Err(_) => {
+                                        captions.set_translation(
+                                            id,
+                                            String::new(),
+                                            TranslationStatus::Failed,
+                                        );
+                                        changed = true;
+                                    }
+                                }
+                            }
+                        } else {
+                            self.cache_insert(pending.cache_key, normalized.clone());
+                            captions.set_translation(
+                                id,
+                                normalized.clone(),
+                                TranslationStatus::Completed,
+                            );
+                            persist_translation(
+                                storage,
+                                segment_ids.get(&id).copied(),
+                                &normalized,
+                            );
+                            changed = true;
+                        }
                     }
                 }
                 TranslationUpdate::Partial {
@@ -247,6 +375,19 @@ impl TranslationCoordinator {
             self.in_flight_partial = Some((token, now));
             self.last_partial_sent = Some((now, key));
             self.deferred_partial = None;
+        }
+    }
+
+    fn update_last_incomplete(&mut self, caption_id: u64, text: &str, words: usize) {
+        if is_incomplete_clause(text) {
+            self.last_incomplete = Some(IncompleteClause {
+                caption_id,
+                text: text.trim().to_owned(),
+                words,
+                at: Instant::now(),
+            });
+        } else {
+            self.last_incomplete = None;
         }
     }
 
@@ -751,5 +892,217 @@ mod tests {
             .unwrap();
         coord.drain(&mut captions, None, &HashMap::new());
         assert!(coord.in_flight_partial.is_none());
+    }
+
+    #[test]
+    fn incomplete_clause_groups_with_next_final_and_refines_parent_and_sqlite() {
+        let (_tmp, storage) = TempDb::open();
+        let session = storage
+            .create_session("ctx-join", "mock-asr", "default", Some("en".into()))
+            .unwrap();
+        let (queue, updates_tx, jobs_rx) = TranslationQueue::test_channel();
+        let mut coord = TranslationCoordinator::new(queue, pair(), false);
+        let mut captions = captions();
+        let mut segment_ids = HashMap::new();
+
+        let (id1, seg1) = add_final(&mut captions, "Because the server crashed", 0, 1000);
+        let db1 = storage.append_final(session.id, &seg1).unwrap();
+        segment_ids.insert(id1, db1);
+        coord.on_final(id1, &seg1.text, &mut captions, Some(&storage), Some(db1));
+
+        match jobs_rx.try_recv().unwrap() {
+            TranslationJob::Final {
+                segment_id, text, ..
+            } => {
+                assert_eq!(segment_id, id1 as i64);
+                assert_eq!(text, "Because the server crashed");
+            }
+            other => panic!("expected standalone final job for S1, got {other:?}"),
+        }
+
+        let (id2, seg2) = add_final(&mut captions, "we restarted the service.", 1000, 2000);
+        let db2 = storage.append_final(session.id, &seg2).unwrap();
+        segment_ids.insert(id2, db2);
+        coord.on_final(id2, &seg2.text, &mut captions, Some(&storage), Some(db2));
+
+        match jobs_rx.try_recv().unwrap() {
+            TranslationJob::Final {
+                segment_id, text, ..
+            } => {
+                assert_eq!(segment_id, id2 as i64);
+                assert_eq!(
+                    text,
+                    "Because the server crashed, we restarted the service."
+                );
+            }
+            other => panic!("expected joined final job for S2, got {other:?}"),
+        }
+
+        updates_tx
+            .send(TranslationUpdate::Final {
+                segment_id: id1 as i64,
+                result: result(id1 as i64, "karena server rusak"),
+            })
+            .unwrap();
+        updates_tx
+            .send(TranslationUpdate::Final {
+                segment_id: id2 as i64,
+                result: result(
+                    id2 as i64,
+                    "Karena servernya mati, kami menyalakan layanan.",
+                ),
+            })
+            .unwrap();
+
+        assert!(coord.drain(&mut captions, Some(&storage), &segment_ids));
+        assert_eq!(coord.pending_finals(), 0);
+
+        let finals = captions.snapshot().finals;
+        assert_eq!(
+            finals[0].translated_text.as_deref(),
+            Some("Karena servernya mati,")
+        );
+        assert_eq!(finals[0].translation_status, TranslationStatus::Completed);
+        assert_eq!(
+            finals[1].translated_text.as_deref(),
+            Some("kami menyalakan layanan.")
+        );
+        assert_eq!(finals[1].translation_status, TranslationStatus::Completed);
+
+        let rows = storage.segments(session.id).unwrap();
+        assert_eq!(
+            rows[0].translated_text.as_deref(),
+            Some("Karena servernya mati,")
+        );
+        assert_eq!(
+            rows[1].translated_text.as_deref(),
+            Some("kami menyalakan layanan.")
+        );
+    }
+
+    #[test]
+    fn contextual_join_falls_back_to_standalone_when_output_unsplittable() {
+        let (queue, updates_tx, jobs_rx) = TranslationQueue::test_channel();
+        let mut coord = TranslationCoordinator::new(queue, pair(), false);
+        let mut captions = captions();
+
+        let (id1, seg1) = add_final(&mut captions, "Because the server crashed", 0, 1000);
+        coord.on_final(id1, &seg1.text, &mut captions, None, None);
+        assert!(matches!(
+            jobs_rx.try_recv(),
+            Ok(TranslationJob::Final { .. })
+        ));
+
+        let (id2, seg2) = add_final(&mut captions, "we restarted the service.", 1000, 2000);
+        coord.on_final(id2, &seg2.text, &mut captions, None, None);
+        assert!(matches!(
+            jobs_rx.try_recv(),
+            Ok(TranslationJob::Final { text, .. })
+                if text == "Because the server crashed, we restarted the service."
+        ));
+
+        updates_tx
+            .send(TranslationUpdate::Final {
+                segment_id: id1 as i64,
+                result: result(id1 as i64, "karena server mati"),
+            })
+            .unwrap();
+        // Missing comma/semicolon triggers standalone fallback for S2.
+        updates_tx
+            .send(TranslationUpdate::Final {
+                segment_id: id2 as i64,
+                result: result(id2 as i64, "karena server mati kami menyalakan layanan"),
+            })
+            .unwrap();
+
+        assert!(coord.drain(&mut captions, None, &HashMap::new()));
+        assert_eq!(coord.pending_finals(), 1);
+        match jobs_rx.try_recv().unwrap() {
+            TranslationJob::Final {
+                segment_id, text, ..
+            } => {
+                assert_eq!(segment_id, id2 as i64);
+                assert_eq!(text, "we restarted the service.");
+            }
+            other => panic!("expected standalone fallback job for S2, got {other:?}"),
+        }
+
+        // Parent keeps its standalone translation and is not overwritten.
+        assert_eq!(
+            captions.snapshot().finals[0].translated_text.as_deref(),
+            Some("karena server mati")
+        );
+
+        updates_tx
+            .send(TranslationUpdate::Final {
+                segment_id: id2 as i64,
+                result: result(id2 as i64, "kami menyalakan layanan."),
+            })
+            .unwrap();
+
+        assert!(coord.drain(&mut captions, None, &HashMap::new()));
+        assert_eq!(coord.pending_finals(), 0);
+        let finals = captions.snapshot().finals;
+        assert_eq!(
+            finals[0].translated_text.as_deref(),
+            Some("karena server mati")
+        );
+        assert_eq!(
+            finals[1].translated_text.as_deref(),
+            Some("kami menyalakan layanan.")
+        );
+    }
+
+    #[test]
+    fn complete_sentence_does_not_trigger_contextual_join() {
+        let (queue, _updates_tx, jobs_rx) = TranslationQueue::test_channel();
+        let mut coord = TranslationCoordinator::new(queue, pair(), false);
+        let mut captions = captions();
+
+        let (id1, seg1) = add_final(&mut captions, "Because the server crashed.", 0, 1000);
+        coord.on_final(id1, &seg1.text, &mut captions, None, None);
+        match jobs_rx.try_recv().unwrap() {
+            TranslationJob::Final { text, .. } => assert_eq!(text, "Because the server crashed."),
+            other => panic!("expected final job, got {other:?}"),
+        }
+
+        let (id2, seg2) = add_final(&mut captions, "We restarted the service.", 1000, 2000);
+        coord.on_final(id2, &seg2.text, &mut captions, None, None);
+        match jobs_rx.try_recv().unwrap() {
+            TranslationJob::Final { text, .. } => assert_eq!(text, "We restarted the service."),
+            other => panic!("expected standalone final job, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn contextual_join_does_not_chain_past_two_segments() {
+        let (queue, _updates_tx, jobs_rx) = TranslationQueue::test_channel();
+        let mut coord = TranslationCoordinator::new(queue, pair(), false);
+        let mut captions = captions();
+
+        let (id1, seg1) = add_final(&mut captions, "Because the server crashed", 0, 1000);
+        coord.on_final(id1, &seg1.text, &mut captions, None, None);
+        match jobs_rx.try_recv().unwrap() {
+            TranslationJob::Final { text, .. } => assert_eq!(text, "Because the server crashed"),
+            other => panic!("expected final job 1, got {other:?}"),
+        }
+
+        // Second segment is also incomplete and joins with S1.
+        let (id2, seg2) = add_final(&mut captions, "while we deployed and", 1000, 2000);
+        coord.on_final(id2, &seg2.text, &mut captions, None, None);
+        match jobs_rx.try_recv().unwrap() {
+            TranslationJob::Final { text, .. } => {
+                assert_eq!(text, "Because the server crashed, while we deployed and");
+            }
+            other => panic!("expected joined job 2, got {other:?}"),
+        }
+
+        // Third segment must NOT chain onto the already-joined S2.
+        let (id3, seg3) = add_final(&mut captions, "alerts started firing.", 2000, 3000);
+        coord.on_final(id3, &seg3.text, &mut captions, None, None);
+        match jobs_rx.try_recv().unwrap() {
+            TranslationJob::Final { text, .. } => assert_eq!(text, "alerts started firing."),
+            other => panic!("expected standalone job 3, got {other:?}"),
+        }
     }
 }
