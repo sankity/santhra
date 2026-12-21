@@ -309,7 +309,7 @@ impl Settings {
         if self
             .target_language
             .as_deref()
-            .is_some_and(|id| !matches!(id, "en" | "id"))
+            .is_some_and(|id| santhra_models::speech_language_by_whisper_code(id).is_none())
         {
             self.target_language = None;
         }
@@ -352,9 +352,7 @@ impl Settings {
         if let Some(split) = self.history_split {
             self.history_split = split.is_finite().then_some(split.clamp(0.15, 0.85));
         }
-        if self.translation_enabled
-            && (self.translation_model_id.is_none() || self.target_language.is_none())
-        {
+        if self.translation_enabled && self.target_language.is_none() {
             self.translation_enabled = false;
         }
         self.detection_window_ms = self.detection_window_ms.clamp(1_000, 10_000);
@@ -1134,5 +1132,37 @@ model_id = "does-not-exist"
         assert!(text.contains("overlay_display = \"DP-1\""), "{text}");
         assert!(text.contains("highlight_color = \"#0B1B33FF\""), "{text}");
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn normalize_accepts_all_supported_target_languages_and_rejects_unknown() {
+        for lang in santhra_models::speech_languages() {
+            let Some(code) = lang.whisper_code else {
+                continue;
+            };
+            let mut settings = Settings {
+                target_language: Some(code.to_owned()),
+                ..Default::default()
+            };
+            settings.normalize();
+            assert_eq!(settings.target_language.as_deref(), Some(code));
+        }
+
+        let mut unknown = Settings {
+            target_language: Some("xx".into()),
+            ..Default::default()
+        };
+        unknown.normalize();
+        assert_eq!(unknown.target_language, None);
+
+        let mut pivot = Settings {
+            translation_enabled: true,
+            target_language: Some("ja".into()),
+            translation_model_id: None,
+            ..Default::default()
+        };
+        pivot.normalize();
+        assert!(pivot.translation_enabled);
+        assert_eq!(pivot.target_language.as_deref(), Some("ja"));
     }
 }

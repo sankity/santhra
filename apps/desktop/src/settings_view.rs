@@ -722,10 +722,19 @@ pub(crate) fn recognition_body(
     .current(settings.translation_model_id.as_deref())
     .on_choose(|s, id, _| select_translation(s, id))
     .build(kit, overlays);
-    let target_options = [
-        ComboboxOption::new("id", crate::i18n::t!("ui_language_id")),
-        ComboboxOption::new("en", crate::i18n::t!("ui_language_en")),
-    ];
+    let target_options: Vec<ComboboxOption> = santhra_models::speech_languages()
+        .iter()
+        .filter_map(|lang| {
+            lang.whisper_code
+                .map(|code| ComboboxOption::new(code, lang.label))
+        })
+        .collect();
+    let source_code = santhra_models::whisper_language_code(effective_language(s, settings));
+    let target_code = settings.target_language.as_deref();
+    let active_pair = source_code.zip(target_code);
+    let active_route =
+        active_pair.and_then(|(src, tgt)| santhra_models::translation_route(src, tgt));
+    let same_language = active_pair.is_some_and(|(src, tgt)| src.eq_ignore_ascii_case(tgt));
     let target_picker = Combobox::new(
         "target-language",
         &s.target_language_combo,
@@ -857,7 +866,74 @@ pub(crate) fn recognition_body(
                     .label(crate::i18n::t!("target_language"))
                     .control(target_picker)
                     .build(kit),
-            )
+            );
+        if same_language {
+            exp_inner = exp_inner.child(
+                Callout::info()
+                    .description(crate::i18n::t!("translation_same_language"))
+                    .build(kit),
+            );
+        } else if let (
+            Some((src, tgt)),
+            Some(santhra_models::TranslationRoute::Pivot { first, second }),
+        ) = (active_pair, active_route)
+        {
+            exp_inner = exp_inner.child(
+                Callout::info()
+                    .description(crate::i18n::tf!(
+                        "translation_pivot_note",
+                        &[
+                            ("source", &src.to_uppercase()),
+                            ("target", &tgt.to_uppercase()),
+                            ("first", &first.label),
+                            ("second", &second.label),
+                        ]
+                    ))
+                    .build(kit),
+            );
+            let missing: Vec<_> = [first, second]
+                .into_iter()
+                .filter(|model| !shared.is_model_installed(model))
+                .collect();
+            if missing.is_empty() {
+                exp_inner = exp_inner.child(
+                    text(crate::i18n::t!("translation_pivot_ready"))
+                        .wrap()
+                        .font(kit.ty.small)
+                        .color(kit.c.text_muted),
+                );
+            } else {
+                for model in missing {
+                    let model_id = model.id;
+                    exp_inner = exp_inner.child(
+                        row()
+                            .w_full()
+                            .min_w(0.0)
+                            .gap(8.0)
+                            .center_y()
+                            .justify_between()
+                            .child(
+                                text(crate::i18n::tf!(
+                                    "translation_pivot_missing",
+                                    &[("model", &model.label)]
+                                ))
+                                .wrap()
+                                .font(kit.ty.small)
+                                .color(kit.c.text_muted),
+                            )
+                            .child(
+                                Button::new(crate::i18n::t!("download"))
+                                    .icon(&icons::DOWNLOAD)
+                                    .control_size(ControlSize::Small)
+                                    .disabled(any_downloading)
+                                    .on_press(move |_s: &mut State| start_download(model_id))
+                                    .build(kit),
+                            ),
+                    );
+                }
+            }
+        }
+        exp_inner = exp_inner
             .child(theme::toggle_row(
                 crate::i18n::t!("enable_translation"),
                 settings.translation_enabled,
@@ -1949,6 +2025,7 @@ fn set_language(s: &mut State, id: &'static str) {
                     .unwrap_or_else(|_| settings.model_dir.clone());
             }
         }
+        sync_translation_route(s, &mut settings);
     }
     s.pending_model = None;
     shared.save_settings();
@@ -2102,9 +2179,31 @@ fn set_partial_translation_enabled(s: &mut State, enabled: bool) {
     restart_if_listening(s);
 }
 
+fn sync_translation_route(s: &State, settings: &mut Settings) {
+    let Some(target) = settings.target_language.as_deref() else {
+        return;
+    };
+    let Some(src) = santhra_models::whisper_language_code(effective_language(s, settings)) else {
+        return;
+    };
+    match santhra_models::translation_route(src, target) {
+        Some(santhra_models::TranslationRoute::Direct(model)) => {
+            settings.translation_model_id = Some(model.id.to_owned());
+        }
+        Some(santhra_models::TranslationRoute::Pivot { .. }) => {
+            settings.translation_model_id = None;
+        }
+        None => {}
+    }
+}
+
 fn set_target_language(s: &mut State, id: &str) {
     let shared = Shared::get();
-    shared.settings.lock().unwrap().target_language = Some(id.to_owned());
+    {
+        let mut settings = shared.settings.lock().unwrap();
+        settings.target_language = Some(id.to_owned());
+        sync_translation_route(s, &mut settings);
+    }
     shared.save_settings();
     restart_if_listening(s);
 }
