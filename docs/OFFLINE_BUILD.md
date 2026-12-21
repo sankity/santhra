@@ -8,7 +8,7 @@ When building in an air-gapped environment, packaging sandbox (such as Flatpak o
 
 ## 1. Pre-fetch & Verify `sherpa-onnx` Native Archives
 
-Use `scripts/fetch-sherpa-onnx.sh` on a machine with internet access to download and verify the pinned `v2.0.3` archives by SHA-256:
+Use `scripts/fetch-sherpa-onnx.sh` on a machine with internet access to download and verify the pinned `v2.0.4` archives by SHA-256:
 
 ```bash
 # Single target
@@ -25,9 +25,9 @@ scripts/fetch-sherpa-onnx.sh --platform all --dir /path/to/sherpa-archives --ver
 
 | Platform | Archive Filename | SHA-256 |
 |---|---|---|
-| Linux (`x86_64`, static) | `sherpa-onnx-v2.0.3-linux-x64-static-lib.tar.bz2` | `f927e695d29b8c7ea3fda97eed215204b210fd57f9faf990a93377bac098ad57` |
-| Windows (`x86_64`, static `/MT`) | `sherpa-onnx-v2.0.3-win-x64-static-MT-Release-lib.tar.bz2` | `2dfaeacf899e8d21584caab54a55933b481b5dccbb3615e92daecc6f0618e781` |
-| Android (`arm64-v8a`) | `sherpa-onnx-v2.0.3-android.tar.bz2` | `2a30b222abae6d5cf544df4a1c27944279449c25dbb9c755097189cb45db1df0` |
+| Linux (`x86_64`, static) | `sherpa-onnx-v2.0.4-linux-x64-static-lib.tar.bz2` | `26b2dcc7d07885bf3d0662c656bd6f8bdd24f83dad024fead68b1571aba052ed` |
+| Windows (`x86_64`, static `/MT`) | `sherpa-onnx-v2.0.4-win-x64-static-MT-Release-lib.tar.bz2` | `e20324f24f74efd6977b7b17bd21f0304e019c49f57f03fc81b40302c29a2be3` |
+| Android (`arm64-v8a`) | `sherpa-onnx-v2.0.4-android.tar.bz2` | `f173fd0253aba5a2258816a72dc2789e34f9a7ac27d29994e347adb9bdfe7305` |
 
 ### Environment Variables Recognized by `sherpa-onnx-sys`
 
@@ -70,7 +70,7 @@ scripts/android-container.sh --abi arm64-v8a --build-only
 
 ## 4. How CI Caching Works
 
-All GitHub Actions workflows (`.github/workflows/ci.yml`, `android.yml`, and `release.yml`) cache `target/sherpa-onnx-prebuilt` separately from `Swatinem/rust-cache` under a versioned key (`<platform>-sherpa-onnx-2.0.3`):
+All GitHub Actions workflows (`.github/workflows/ci.yml`, `android.yml`, and `release.yml`) cache `target/sherpa-onnx-prebuilt` separately from `Swatinem/rust-cache` under a versioned key (`<platform>-sherpa-onnx-2.0.4`):
 
 - **Cache hit**: Builds reuse the cached libraries directly with zero downloads from `k2-fsa/sherpa-onnx`.
 - **Cache miss**: CI pre-fetches the archive with SHA-256 verification before Cargo builds, then saves `target/sherpa-onnx-prebuilt` for subsequent runs.

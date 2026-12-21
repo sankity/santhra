@@ -4,7 +4,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-SHERPA_VERSION="2.0.3"
+SHERPA_VERSION="2.0.4"
 BASE_URL="https://github.com/k2-fsa/sherpa-onnx/releases/download/v${SHERPA_VERSION}"
 
 PLATFORM="linux-x64"
@@ -41,17 +41,17 @@ archive_spec() {
     linux-x64)
       printf '%s %s\n' \
         "sherpa-onnx-v${SHERPA_VERSION}-linux-x64-static-lib.tar.bz2" \
-        "f927e695d29b8c7ea3fda97eed215204b210fd57f9faf990a93377bac098ad57"
+        "26b2dcc7d07885bf3d0662c656bd6f8bdd24f83dad024fead68b1571aba052ed"
       ;;
     windows-x64)
       printf '%s %s\n' \
         "sherpa-onnx-v${SHERPA_VERSION}-win-x64-static-MT-Release-lib.tar.bz2" \
-        "2dfaeacf899e8d21584caab54a55933b481b5dccbb3615e92daecc6f0618e781"
+        "e20324f24f74efd6977b7b17bd21f0304e019c49f57f03fc81b40302c29a2be3"
       ;;
     android)
       printf '%s %s\n' \
         "sherpa-onnx-v${SHERPA_VERSION}-android.tar.bz2" \
-        "2a30b222abae6d5cf544df4a1c27944279449c25dbb9c755097189cb45db1df0"
+        "f173fd0253aba5a2258816a72dc2789e34f9a7ac27d29994e347adb9bdfe7305"
       ;;
     *)
       echo "error: unsupported platform '$1' (expected linux-x64, windows-x64, android, or all)" >&2

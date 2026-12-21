@@ -1,6 +1,6 @@
 %global debug_package %{nil}
 %global _lto_cflags %{nil}
-%global sherpa_ver 2.0.3
+%global sherpa_ver 2.0.4
 
 Name:           santhra
 Version:        1.0.0

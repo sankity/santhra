@@ -413,9 +413,9 @@ dependencies = [
 
 [[package]]
 name = "ct2rs"
-version = "0.11.3"
+version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dd531b5c4595eb60765fc58f965a13a326b1ccc5d8c701d86392b70f5e2d3589"
+checksum = "fb34a9f54bb0cbeaa9162d0f668c60d466d3263927b31569928bdd6ba98a6f62"
 dependencies = [
  "anyhow",
  "ct2rs-sys",
@@ -423,9 +423,9 @@ dependencies = [
 
 [[package]]
 name = "ct2rs-sys"
-version = "0.11.3"
+version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e75beb176740aad13df479bd1af45b83456b3118f2c3d0d75b58ecb3f4c9fc7c"
+checksum = "f830ac34c96ac3ac423a2be6856aaa3824734bc414784ac42bf48e185c8af284"
 dependencies = [
  "anyhow",
  "cmake",
@@ -2322,9 +2322,9 @@ dependencies = [
 
 [[package]]
 name = "sherpa-onnx"
-version = "2.0.3"
+version = "2.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fc2e2d06c5cdeb6ac49cf859a2d1588aa7c27795ef2b16232ae9c60ab3754251"
+checksum = "94bbe65b8f630a618f47a4dd3a38719059723ea11a7500cb92348f76dc491b85"
 dependencies = [
  "serde",
  "serde_json",
@@ -2333,9 +2333,9 @@ dependencies = [
 
 [[package]]
 name = "sherpa-onnx-sys"
-version = "2.0.3"
+version = "2.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "10f04396502e412187635ed9f0eb1b6ee9f9680d9bd04cdfdd4c8b709019c1f1"
+checksum = "1ee2ef90bb91b86238e1a5537c3bd054819019e4e6bb9bd0a8bb15f597348cd9"
 dependencies = [
  "bzip2 0.4.4",
  "tar",

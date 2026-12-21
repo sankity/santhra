@@ -113,7 +113,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: target/sherpa-onnx-prebuilt
-          key: linux-x64-sherpa-onnx-2.0.3
+          key: linux-x64-sherpa-onnx-2.0.4
 
       - name: Verify sherpa-onnx prebuilt cache integrity
         run: |
@@ -164,7 +164,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: target/sherpa-onnx-prebuilt
-          key: linux-x64-sherpa-onnx-2.0.3
+          key: linux-x64-sherpa-onnx-2.0.4
 
       - name: Verify sherpa-onnx prebuilt cache integrity
         run: |
@@ -224,7 +224,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: target/sherpa-onnx-prebuilt
-          key: linux-x64-sherpa-onnx-2.0.3
+          key: linux-x64-sherpa-onnx-2.0.4
 
       - name: Build, audit & smoke-test Flatpak bundle
         run: ./scripts/package-flatpak.sh --require-lint --install --smoke-test
@@ -251,7 +251,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: target/sherpa-onnx-prebuilt
-          key: linux-x64-sherpa-onnx-2.0.3
+          key: linux-x64-sherpa-onnx-2.0.4
 
       - name: Build & audit Arch Linux package (.pkg.tar.zst)
         run: ./scripts/package-arch.sh --container
@@ -283,7 +283,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: target/sherpa-onnx-prebuilt
-          key: linux-x64-sherpa-onnx-2.0.3
+          key: linux-x64-sherpa-onnx-2.0.4
 
       - name: Build & audit portable RPM (.rpm)
         run: ./scripts/package-rpm.sh --container
@@ -315,7 +315,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: target/sherpa-onnx-prebuilt
-          key: linux-x64-sherpa-onnx-2.0.3
+          key: linux-x64-sherpa-onnx-2.0.4
 
       - name: Build & audit portable .deb
         run: ./scripts/package-deb.sh --container
@@ -354,7 +354,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: target/sherpa-onnx-prebuilt
-          key: windows-x64-sherpa-onnx-2.0.3
+          key: windows-x64-sherpa-onnx-2.0.4
 
       - name: Verify sherpa-onnx prebuilt cache integrity
         shell: pwsh
@@ -426,7 +426,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: target/sherpa-onnx-prebuilt
-          key: android-sherpa-onnx-2.0.3
+          key: android-sherpa-onnx-2.0.4
 
       - name: Verify sherpa-onnx prebuilt cache integrity
         run: |

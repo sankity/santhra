@@ -2,7 +2,7 @@
 pkgname=santhra-git
 pkgver=1.0.0.r0.gc4670a9
 pkgrel=1
-_sherpa_ver=2.0.3
+_sherpa_ver=2.0.4
 pkgdesc='Offline live captions and translation for system audio (git version)'
 arch=('x86_64')
 url='https://github.com/sankity/santhra'
@@ -40,7 +40,7 @@ source=(
 noextract=("sherpa-onnx-v${_sherpa_ver}-linux-x64-static-lib.tar.bz2")
 sha256sums=(
   'SKIP'
-  'f927e695d29b8c7ea3fda97eed215204b210fd57f9faf990a93377bac098ad57'
+  '26b2dcc7d07885bf3d0662c656bd6f8bdd24f83dad024fead68b1571aba052ed'
 )
 
 pkgver() {

@@ -194,7 +194,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: target/sherpa-onnx-prebuilt
-          key: linux-x64-sherpa-onnx-2.0.3
+          key: linux-x64-sherpa-onnx-2.0.4
 
       - name: Verify sherpa-onnx prebuilt cache integrity
         run: |
@@ -239,7 +239,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: target/sherpa-onnx-prebuilt
-          key: windows-x64-sherpa-onnx-2.0.3
+          key: windows-x64-sherpa-onnx-2.0.4
 
       - name: Verify sherpa-onnx prebuilt cache integrity
         shell: pwsh

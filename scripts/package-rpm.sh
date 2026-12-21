@@ -46,7 +46,7 @@ for cmd in cargo python3 tar gzip zstd sha256sum; do
 done
 
 ARCH="$(uname -m)"
-SHERPA_ARCHIVE="sherpa-onnx-v2.0.3-linux-x64-static-lib.tar.bz2"
+SHERPA_ARCHIVE="sherpa-onnx-v2.0.4-linux-x64-static-lib.tar.bz2"
 
 if [ -z "${SOURCE_DATE_EPOCH:-}" ]; then
   SOURCE_DATE_EPOCH="$(git -C "$ROOT" log -1 --format=%ct 2>/dev/null || echo 0)"

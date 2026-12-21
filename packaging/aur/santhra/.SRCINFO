@@ -22,11 +22,11 @@ pkgbase = santhra
 	optdepends = pipewire-pulse: per-application stream listing via pactl
 	optdepends = wayland: Wayland session support
 	optdepends = xdg-desktop-portal: native save dialogs, global shortcuts, and notifications
-	noextract = sherpa-onnx-v2.0.3-linux-x64-static-lib.tar.bz2
+	noextract = sherpa-onnx-v2.0.4-linux-x64-static-lib.tar.bz2
 	options = !lto
 	source = santhra-1.0.0.tar.gz::https://github.com/sankity/santhra/archive/refs/tags/v1.0.0.tar.gz
-	source = https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-v2.0.3-linux-x64-static-lib.tar.bz2
+	source = https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-linux-x64-static-lib.tar.bz2
 	sha256sums = 7fe56374583cc97a9d42185da25d7e18d705c8af8cbc92ba2a8bb8999de09a4e
-	sha256sums = f927e695d29b8c7ea3fda97eed215204b210fd57f9faf990a93377bac098ad57
+	sha256sums = 26b2dcc7d07885bf3d0662c656bd6f8bdd24f83dad024fead68b1571aba052ed
 
 pkgname = santhra
