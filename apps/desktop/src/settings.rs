@@ -455,6 +455,14 @@ impl Settings {
         fs::rename(&tmp, path).with_context(|| format!("cannot replace {}", path.display()))
     }
 
+    pub fn effective_translation_enabled(&self) -> bool {
+        self.experimental_translation && self.translation_enabled
+    }
+
+    pub fn effective_partial_translation_enabled(&self) -> bool {
+        self.effective_translation_enabled() && self.partial_translation_enabled
+    }
+
     pub fn session_options(&self) -> santhra_runtime::SessionOptions {
         let selected = self.model_id.as_deref().and_then(santhra_models::entry);
         let model_dir = selected
@@ -496,9 +504,8 @@ impl Settings {
             provider: "cpu".into(),
             max_lines: self.max_lines,
             show_partial: self.show_partial,
-            translation_enabled: self.experimental_translation && self.translation_enabled,
-            partial_translation_enabled: self.experimental_translation
-                && self.partial_translation_enabled,
+            translation_enabled: self.effective_translation_enabled(),
+            partial_translation_enabled: self.effective_partial_translation_enabled(),
             translation_model_id: self.translation_model_id.clone(),
             target_language: self.target_language.clone(),
         }
@@ -756,6 +763,32 @@ model_id = "zipformer-en-20m"
         let options = settings.session_options();
         assert!(options.translation_enabled);
         assert!(options.partial_translation_enabled);
+    }
+
+    #[test]
+    fn effective_translation_flags_respect_all_gates() {
+        for exp in [false, true] {
+            for tr in [false, true] {
+                for partial in [false, true] {
+                    let settings = Settings {
+                        experimental_translation: exp,
+                        translation_enabled: tr,
+                        partial_translation_enabled: partial,
+                        ..Default::default()
+                    };
+                    let want_tr = exp && tr;
+                    let want_partial = exp && tr && partial;
+                    assert_eq!(settings.effective_translation_enabled(), want_tr);
+                    assert_eq!(
+                        settings.effective_partial_translation_enabled(),
+                        want_partial
+                    );
+                    let options = settings.session_options();
+                    assert_eq!(options.translation_enabled, want_tr);
+                    assert_eq!(options.partial_translation_enabled, want_partial);
+                }
+            }
+        }
     }
 
     #[test]

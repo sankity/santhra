@@ -744,7 +744,7 @@ pub fn view_overlay(_: &State, cx: &mut Cx<State>) -> El {
     let settings = shared.settings();
     let snapshot = shared.snapshot();
     let translated_mode =
-        settings.translation_enabled && settings.caption_mode != CaptionMode::Original;
+        settings.effective_translation_enabled() && settings.caption_mode != CaptionMode::Original;
     let font_key = {
         let font = shared.font.lock().unwrap();
         (font.family, font.size.to_bits())

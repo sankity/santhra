@@ -1535,6 +1535,7 @@ pub fn scene_captions_translated(s: &mut State) {
     let shared = Shared::get();
     {
         let mut settings = shared.settings.lock().unwrap();
+        settings.experimental_translation = true;
         settings.caption_mode = CaptionMode::Both;
         settings.translation_enabled = true;
     }

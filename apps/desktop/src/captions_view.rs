@@ -59,7 +59,7 @@ pub fn captions_body(
             let version = (
                 dark,
                 narrow,
-                settings.translation_enabled,
+                settings.effective_translation_enabled(),
                 mode_key,
                 font_key,
                 line.start_ms,
@@ -317,7 +317,7 @@ fn transport_dock(
         .child(source_list)
         .build(kit, overlays);
 
-    let mode_switch = if settings.translation_enabled && !compact_dock {
+    let mode_switch = if settings.effective_translation_enabled() && !compact_dock {
         SegmentedControl::new(
             &[
                 crate::i18n::t!("mode_original"),
@@ -815,7 +815,7 @@ fn build_partial_caption(_: &State, cx: &mut Cx<State>) -> El {
     let narrow = cx.layout_with("split", |r| r[2] < 760.0).unwrap_or(false);
     let partial_status = if snapshot.partial_translation.is_some() {
         TranslationStatus::Completed
-    } else if settings.translation_enabled {
+    } else if settings.effective_partial_translation_enabled() {
         TranslationStatus::Pending
     } else {
         TranslationStatus::NotRequested
@@ -914,7 +914,8 @@ fn caption_line(
         ),
     };
 
-    let body = if !settings.translation_enabled || content.mode == CaptionMode::Original {
+    let body = if !settings.effective_translation_enabled() || content.mode == CaptionMode::Original
+    {
         original
     } else {
         match content.translated {
