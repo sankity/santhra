@@ -606,6 +606,10 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    // Serializes mock script writes and fork/exec so parallel tests don't hit ETXTBSY on Linux.
+    #[cfg(unix)]
+    static MOCK_SIDECAR_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[cfg(unix)]
     fn write_mock_sidecar(dir: &Path, name: &str, script: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
@@ -632,6 +636,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn sidecar_batches_multiple_requests_in_one_ipc_call() {
+        let _guard = MOCK_SIDECAR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let root = make_temp_dir("batch");
         let log = root.join("calls.log");
         let script = format!(
@@ -716,6 +721,7 @@ for line in sys.stdin:
     #[cfg(unix)]
     #[test]
     fn sidecar_restarts_with_bounded_recovery() {
+        let _guard = MOCK_SIDECAR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let root = make_temp_dir("restart");
         let counter = root.join("spawns.txt");
         let script = format!(
@@ -785,6 +791,7 @@ for line in sys.stdin:
     #[cfg(unix)]
     #[test]
     fn sidecar_fails_immediately_when_process_exits_before_ready() {
+        let _guard = MOCK_SIDECAR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let root = make_temp_dir("exit-before-ready");
         let script = r#"#!/usr/bin/env python3
 import sys
@@ -806,6 +813,7 @@ sys.exit(1)
     #[cfg(unix)]
     #[test]
     fn sidecar_times_out_when_never_ready() {
+        let _guard = MOCK_SIDECAR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let root = make_temp_dir("ready-timeout");
         let script = r#"#!/usr/bin/env python3
 import time
@@ -831,6 +839,7 @@ time.sleep(5)
     #[cfg(unix)]
     #[test]
     fn sidecar_handles_malformed_json_without_panicking() {
+        let _guard = MOCK_SIDECAR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let root = make_temp_dir("malformed-json");
         let script = r#"#!/usr/bin/env python3
 import sys
@@ -855,6 +864,7 @@ for _ in sys.stdin:
     #[cfg(unix)]
     #[test]
     fn sidecar_rejects_response_id_mismatch() {
+        let _guard = MOCK_SIDECAR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let root = make_temp_dir("id-mismatch");
         let script = r#"#!/usr/bin/env python3
 import json, sys
@@ -880,6 +890,7 @@ for line in sys.stdin:
     #[cfg(unix)]
     #[test]
     fn sidecar_rejects_batch_length_mismatch() {
+        let _guard = MOCK_SIDECAR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let root = make_temp_dir("len-mismatch");
         let script = r#"#!/usr/bin/env python3
 import json, sys
