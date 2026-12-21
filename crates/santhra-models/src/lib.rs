@@ -769,6 +769,934 @@ static CATALOG: &[ModelEntry] = &[
             },
         ],
     },
+    ModelEntry {
+        category: ModelCategory::Translation,
+        id: "opus-mt-en-zh-ct2-int8",
+        label: "Opus-MT EN→ZH (CT2 int8)",
+        language: Language::English,
+        language_support: LanguageSupport::Languages(&["english"]),
+        translation_source: Some("en"),
+        translation_target: Some("zh"),
+        translation_target_prefix: Some(">>cmn_Hans<<"),
+        kind: ModelKind::Translation,
+        license: "Apache-2.0 / CC BY 4.0 attribution",
+        source: "sankity/opus-mt-en-zh-ct2-int8",
+        ram_mb: 160,
+        files: &[
+            RemoteFile {
+                name: "model.bin",
+                url: "https://huggingface.co/sankity/opus-mt-en-zh-ct2-int8/resolve/c0e4249e268c25d78771f0e9784665c7f03c94f3/model.bin",
+                sha256: "327584c20bb83c7e89d595bcfa30b6ef3771c10816f707e892c4bbb1f808a8fb",
+                kind: FileKind::Weights,
+                bytes: 79_567_635,
+            },
+            RemoteFile {
+                name: "source.spm",
+                url: "https://huggingface.co/sankity/opus-mt-en-zh-ct2-int8/resolve/c0e4249e268c25d78771f0e9784665c7f03c94f3/source.spm",
+                sha256: "5775ddc9e3ff2fae91554da56468ad35ff56edaba870fea74447bc7234bfdaa8",
+                kind: FileKind::Tokenizer,
+                bytes: 806_435,
+            },
+            RemoteFile {
+                name: "target.spm",
+                url: "https://huggingface.co/sankity/opus-mt-en-zh-ct2-int8/resolve/c0e4249e268c25d78771f0e9784665c7f03c94f3/target.spm",
+                sha256: "81dc94efa84e4025ef38d25d5d07429fe41e3eb29d44003f1db6fe98487b0052",
+                kind: FileKind::Tokenizer,
+                bytes: 804_600,
+            },
+            RemoteFile {
+                name: "shared_vocabulary.json",
+                url: "https://huggingface.co/sankity/opus-mt-en-zh-ct2-int8/resolve/c0e4249e268c25d78771f0e9784665c7f03c94f3/shared_vocabulary.json",
+                sha256: "37314a6abb25ed8f8497498aeeb31fcea98de892bf00ff7c2e8c966b26fe0b82",
+                kind: FileKind::Config,
+                bytes: 1_303_887,
+            },
+            RemoteFile {
+                name: "vocab.json",
+                url: "https://huggingface.co/sankity/opus-mt-en-zh-ct2-int8/resolve/c0e4249e268c25d78771f0e9784665c7f03c94f3/vocab.json",
+                sha256: "f1832ca38f7aa158b9a944ff583e4901e6b37d9d4ad9241f03838e636e9cfb03",
+                kind: FileKind::Config,
+                bytes: 1_617_791,
+            },
+            RemoteFile {
+                name: "config.json",
+                url: "https://huggingface.co/sankity/opus-mt-en-zh-ct2-int8/resolve/c0e4249e268c25d78771f0e9784665c7f03c94f3/config.json",
+                sha256: "8aea4e5df7a25e824bdeb73b97f969c56ef13e1cd6ff74cd64f886311099daa8",
+                kind: FileKind::Config,
+                bytes: 287,
+            },
+        ],
+    },
+    ModelEntry {
+        category: ModelCategory::Translation,
+        id: "opus-mt-zh-en-ct2-int8",
+        label: "Opus-MT ZH→EN (CT2 int8)",
+        language: Language::Chinese,
+        language_support: LanguageSupport::Languages(&["chinese"]),
+        translation_source: Some("zh"),
+        translation_target: Some("en"),
+        translation_target_prefix: None,
+        kind: ModelKind::Translation,
+        license: "CC BY 4.0 attribution",
+        source: "sankity/opus-mt-zh-en-ct2-int8",
+        ram_mb: 160,
+        files: &[
+            RemoteFile {
+                name: "model.bin",
+                url: "https://huggingface.co/sankity/opus-mt-zh-en-ct2-int8/resolve/f3fc5a7b4c5c4775ae881b32a89642e765ff591f/model.bin",
+                sha256: "e4955858cae9542bef37424a9b79720e3db2f32501fe62264c0cd3eac6319777",
+                kind: FileKind::Weights,
+                bytes: 79_567_635,
+            },
+            RemoteFile {
+                name: "source.spm",
+                url: "https://huggingface.co/sankity/opus-mt-zh-en-ct2-int8/resolve/f3fc5a7b4c5c4775ae881b32a89642e765ff591f/source.spm",
+                sha256: "e27a3a1b539f4959ec72ea60e453f49156289f95d4e6000b29332efc45616203",
+                kind: FileKind::Tokenizer,
+                bytes: 804_677,
+            },
+            RemoteFile {
+                name: "target.spm",
+                url: "https://huggingface.co/sankity/opus-mt-zh-en-ct2-int8/resolve/f3fc5a7b4c5c4775ae881b32a89642e765ff591f/target.spm",
+                sha256: "6a881f4717cd7265f53fea54fd3dc689c767c05338fac7a4590f3088cb2d7855",
+                kind: FileKind::Tokenizer,
+                bytes: 806_530,
+            },
+            RemoteFile {
+                name: "shared_vocabulary.json",
+                url: "https://huggingface.co/sankity/opus-mt-zh-en-ct2-int8/resolve/f3fc5a7b4c5c4775ae881b32a89642e765ff591f/shared_vocabulary.json",
+                sha256: "acbf13516c56af2bb78ebdb770c2e4648fd8232ddd17af75298119cbfa7ee33d",
+                kind: FileKind::Config,
+                bytes: 1_303_998,
+            },
+            RemoteFile {
+                name: "vocab.json",
+                url: "https://huggingface.co/sankity/opus-mt-zh-en-ct2-int8/resolve/f3fc5a7b4c5c4775ae881b32a89642e765ff591f/vocab.json",
+                sha256: "c0f79ee4c413ccb24cd808a0c727eec85b2130f23c82802cc1caeb07b5f0d458",
+                kind: FileKind::Config,
+                bytes: 1_617_902,
+            },
+            RemoteFile {
+                name: "config.json",
+                url: "https://huggingface.co/sankity/opus-mt-zh-en-ct2-int8/resolve/f3fc5a7b4c5c4775ae881b32a89642e765ff591f/config.json",
+                sha256: "8aea4e5df7a25e824bdeb73b97f969c56ef13e1cd6ff74cd64f886311099daa8",
+                kind: FileKind::Config,
+                bytes: 287,
+            },
+        ],
+    },
+    ModelEntry {
+        category: ModelCategory::Translation,
+        id: "opus-mt-en-es-ct2-int8",
+        label: "Opus-MT EN→ES (CT2 int8)",
+        language: Language::English,
+        language_support: LanguageSupport::Languages(&["english"]),
+        translation_source: Some("en"),
+        translation_target: Some("es"),
+        translation_target_prefix: None,
+        kind: ModelKind::Translation,
+        license: "Apache-2.0 / CC BY 4.0 attribution",
+        source: "sankity/opus-mt-en-es-ct2-int8",
+        ram_mb: 160,
+        files: &[
+            RemoteFile {
+                name: "model.bin",
+                url: "https://huggingface.co/sankity/opus-mt-en-es-ct2-int8/resolve/6f8c7309ba3d99da6650c42dcff3fc1196d32494/model.bin",
+                sha256: "30c5c2de08329c61860777fbe471e2dd413f64adbde543b2848b5ac3b5d6f865",
+                kind: FileKind::Weights,
+                bytes: 79_567_635,
+            },
+            RemoteFile {
+                name: "source.spm",
+                url: "https://huggingface.co/sankity/opus-mt-en-es-ct2-int8/resolve/6f8c7309ba3d99da6650c42dcff3fc1196d32494/source.spm",
+                sha256: "4dd547c24816a335e7b0b2e63376a8f1b3cbfc671eda5ab808dd44fdadaa8791",
+                kind: FileKind::Tokenizer,
+                bytes: 801_636,
+            },
+            RemoteFile {
+                name: "target.spm",
+                url: "https://huggingface.co/sankity/opus-mt-en-es-ct2-int8/resolve/6f8c7309ba3d99da6650c42dcff3fc1196d32494/target.spm",
+                sha256: "e236ee6d866b635c0142114f8647f39831f9d92534aa2aad75c942f6a78ad0e3",
+                kind: FileKind::Tokenizer,
+                bytes: 825_924,
+            },
+            RemoteFile {
+                name: "shared_vocabulary.json",
+                url: "https://huggingface.co/sankity/opus-mt-en-es-ct2-int8/resolve/6f8c7309ba3d99da6650c42dcff3fc1196d32494/shared_vocabulary.json",
+                sha256: "040e48c9d00734f48506e052695837720bd1f6aa01c70636cde83038362baf19",
+                kind: FileKind::Config,
+                bytes: 1_276_136,
+            },
+            RemoteFile {
+                name: "vocab.json",
+                url: "https://huggingface.co/sankity/opus-mt-en-es-ct2-int8/resolve/6f8c7309ba3d99da6650c42dcff3fc1196d32494/vocab.json",
+                sha256: "257f346d7a6b2ecceafcca8ba05648ce2fd68dfaf105fb0e913dca7198f3f6d5",
+                kind: FileKind::Config,
+                bytes: 1_590_040,
+            },
+            RemoteFile {
+                name: "config.json",
+                url: "https://huggingface.co/sankity/opus-mt-en-es-ct2-int8/resolve/6f8c7309ba3d99da6650c42dcff3fc1196d32494/config.json",
+                sha256: "8aea4e5df7a25e824bdeb73b97f969c56ef13e1cd6ff74cd64f886311099daa8",
+                kind: FileKind::Config,
+                bytes: 287,
+            },
+        ],
+    },
+    ModelEntry {
+        category: ModelCategory::Translation,
+        id: "opus-mt-es-en-ct2-int8",
+        label: "Opus-MT ES→EN (CT2 int8)",
+        language: Language::Multilingual,
+        language_support: LanguageSupport::Languages(&["spanish"]),
+        translation_source: Some("es"),
+        translation_target: Some("en"),
+        translation_target_prefix: None,
+        kind: ModelKind::Translation,
+        license: "Apache-2.0 / CC BY 4.0 attribution",
+        source: "sankity/opus-mt-es-en-ct2-int8",
+        ram_mb: 160,
+        files: &[
+            RemoteFile {
+                name: "model.bin",
+                url: "https://huggingface.co/sankity/opus-mt-es-en-ct2-int8/resolve/ea4b5c4064a2a70cb1fb92bb5613a9bac3e0c938/model.bin",
+                sha256: "44c5adc2c680f27c14c991e5ab7f74f38b41597153f7123bc8f6455f09a3b38b",
+                kind: FileKind::Weights,
+                bytes: 79_567_635,
+            },
+            RemoteFile {
+                name: "source.spm",
+                url: "https://huggingface.co/sankity/opus-mt-es-en-ct2-int8/resolve/ea4b5c4064a2a70cb1fb92bb5613a9bac3e0c938/source.spm",
+                sha256: "e236ee6d866b635c0142114f8647f39831f9d92534aa2aad75c942f6a78ad0e3",
+                kind: FileKind::Tokenizer,
+                bytes: 825_924,
+            },
+            RemoteFile {
+                name: "target.spm",
+                url: "https://huggingface.co/sankity/opus-mt-es-en-ct2-int8/resolve/ea4b5c4064a2a70cb1fb92bb5613a9bac3e0c938/target.spm",
+                sha256: "4dd547c24816a335e7b0b2e63376a8f1b3cbfc671eda5ab808dd44fdadaa8791",
+                kind: FileKind::Tokenizer,
+                bytes: 801_636,
+            },
+            RemoteFile {
+                name: "shared_vocabulary.json",
+                url: "https://huggingface.co/sankity/opus-mt-es-en-ct2-int8/resolve/ea4b5c4064a2a70cb1fb92bb5613a9bac3e0c938/shared_vocabulary.json",
+                sha256: "040e48c9d00734f48506e052695837720bd1f6aa01c70636cde83038362baf19",
+                kind: FileKind::Config,
+                bytes: 1_276_136,
+            },
+            RemoteFile {
+                name: "vocab.json",
+                url: "https://huggingface.co/sankity/opus-mt-es-en-ct2-int8/resolve/ea4b5c4064a2a70cb1fb92bb5613a9bac3e0c938/vocab.json",
+                sha256: "257f346d7a6b2ecceafcca8ba05648ce2fd68dfaf105fb0e913dca7198f3f6d5",
+                kind: FileKind::Config,
+                bytes: 1_590_040,
+            },
+            RemoteFile {
+                name: "config.json",
+                url: "https://huggingface.co/sankity/opus-mt-es-en-ct2-int8/resolve/ea4b5c4064a2a70cb1fb92bb5613a9bac3e0c938/config.json",
+                sha256: "8aea4e5df7a25e824bdeb73b97f969c56ef13e1cd6ff74cd64f886311099daa8",
+                kind: FileKind::Config,
+                bytes: 287,
+            },
+        ],
+    },
+    ModelEntry {
+        category: ModelCategory::Translation,
+        id: "opus-mt-en-hi-ct2-int8",
+        label: "Opus-MT EN→HI (CT2 int8)",
+        language: Language::English,
+        language_support: LanguageSupport::Languages(&["english"]),
+        translation_source: Some("en"),
+        translation_target: Some("hi"),
+        translation_target_prefix: None,
+        kind: ModelKind::Translation,
+        license: "Apache-2.0 / CC BY 4.0 attribution",
+        source: "sankity/opus-mt-en-hi-ct2-int8",
+        ram_mb: 160,
+        files: &[
+            RemoteFile {
+                name: "model.bin",
+                url: "https://huggingface.co/sankity/opus-mt-en-hi-ct2-int8/resolve/98f5561af4baa776d877c0efe4691a972d50ff5a/model.bin",
+                sha256: "29c1207b3ee52185d4e2cc8333d7a1d9b277b103747b9e0c1efbfc29828f6250",
+                kind: FileKind::Weights,
+                bytes: 77_981_115,
+            },
+            RemoteFile {
+                name: "source.spm",
+                url: "https://huggingface.co/sankity/opus-mt-en-hi-ct2-int8/resolve/98f5561af4baa776d877c0efe4691a972d50ff5a/source.spm",
+                sha256: "fd4e951487aed00bae6a6c2ee4ef5d8d1db05fd098b19b608046c9334b58d24d",
+                kind: FileKind::Tokenizer,
+                bytes: 812_240,
+            },
+            RemoteFile {
+                name: "target.spm",
+                url: "https://huggingface.co/sankity/opus-mt-en-hi-ct2-int8/resolve/98f5561af4baa776d877c0efe4691a972d50ff5a/target.spm",
+                sha256: "f5529d3a72f8c1d5f7e357f1b6fd30e3cf58f6e1ba0401db135a118ac92f4a76",
+                kind: FileKind::Tokenizer,
+                bytes: 1_067_935,
+            },
+            RemoteFile {
+                name: "shared_vocabulary.json",
+                url: "https://huggingface.co/sankity/opus-mt-en-hi-ct2-int8/resolve/98f5561af4baa776d877c0efe4691a972d50ff5a/shared_vocabulary.json",
+                sha256: "076550916e3005e2d5d2255b918d56b77b0b125f837f92a927c972a7d532defb",
+                kind: FileKind::Config,
+                bytes: 1_799_187,
+            },
+            RemoteFile {
+                name: "vocab.json",
+                url: "https://huggingface.co/sankity/opus-mt-en-hi-ct2-int8/resolve/98f5561af4baa776d877c0efe4691a972d50ff5a/vocab.json",
+                sha256: "4126cbe0acd618982d6fe0c4f7866b6545617b0dfe0ebdd17b8a2dcd4d9a3a40",
+                kind: FileKind::Config,
+                bytes: 2_097_836,
+            },
+            RemoteFile {
+                name: "config.json",
+                url: "https://huggingface.co/sankity/opus-mt-en-hi-ct2-int8/resolve/98f5561af4baa776d877c0efe4691a972d50ff5a/config.json",
+                sha256: "8aea4e5df7a25e824bdeb73b97f969c56ef13e1cd6ff74cd64f886311099daa8",
+                kind: FileKind::Config,
+                bytes: 287,
+            },
+        ],
+    },
+    ModelEntry {
+        category: ModelCategory::Translation,
+        id: "opus-mt-hi-en-ct2-int8",
+        label: "Opus-MT HI→EN (CT2 int8)",
+        language: Language::Multilingual,
+        language_support: LanguageSupport::Languages(&["hindi"]),
+        translation_source: Some("hi"),
+        translation_target: Some("en"),
+        translation_target_prefix: None,
+        kind: ModelKind::Translation,
+        license: "Apache-2.0 / CC BY 4.0 attribution",
+        source: "sankity/opus-mt-hi-en-ct2-int8",
+        ram_mb: 160,
+        files: &[
+            RemoteFile {
+                name: "model.bin",
+                url: "https://huggingface.co/sankity/opus-mt-hi-en-ct2-int8/resolve/b13176e5d180689a8fa0361f690de7ba6eed8dd9/model.bin",
+                sha256: "d6230c2d1789548608efcc79e93fd34e04e8b3204c61e2ddd8e14c15c12d10f9",
+                kind: FileKind::Weights,
+                bytes: 77_553_155,
+            },
+            RemoteFile {
+                name: "source.spm",
+                url: "https://huggingface.co/sankity/opus-mt-hi-en-ct2-int8/resolve/b13176e5d180689a8fa0361f690de7ba6eed8dd9/source.spm",
+                sha256: "dd20c408ec4568361d32b41080e3f6fa5b82895135bd25c2747b2c145e42d07b",
+                kind: FileKind::Tokenizer,
+                bytes: 1_057_690,
+            },
+            RemoteFile {
+                name: "target.spm",
+                url: "https://huggingface.co/sankity/opus-mt-hi-en-ct2-int8/resolve/b13176e5d180689a8fa0361f690de7ba6eed8dd9/target.spm",
+                sha256: "5e29ae4dc88885934c6c9de3aa93755484485d8b4eb545ee5f46821621c11671",
+                kind: FileKind::Tokenizer,
+                bytes: 813_128,
+            },
+            RemoteFile {
+                name: "shared_vocabulary.json",
+                url: "https://huggingface.co/sankity/opus-mt-hi-en-ct2-int8/resolve/b13176e5d180689a8fa0361f690de7ba6eed8dd9/shared_vocabulary.json",
+                sha256: "8a3899651f1e77c19851fb9981981b7fc02c72e7e53cbed6458d1be051cdd581",
+                kind: FileKind::Config,
+                bytes: 1_762_919,
+            },
+            RemoteFile {
+                name: "vocab.json",
+                url: "https://huggingface.co/sankity/opus-mt-hi-en-ct2-int8/resolve/b13176e5d180689a8fa0361f690de7ba6eed8dd9/vocab.json",
+                sha256: "bbc167fda76fc7c321331b91024aad4ea1132bed7fab4246ba9819b7cab5ad97",
+                kind: FileKind::Config,
+                bytes: 2_057_453,
+            },
+            RemoteFile {
+                name: "config.json",
+                url: "https://huggingface.co/sankity/opus-mt-hi-en-ct2-int8/resolve/b13176e5d180689a8fa0361f690de7ba6eed8dd9/config.json",
+                sha256: "8aea4e5df7a25e824bdeb73b97f969c56ef13e1cd6ff74cd64f886311099daa8",
+                kind: FileKind::Config,
+                bytes: 287,
+            },
+        ],
+    },
+    ModelEntry {
+        category: ModelCategory::Translation,
+        id: "opus-mt-en-fr-ct2-int8",
+        label: "Opus-MT EN→FR (CT2 int8)",
+        language: Language::English,
+        language_support: LanguageSupport::Languages(&["english"]),
+        translation_source: Some("en"),
+        translation_target: Some("fr"),
+        translation_target_prefix: None,
+        kind: ModelKind::Translation,
+        license: "Apache-2.0 / CC BY 4.0 attribution",
+        source: "sankity/opus-mt-en-fr-ct2-int8",
+        ram_mb: 160,
+        files: &[
+            RemoteFile {
+                name: "model.bin",
+                url: "https://huggingface.co/sankity/opus-mt-en-fr-ct2-int8/resolve/c049e976133ad4d463b28ae2a3bcd76a721c9664/model.bin",
+                sha256: "236b63e3029611a328693d704067ebdd75b800e5b3011cdec3dad4287fd29a36",
+                kind: FileKind::Weights,
+                bytes: 76_714_395,
+            },
+            RemoteFile {
+                name: "source.spm",
+                url: "https://huggingface.co/sankity/opus-mt-en-fr-ct2-int8/resolve/c049e976133ad4d463b28ae2a3bcd76a721c9664/source.spm",
+                sha256: "173e9f493a668fe396d599e28d414a201193094e6ffd7a4678e5aab0f6d3d838",
+                kind: FileKind::Tokenizer,
+                bytes: 778_395,
+            },
+            RemoteFile {
+                name: "target.spm",
+                url: "https://huggingface.co/sankity/opus-mt-en-fr-ct2-int8/resolve/c049e976133ad4d463b28ae2a3bcd76a721c9664/target.spm",
+                sha256: "78d0e717c77053f1c4b856d8661d9cb87c64f083a35418c087b9146300e4f585",
+                kind: FileKind::Tokenizer,
+                bytes: 802_397,
+            },
+            RemoteFile {
+                name: "shared_vocabulary.json",
+                url: "https://huggingface.co/sankity/opus-mt-en-fr-ct2-int8/resolve/c049e976133ad4d463b28ae2a3bcd76a721c9664/shared_vocabulary.json",
+                sha256: "a157eb51a42817dd1ae4bc46cecf66e591ab32641df936da292bd09f2728631b",
+                kind: FileKind::Config,
+                bytes: 1_052_697,
+            },
+            RemoteFile {
+                name: "vocab.json",
+                url: "https://huggingface.co/sankity/opus-mt-en-fr-ct2-int8/resolve/c049e976133ad4d463b28ae2a3bcd76a721c9664/vocab.json",
+                sha256: "945c604346ce15ce4aff9001001e7f925e336d942c4087017f191871162cbdc4",
+                kind: FileKind::Config,
+                bytes: 1_339_166,
+            },
+            RemoteFile {
+                name: "config.json",
+                url: "https://huggingface.co/sankity/opus-mt-en-fr-ct2-int8/resolve/c049e976133ad4d463b28ae2a3bcd76a721c9664/config.json",
+                sha256: "8aea4e5df7a25e824bdeb73b97f969c56ef13e1cd6ff74cd64f886311099daa8",
+                kind: FileKind::Config,
+                bytes: 287,
+            },
+        ],
+    },
+    ModelEntry {
+        category: ModelCategory::Translation,
+        id: "opus-mt-fr-en-ct2-int8",
+        label: "Opus-MT FR→EN (CT2 int8)",
+        language: Language::Multilingual,
+        language_support: LanguageSupport::Languages(&["french"]),
+        translation_source: Some("fr"),
+        translation_target: Some("en"),
+        translation_target_prefix: None,
+        kind: ModelKind::Translation,
+        license: "Apache-2.0 / CC BY 4.0 attribution",
+        source: "sankity/opus-mt-fr-en-ct2-int8",
+        ram_mb: 160,
+        files: &[
+            RemoteFile {
+                name: "model.bin",
+                url: "https://huggingface.co/sankity/opus-mt-fr-en-ct2-int8/resolve/c76f558092a818f63635f586becc9ef4e9938bfc/model.bin",
+                sha256: "8c070c110a94dca4693be7c93ecbfdd09bce99eefbf902b1e7b45cbea2a10fd4",
+                kind: FileKind::Weights,
+                bytes: 76_714_395,
+            },
+            RemoteFile {
+                name: "source.spm",
+                url: "https://huggingface.co/sankity/opus-mt-fr-en-ct2-int8/resolve/c76f558092a818f63635f586becc9ef4e9938bfc/source.spm",
+                sha256: "78d0e717c77053f1c4b856d8661d9cb87c64f083a35418c087b9146300e4f585",
+                kind: FileKind::Tokenizer,
+                bytes: 802_397,
+            },
+            RemoteFile {
+                name: "target.spm",
+                url: "https://huggingface.co/sankity/opus-mt-fr-en-ct2-int8/resolve/c76f558092a818f63635f586becc9ef4e9938bfc/target.spm",
+                sha256: "173e9f493a668fe396d599e28d414a201193094e6ffd7a4678e5aab0f6d3d838",
+                kind: FileKind::Tokenizer,
+                bytes: 778_395,
+            },
+            RemoteFile {
+                name: "shared_vocabulary.json",
+                url: "https://huggingface.co/sankity/opus-mt-fr-en-ct2-int8/resolve/c76f558092a818f63635f586becc9ef4e9938bfc/shared_vocabulary.json",
+                sha256: "a157eb51a42817dd1ae4bc46cecf66e591ab32641df936da292bd09f2728631b",
+                kind: FileKind::Config,
+                bytes: 1_052_697,
+            },
+            RemoteFile {
+                name: "vocab.json",
+                url: "https://huggingface.co/sankity/opus-mt-fr-en-ct2-int8/resolve/c76f558092a818f63635f586becc9ef4e9938bfc/vocab.json",
+                sha256: "945c604346ce15ce4aff9001001e7f925e336d942c4087017f191871162cbdc4",
+                kind: FileKind::Config,
+                bytes: 1_339_166,
+            },
+            RemoteFile {
+                name: "config.json",
+                url: "https://huggingface.co/sankity/opus-mt-fr-en-ct2-int8/resolve/c76f558092a818f63635f586becc9ef4e9938bfc/config.json",
+                sha256: "8aea4e5df7a25e824bdeb73b97f969c56ef13e1cd6ff74cd64f886311099daa8",
+                kind: FileKind::Config,
+                bytes: 287,
+            },
+        ],
+    },
+    ModelEntry {
+        category: ModelCategory::Translation,
+        id: "opus-mt-en-de-ct2-int8",
+        label: "Opus-MT EN→DE (CT2 int8)",
+        language: Language::English,
+        language_support: LanguageSupport::Languages(&["english"]),
+        translation_source: Some("en"),
+        translation_target: Some("de"),
+        translation_target_prefix: None,
+        kind: ModelKind::Translation,
+        license: "CC BY 4.0 attribution",
+        source: "sankity/opus-mt-en-de-ct2-int8",
+        ram_mb: 160,
+        files: &[
+            RemoteFile {
+                name: "model.bin",
+                url: "https://huggingface.co/sankity/opus-mt-en-de-ct2-int8/resolve/624affa065979893e8bbc2e6dab0356e00e727e4/model.bin",
+                sha256: "3cad348e65aa400a0fce83b2b89a876030092e108ebc5a824ac1def6c76957b2",
+                kind: FileKind::Weights,
+                bytes: 75_979_635,
+            },
+            RemoteFile {
+                name: "source.spm",
+                url: "https://huggingface.co/sankity/opus-mt-en-de-ct2-int8/resolve/624affa065979893e8bbc2e6dab0356e00e727e4/source.spm",
+                sha256: "678f2a1177d8389f67b66299762dcc4fc567e89b07e212ba91b0c56daecf47ce",
+                kind: FileKind::Tokenizer,
+                bytes: 768_489,
+            },
+            RemoteFile {
+                name: "target.spm",
+                url: "https://huggingface.co/sankity/opus-mt-en-de-ct2-int8/resolve/624affa065979893e8bbc2e6dab0356e00e727e4/target.spm",
+                sha256: "bbd1f495eea99c8e21ae086d9146e0fa7b096c3dfdd9ba07ab8b631889df5c9b",
+                kind: FileKind::Tokenizer,
+                bytes: 796_845,
+            },
+            RemoteFile {
+                name: "shared_vocabulary.json",
+                url: "https://huggingface.co/sankity/opus-mt-en-de-ct2-int8/resolve/624affa065979893e8bbc2e6dab0356e00e727e4/shared_vocabulary.json",
+                sha256: "fa4c8d666c582ad39892a2ae5d4ded1b0ddde4b49dc784a7fcbd73940f9fa13e",
+                kind: FileKind::Config,
+                bytes: 993_828,
+            },
+            RemoteFile {
+                name: "vocab.json",
+                url: "https://huggingface.co/sankity/opus-mt-en-de-ct2-int8/resolve/624affa065979893e8bbc2e6dab0356e00e727e4/vocab.json",
+                sha256: "0d70d89fee4a8b4ef99a56d712163baadcabd5600a597f71515547ee70306329",
+                kind: FileKind::Config,
+                bytes: 1_273_232,
+            },
+            RemoteFile {
+                name: "config.json",
+                url: "https://huggingface.co/sankity/opus-mt-en-de-ct2-int8/resolve/624affa065979893e8bbc2e6dab0356e00e727e4/config.json",
+                sha256: "8aea4e5df7a25e824bdeb73b97f969c56ef13e1cd6ff74cd64f886311099daa8",
+                kind: FileKind::Config,
+                bytes: 287,
+            },
+        ],
+    },
+    ModelEntry {
+        category: ModelCategory::Translation,
+        id: "opus-mt-de-en-ct2-int8",
+        label: "Opus-MT DE→EN (CT2 int8)",
+        language: Language::Multilingual,
+        language_support: LanguageSupport::Languages(&["german"]),
+        translation_source: Some("de"),
+        translation_target: Some("en"),
+        translation_target_prefix: None,
+        kind: ModelKind::Translation,
+        license: "Apache-2.0 / CC BY 4.0 attribution",
+        source: "sankity/opus-mt-de-en-ct2-int8",
+        ram_mb: 160,
+        files: &[
+            RemoteFile {
+                name: "model.bin",
+                url: "https://huggingface.co/sankity/opus-mt-de-en-ct2-int8/resolve/158b1aaa26f306fdc1764ec2e57ed979be29f89e/model.bin",
+                sha256: "399ce16d36b721cd166fe973b31c1f1195b92af200665eccd9a7fc62263e02ec",
+                kind: FileKind::Weights,
+                bytes: 75_979_635,
+            },
+            RemoteFile {
+                name: "source.spm",
+                url: "https://huggingface.co/sankity/opus-mt-de-en-ct2-int8/resolve/158b1aaa26f306fdc1764ec2e57ed979be29f89e/source.spm",
+                sha256: "bbd1f495eea99c8e21ae086d9146e0fa7b096c3dfdd9ba07ab8b631889df5c9b",
+                kind: FileKind::Tokenizer,
+                bytes: 796_845,
+            },
+            RemoteFile {
+                name: "target.spm",
+                url: "https://huggingface.co/sankity/opus-mt-de-en-ct2-int8/resolve/158b1aaa26f306fdc1764ec2e57ed979be29f89e/target.spm",
+                sha256: "678f2a1177d8389f67b66299762dcc4fc567e89b07e212ba91b0c56daecf47ce",
+                kind: FileKind::Tokenizer,
+                bytes: 768_489,
+            },
+            RemoteFile {
+                name: "shared_vocabulary.json",
+                url: "https://huggingface.co/sankity/opus-mt-de-en-ct2-int8/resolve/158b1aaa26f306fdc1764ec2e57ed979be29f89e/shared_vocabulary.json",
+                sha256: "fa4c8d666c582ad39892a2ae5d4ded1b0ddde4b49dc784a7fcbd73940f9fa13e",
+                kind: FileKind::Config,
+                bytes: 993_828,
+            },
+            RemoteFile {
+                name: "vocab.json",
+                url: "https://huggingface.co/sankity/opus-mt-de-en-ct2-int8/resolve/158b1aaa26f306fdc1764ec2e57ed979be29f89e/vocab.json",
+                sha256: "0d70d89fee4a8b4ef99a56d712163baadcabd5600a597f71515547ee70306329",
+                kind: FileKind::Config,
+                bytes: 1_273_232,
+            },
+            RemoteFile {
+                name: "config.json",
+                url: "https://huggingface.co/sankity/opus-mt-de-en-ct2-int8/resolve/158b1aaa26f306fdc1764ec2e57ed979be29f89e/config.json",
+                sha256: "8aea4e5df7a25e824bdeb73b97f969c56ef13e1cd6ff74cd64f886311099daa8",
+                kind: FileKind::Config,
+                bytes: 287,
+            },
+        ],
+    },
+    ModelEntry {
+        category: ModelCategory::Translation,
+        id: "opus-mt-en-ja-ct2-int8",
+        label: "Opus-MT EN→JA (CT2 int8)",
+        language: Language::English,
+        language_support: LanguageSupport::Languages(&["english"]),
+        translation_source: Some("en"),
+        translation_target: Some("ja"),
+        translation_target_prefix: None,
+        kind: ModelKind::Translation,
+        license: "Apache-2.0 / CC BY 4.0 attribution",
+        source: "sankity/opus-mt-en-ja-ct2-int8",
+        ram_mb: 160,
+        files: &[
+            RemoteFile {
+                name: "model.bin",
+                url: "https://huggingface.co/sankity/opus-mt-en-ja-ct2-int8/resolve/2848d6bc0a0263d7329533ab2e39052393c23dcd/model.bin",
+                sha256: "c414da06081a520f171120a9f6e76ad5b752d31abefb76925f4f9dee88188718",
+                kind: FileKind::Weights,
+                bytes: 79_567_635,
+            },
+            RemoteFile {
+                name: "source.spm",
+                url: "https://huggingface.co/sankity/opus-mt-en-ja-ct2-int8/resolve/2848d6bc0a0263d7329533ab2e39052393c23dcd/source.spm",
+                sha256: "e3fd0f2a618eaf9d0216d869b5904af7af2db87d2c561745f4cc21e363be4a75",
+                kind: FileKind::Tokenizer,
+                bytes: 807_923,
+            },
+            RemoteFile {
+                name: "target.spm",
+                url: "https://huggingface.co/sankity/opus-mt-en-ja-ct2-int8/resolve/2848d6bc0a0263d7329533ab2e39052393c23dcd/target.spm",
+                sha256: "c157a6b3846478cfbf2b1e2f652e6b62b6f0e9c667fda108ba8bf0ff67d75317",
+                kind: FileKind::Tokenizer,
+                bytes: 834_449,
+            },
+            RemoteFile {
+                name: "shared_vocabulary.json",
+                url: "https://huggingface.co/sankity/opus-mt-en-ja-ct2-int8/resolve/2848d6bc0a0263d7329533ab2e39052393c23dcd/shared_vocabulary.json",
+                sha256: "c8e4ca67c1d501ec734ed5613ac3e829afb80632c10e4f1c3364a2cf46adc5e1",
+                kind: FileKind::Config,
+                bytes: 1_387_549,
+            },
+            RemoteFile {
+                name: "vocab.json",
+                url: "https://huggingface.co/sankity/opus-mt-en-ja-ct2-int8/resolve/2848d6bc0a0263d7329533ab2e39052393c23dcd/vocab.json",
+                sha256: "aec76f234028f99a5074d2d77f75a4a7c88735cef6ad39ce6a86ad52b5add3b0",
+                kind: FileKind::Config,
+                bytes: 1_831_457,
+            },
+            RemoteFile {
+                name: "config.json",
+                url: "https://huggingface.co/sankity/opus-mt-en-ja-ct2-int8/resolve/2848d6bc0a0263d7329533ab2e39052393c23dcd/config.json",
+                sha256: "8aea4e5df7a25e824bdeb73b97f969c56ef13e1cd6ff74cd64f886311099daa8",
+                kind: FileKind::Config,
+                bytes: 287,
+            },
+        ],
+    },
+    ModelEntry {
+        category: ModelCategory::Translation,
+        id: "opus-mt-ja-en-ct2-int8",
+        label: "Opus-MT JA→EN (CT2 int8)",
+        language: Language::Multilingual,
+        language_support: LanguageSupport::Languages(&["japanese"]),
+        translation_source: Some("ja"),
+        translation_target: Some("en"),
+        translation_target_prefix: None,
+        kind: ModelKind::Translation,
+        license: "Apache-2.0 / CC BY 4.0 attribution",
+        source: "sankity/opus-mt-ja-en-ct2-int8",
+        ram_mb: 160,
+        files: &[
+            RemoteFile {
+                name: "model.bin",
+                url: "https://huggingface.co/sankity/opus-mt-ja-en-ct2-int8/resolve/8800c7ba8fa01d2f86fccaa82f7a84916f0a08e3/model.bin",
+                sha256: "94ea549b9aaca8b4899d8406f8323c1c558874534ba629659af9874c63bbdf63",
+                kind: FileKind::Weights,
+                bytes: 77_339_435,
+            },
+            RemoteFile {
+                name: "source.spm",
+                url: "https://huggingface.co/sankity/opus-mt-ja-en-ct2-int8/resolve/8800c7ba8fa01d2f86fccaa82f7a84916f0a08e3/source.spm",
+                sha256: "d0b5c3b10b5959f056ff2c86e2f2356129242ff1fc72d3a4a34d6a8c0eee4e57",
+                kind: FileKind::Tokenizer,
+                bytes: 781_853,
+            },
+            RemoteFile {
+                name: "target.spm",
+                url: "https://huggingface.co/sankity/opus-mt-ja-en-ct2-int8/resolve/8800c7ba8fa01d2f86fccaa82f7a84916f0a08e3/target.spm",
+                sha256: "35d89c704e270d441fade716a3931d49c43179400682edcca7f180694982a2f6",
+                kind: FileKind::Tokenizer,
+                bytes: 801_883,
+            },
+            RemoteFile {
+                name: "shared_vocabulary.json",
+                url: "https://huggingface.co/sankity/opus-mt-ja-en-ct2-int8/resolve/8800c7ba8fa01d2f86fccaa82f7a84916f0a08e3/shared_vocabulary.json",
+                sha256: "c6e7f9988e5fe15c59ed331ce2d7c3dd551e70add8efc09f839f5a48168da4d6",
+                kind: FileKind::Config,
+                bytes: 1_208_862,
+            },
+            RemoteFile {
+                name: "vocab.json",
+                url: "https://huggingface.co/sankity/opus-mt-ja-en-ct2-int8/resolve/8800c7ba8fa01d2f86fccaa82f7a84916f0a08e3/vocab.json",
+                sha256: "0483c9c2b3deade6d6fbfe149eccf9cd3c44c77b348232030ae2d81400d65b61",
+                kind: FileKind::Config,
+                bytes: 1_501_341,
+            },
+            RemoteFile {
+                name: "config.json",
+                url: "https://huggingface.co/sankity/opus-mt-ja-en-ct2-int8/resolve/8800c7ba8fa01d2f86fccaa82f7a84916f0a08e3/config.json",
+                sha256: "8aea4e5df7a25e824bdeb73b97f969c56ef13e1cd6ff74cd64f886311099daa8",
+                kind: FileKind::Config,
+                bytes: 287,
+            },
+        ],
+    },
+    ModelEntry {
+        category: ModelCategory::Translation,
+        id: "opus-mt-en-pt-ct2-int8",
+        label: "Opus-MT EN→PT (CT2 int8)",
+        language: Language::English,
+        language_support: LanguageSupport::Languages(&["english"]),
+        translation_source: Some("en"),
+        translation_target: Some("pt"),
+        translation_target_prefix: Some(">>pt<<"),
+        kind: ModelKind::Translation,
+        license: "Apache-2.0 / CC BY 4.0 attribution",
+        source: "sankity/opus-mt-en-pt-ct2-int8",
+        ram_mb: 160,
+        files: &[
+            RemoteFile {
+                name: "model.bin",
+                url: "https://huggingface.co/sankity/opus-mt-en-pt-ct2-int8/resolve/4613df9cba0c1c8e84d8713ffead9b7465fe3d58/model.bin",
+                sha256: "3a9e867591ef1b801028dd0692e29cd94a689b32738b5556be2e741e2d700211",
+                kind: FileKind::Weights,
+                bytes: 79_567_635,
+            },
+            RemoteFile {
+                name: "source.spm",
+                url: "https://huggingface.co/sankity/opus-mt-en-pt-ct2-int8/resolve/4613df9cba0c1c8e84d8713ffead9b7465fe3d58/source.spm",
+                sha256: "b1f89e7b05828846baf19109a61029a36838f1c4f3defc218e6aee0ee2787864",
+                kind: FileKind::Tokenizer,
+                bytes: 779_155,
+            },
+            RemoteFile {
+                name: "target.spm",
+                url: "https://huggingface.co/sankity/opus-mt-en-pt-ct2-int8/resolve/4613df9cba0c1c8e84d8713ffead9b7465fe3d58/target.spm",
+                sha256: "5e54632fe5ce5ef4108a827daccc121b7cd4ea589fbb4bd856b8dd06086166b2",
+                kind: FileKind::Tokenizer,
+                bytes: 799_001,
+            },
+            RemoteFile {
+                name: "shared_vocabulary.json",
+                url: "https://huggingface.co/sankity/opus-mt-en-pt-ct2-int8/resolve/4613df9cba0c1c8e84d8713ffead9b7465fe3d58/shared_vocabulary.json",
+                sha256: "b8878cc17df957b360ad7c7970ac34479cafb1e9bf03b3bb0c9f7de82ec674f5",
+                kind: FileKind::Config,
+                bytes: 1_143_456,
+            },
+            RemoteFile {
+                name: "vocab.json",
+                url: "https://huggingface.co/sankity/opus-mt-en-pt-ct2-int8/resolve/4613df9cba0c1c8e84d8713ffead9b7465fe3d58/vocab.json",
+                sha256: "f2ce5a92734a7859cb4e91dc9ccd823e4a71585efbe4bbfe25e96e3d4bf48f34",
+                kind: FileKind::Config,
+                bytes: 1_457_360,
+            },
+            RemoteFile {
+                name: "config.json",
+                url: "https://huggingface.co/sankity/opus-mt-en-pt-ct2-int8/resolve/4613df9cba0c1c8e84d8713ffead9b7465fe3d58/config.json",
+                sha256: "8aea4e5df7a25e824bdeb73b97f969c56ef13e1cd6ff74cd64f886311099daa8",
+                kind: FileKind::Config,
+                bytes: 287,
+            },
+        ],
+    },
+    ModelEntry {
+        category: ModelCategory::Translation,
+        id: "opus-mt-pt-en-ct2-int8",
+        label: "Opus-MT PT→EN (CT2 int8)",
+        language: Language::Multilingual,
+        language_support: LanguageSupport::Languages(&["portuguese"]),
+        translation_source: Some("pt"),
+        translation_target: Some("en"),
+        translation_target_prefix: None,
+        kind: ModelKind::Translation,
+        license: "Apache-2.0 / CC BY 4.0 attribution",
+        source: "sankity/opus-mt-pt-en-ct2-int8",
+        ram_mb: 160,
+        files: &[
+            RemoteFile {
+                name: "model.bin",
+                url: "https://huggingface.co/sankity/opus-mt-pt-en-ct2-int8/resolve/e01a16fec3005ffe783b4753669608aa2e9c68ac/model.bin",
+                sha256: "a272e9946142e12dc7eb52050977bd480b19e47381f6024eee995f3df05b0412",
+                kind: FileKind::Weights,
+                bytes: 79_567_635,
+            },
+            RemoteFile {
+                name: "source.spm",
+                url: "https://huggingface.co/sankity/opus-mt-pt-en-ct2-int8/resolve/e01a16fec3005ffe783b4753669608aa2e9c68ac/source.spm",
+                sha256: "baeab21ec00d0b490382b82499ef0348235c5a8e75de28aec8290adf62b007c4",
+                kind: FileKind::Tokenizer,
+                bytes: 800_087,
+            },
+            RemoteFile {
+                name: "target.spm",
+                url: "https://huggingface.co/sankity/opus-mt-pt-en-ct2-int8/resolve/e01a16fec3005ffe783b4753669608aa2e9c68ac/target.spm",
+                sha256: "121d4e0a20cda2052945d790d335f421f7bea7fa6b0ff7fbc9112eed5f12036f",
+                kind: FileKind::Tokenizer,
+                bytes: 779_494,
+            },
+            RemoteFile {
+                name: "shared_vocabulary.json",
+                url: "https://huggingface.co/sankity/opus-mt-pt-en-ct2-int8/resolve/e01a16fec3005ffe783b4753669608aa2e9c68ac/shared_vocabulary.json",
+                sha256: "c48177ccac49fd66ede777976c372d5c0cbae351c5b6676c5ae7957f59e9d646",
+                kind: FileKind::Config,
+                bytes: 1_146_400,
+            },
+            RemoteFile {
+                name: "vocab.json",
+                url: "https://huggingface.co/sankity/opus-mt-pt-en-ct2-int8/resolve/e01a16fec3005ffe783b4753669608aa2e9c68ac/vocab.json",
+                sha256: "1ffaf15a0b51f0774c1dc24a1a675859dc18fc7705ebe6a0ac45a9c560457c29",
+                kind: FileKind::Config,
+                bytes: 1_460_304,
+            },
+            RemoteFile {
+                name: "config.json",
+                url: "https://huggingface.co/sankity/opus-mt-pt-en-ct2-int8/resolve/e01a16fec3005ffe783b4753669608aa2e9c68ac/config.json",
+                sha256: "8aea4e5df7a25e824bdeb73b97f969c56ef13e1cd6ff74cd64f886311099daa8",
+                kind: FileKind::Config,
+                bytes: 287,
+            },
+        ],
+    },
+    ModelEntry {
+        category: ModelCategory::Translation,
+        id: "opus-mt-en-ru-ct2-int8",
+        label: "Opus-MT EN→RU (CT2 int8)",
+        language: Language::English,
+        language_support: LanguageSupport::Languages(&["english"]),
+        translation_source: Some("en"),
+        translation_target: Some("ru"),
+        translation_target_prefix: None,
+        kind: ModelKind::Translation,
+        license: "Apache-2.0 / CC BY 4.0 attribution",
+        source: "sankity/opus-mt-en-ru-ct2-int8",
+        ram_mb: 160,
+        files: &[
+            RemoteFile {
+                name: "model.bin",
+                url: "https://huggingface.co/sankity/opus-mt-en-ru-ct2-int8/resolve/f415671a45be9453962e7c03d64a9c4c837c41d3/model.bin",
+                sha256: "f5ae1da30bcb61e877c549be8fb5a434193893eb97509ccd0b954465f9a8f80c",
+                kind: FileKind::Weights,
+                bytes: 78_276_475,
+            },
+            RemoteFile {
+                name: "source.spm",
+                url: "https://huggingface.co/sankity/opus-mt-en-ru-ct2-int8/resolve/f415671a45be9453962e7c03d64a9c4c837c41d3/source.spm",
+                sha256: "16bebef1389a0b8ab452772c4e35b9e605e5713f8ac7baa71ca701394eaa086d",
+                kind: FileKind::Tokenizer,
+                bytes: 802_781,
+            },
+            RemoteFile {
+                name: "target.spm",
+                url: "https://huggingface.co/sankity/opus-mt-en-ru-ct2-int8/resolve/f415671a45be9453962e7c03d64a9c4c837c41d3/target.spm",
+                sha256: "745998e51ba5b058e38b7ac7765c25c43ed5c1c39cc92b27163b9b2e323c9d7c",
+                kind: FileKind::Tokenizer,
+                bytes: 1_080_169,
+            },
+            RemoteFile {
+                name: "shared_vocabulary.json",
+                url: "https://huggingface.co/sankity/opus-mt-en-ru-ct2-int8/resolve/f415671a45be9453962e7c03d64a9c4c837c41d3/shared_vocabulary.json",
+                sha256: "bf1812383ed402163a2ed1b553e175e7db96a54ed68b6c15566018fdf945ed99",
+                kind: FileKind::Config,
+                bytes: 2_300_269,
+            },
+            RemoteFile {
+                name: "vocab.json",
+                url: "https://huggingface.co/sankity/opus-mt-en-ru-ct2-int8/resolve/f415671a45be9453962e7c03d64a9c4c837c41d3/vocab.json",
+                sha256: "33e95da3be3fa3b50169c4c46693ba2f29fbf4cb29d99044bd07d72d181fa1e9",
+                kind: FileKind::Config,
+                bytes: 2_601_758,
+            },
+            RemoteFile {
+                name: "config.json",
+                url: "https://huggingface.co/sankity/opus-mt-en-ru-ct2-int8/resolve/f415671a45be9453962e7c03d64a9c4c837c41d3/config.json",
+                sha256: "8aea4e5df7a25e824bdeb73b97f969c56ef13e1cd6ff74cd64f886311099daa8",
+                kind: FileKind::Config,
+                bytes: 287,
+            },
+        ],
+    },
+    ModelEntry {
+        category: ModelCategory::Translation,
+        id: "opus-mt-ru-en-ct2-int8",
+        label: "Opus-MT RU→EN (CT2 int8)",
+        language: Language::Multilingual,
+        language_support: LanguageSupport::Languages(&["russian"]),
+        translation_source: Some("ru"),
+        translation_target: Some("en"),
+        translation_target_prefix: None,
+        kind: ModelKind::Translation,
+        license: "CC BY 4.0 attribution",
+        source: "sankity/opus-mt-ru-en-ct2-int8",
+        ram_mb: 160,
+        files: &[
+            RemoteFile {
+                name: "model.bin",
+                url: "https://huggingface.co/sankity/opus-mt-ru-en-ct2-int8/resolve/414324ea25bfde79f656e5ee2b7e36ca6acb6436/model.bin",
+                sha256: "0efde44155f1d73b07d81bae640d9cca79657c6ade8e338d0862e34c30ffeee9",
+                kind: FileKind::Weights,
+                bytes: 78_276_475,
+            },
+            RemoteFile {
+                name: "source.spm",
+                url: "https://huggingface.co/sankity/opus-mt-ru-en-ct2-int8/resolve/414324ea25bfde79f656e5ee2b7e36ca6acb6436/source.spm",
+                sha256: "745998e51ba5b058e38b7ac7765c25c43ed5c1c39cc92b27163b9b2e323c9d7c",
+                kind: FileKind::Tokenizer,
+                bytes: 1_080_169,
+            },
+            RemoteFile {
+                name: "target.spm",
+                url: "https://huggingface.co/sankity/opus-mt-ru-en-ct2-int8/resolve/414324ea25bfde79f656e5ee2b7e36ca6acb6436/target.spm",
+                sha256: "16bebef1389a0b8ab452772c4e35b9e605e5713f8ac7baa71ca701394eaa086d",
+                kind: FileKind::Tokenizer,
+                bytes: 802_781,
+            },
+            RemoteFile {
+                name: "shared_vocabulary.json",
+                url: "https://huggingface.co/sankity/opus-mt-ru-en-ct2-int8/resolve/414324ea25bfde79f656e5ee2b7e36ca6acb6436/shared_vocabulary.json",
+                sha256: "bf1812383ed402163a2ed1b553e175e7db96a54ed68b6c15566018fdf945ed99",
+                kind: FileKind::Config,
+                bytes: 2_300_269,
+            },
+            RemoteFile {
+                name: "vocab.json",
+                url: "https://huggingface.co/sankity/opus-mt-ru-en-ct2-int8/resolve/414324ea25bfde79f656e5ee2b7e36ca6acb6436/vocab.json",
+                sha256: "33e95da3be3fa3b50169c4c46693ba2f29fbf4cb29d99044bd07d72d181fa1e9",
+                kind: FileKind::Config,
+                bytes: 2_601_758,
+            },
+            RemoteFile {
+                name: "config.json",
+                url: "https://huggingface.co/sankity/opus-mt-ru-en-ct2-int8/resolve/414324ea25bfde79f656e5ee2b7e36ca6acb6436/config.json",
+                sha256: "8aea4e5df7a25e824bdeb73b97f969c56ef13e1cd6ff74cd64f886311099daa8",
+                kind: FileKind::Config,
+                bytes: 287,
+            },
+        ],
+    },
 ];
 
 pub fn catalog() -> &'static [ModelEntry] {
@@ -1306,7 +2234,7 @@ mod tests {
     #[test]
     fn language_filter_lists_every_compatible_model() {
         let french_models = for_language_id("french");
-        assert_eq!(french_models.len(), 4);
+        assert_eq!(french_models.len(), 5);
         assert!(
             french_models
                 .iter()
@@ -1327,7 +2255,18 @@ mod tests {
                 .iter()
                 .any(|model| model.id == "whisper-small-multilingual")
         );
-        assert_eq!(for_language_id("chinese").len(), 7);
+        assert!(
+            french_models
+                .iter()
+                .any(|model| model.id == "opus-mt-fr-en-ct2-int8")
+        );
+        let chinese_models = for_language_id("chinese");
+        assert_eq!(chinese_models.len(), 8);
+        assert!(
+            chinese_models
+                .iter()
+                .any(|model| model.id == "opus-mt-zh-en-ct2-int8")
+        );
         let indonesia_models = for_language_id("indonesia");
         assert_eq!(indonesia_models.len(), 6);
         assert!(
@@ -1367,13 +2306,53 @@ mod tests {
     fn catalog_categories_and_translation_entries() {
         assert_eq!(for_category(ModelCategory::Asr).len(), 9);
         let translations = for_category(ModelCategory::Translation);
-        assert_eq!(translations.len(), 2);
+        assert_eq!(translations.len(), 18);
         for model in translations {
             assert_eq!(model.kind, ModelKind::Translation);
             assert!(model.translation_source.is_some());
             assert!(model.translation_target.is_some());
             assert!(model.files.iter().any(|f| f.kind == FileKind::Weights));
             assert!(model.files.iter().any(|f| f.kind == FileKind::Tokenizer));
+            for file in model.files {
+                let commit = file
+                    .url
+                    .split("/resolve/")
+                    .nth(1)
+                    .and_then(|rest| rest.split('/').next())
+                    .unwrap_or("");
+                assert_eq!(
+                    commit.len(),
+                    40,
+                    "expected 40-char commit SHA in URL {} for {}",
+                    file.url,
+                    model.id
+                );
+                assert!(
+                    commit.chars().all(|c| c.is_ascii_hexdigit()),
+                    "commit SHA is not hex in URL {} for {}",
+                    file.url,
+                    model.id
+                );
+                assert_eq!(
+                    file.sha256.len(),
+                    64,
+                    "expected 64-char sha256 for {}/{}",
+                    model.id,
+                    file.name
+                );
+                assert!(
+                    file.sha256.chars().all(|c| c.is_ascii_hexdigit()),
+                    "sha256 is not hex for {}/{}",
+                    model.id,
+                    file.name
+                );
+                assert!(
+                    file.bytes > 0,
+                    "expected bytes > 0 for {}/{}",
+                    model.id,
+                    file.name
+                );
+            }
         }
         assert_eq!(ModelCategory::parse("asr"), Some(ModelCategory::Asr));
         assert!(ModelCategory::parse("unknown").is_none());
@@ -1479,5 +2458,50 @@ mod tests {
         assert_eq!(find_route_in(&sample, "ja", "ja"), None);
         assert_eq!(find_route_in(&sample, "ja", "fr"), None);
         assert_eq!(find_route_in(&sample, "en", "fr"), None);
+    }
+
+    #[test]
+    fn all_90_speech_language_pairs_have_direct_or_pivot_route() {
+        let codes: Vec<_> = speech_languages()
+            .iter()
+            .map(|lang| lang.whisper_code.expect("speech language has whisper_code"))
+            .collect();
+        assert_eq!(codes.len(), 10);
+
+        let mut direct = 0usize;
+        let mut pivot = 0usize;
+        for &src in &codes {
+            for &tgt in &codes {
+                if src == tgt {
+                    continue;
+                }
+                let route = translation_route(src, tgt)
+                    .unwrap_or_else(|| panic!("missing route for {src} -> {tgt}"));
+                match route {
+                    TranslationRoute::Direct(_) => direct += 1,
+                    TranslationRoute::Pivot { .. } => pivot += 1,
+                }
+            }
+        }
+        assert_eq!(direct, 18);
+        assert_eq!(pivot, 72);
+
+        assert_eq!(
+            entry("opus-mt-en-zh-ct2-int8")
+                .unwrap()
+                .translation_target_prefix,
+            Some(">>cmn_Hans<<")
+        );
+        assert_eq!(
+            entry("opus-mt-en-pt-ct2-int8")
+                .unwrap()
+                .translation_target_prefix,
+            Some(">>pt<<")
+        );
+        assert!(matches!(
+            translation_route("ja", "id"),
+            Some(TranslationRoute::Pivot { first, second })
+                if first.id == "opus-mt-ja-en-ct2-int8" && second.id == "opus-mt-en-id-ct2-int8"
+        ));
     }
 }
