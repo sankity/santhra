@@ -1,17 +1,21 @@
 pub mod coordinator;
 #[cfg(target_os = "android")]
 pub mod ct2;
+pub mod scheduler;
 pub mod segmenter;
 pub mod sidecar;
 
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
-use std::thread::{self, JoinHandle};
 
 pub use coordinator::{PARTIAL_DEBOUNCE_MAX_MS, TranslationCoordinator};
 #[cfg(target_os = "android")]
 pub use ct2::Ct2Provider;
+pub use scheduler::{
+    DEFAULT_MAX_BATCH_SIZE, DEFAULT_MAX_BATCH_WAIT_MS, TRANSLATION_QUEUE_CAPACITY,
+    TRANSLATION_UPDATES_CAPACITY, TranslationMetricsSnapshot, TranslationQueue,
+    TranslationSchedulerConfig,
+};
 pub use segmenter::{
     TRANSLATION_CHUNK_WORDS, normalize_source_for_mt, normalize_translation,
     segment_for_translation, split_for_translation,
@@ -281,7 +285,6 @@ impl PreparedTranslationBatch {
     }
 }
 
-pub const TRANSLATION_QUEUE_CAPACITY: usize = 16;
 pub const PARTIAL_DEBOUNCE_MS: u64 = 500;
 pub const PARTIAL_MAX_WORDS: usize = 20;
 
@@ -317,176 +320,9 @@ pub enum TranslationUpdate {
     },
 }
 
-pub struct TranslationQueue {
-    jobs: SyncSender<TranslationJob>,
-    updates: Receiver<TranslationUpdate>,
-    worker: Option<JoinHandle<()>>,
-}
-
-struct Batch {
-    finals: Vec<TranslationJob>,
-    partial: Option<TranslationJob>,
-    shutdown: bool,
-}
-
-fn collect_ready(first: TranslationJob, rest: impl Iterator<Item = TranslationJob>) -> Batch {
-    let mut batch = Batch {
-        finals: Vec::new(),
-        partial: None,
-        shutdown: false,
-    };
-    for job in std::iter::once(first).chain(rest) {
-        match job {
-            TranslationJob::Shutdown => {
-                batch.shutdown = true;
-                break;
-            }
-            TranslationJob::Final { .. } => batch.finals.push(job),
-            TranslationJob::Partial { token, .. } => {
-                let newer = match &batch.partial {
-                    Some(TranslationJob::Partial { token: older, .. }) => token > *older,
-                    _ => true,
-                };
-                if newer {
-                    batch.partial = Some(job);
-                }
-            }
-        }
-    }
-    batch
-}
-
-fn run(
-    provider: &mut impl TranslationProvider,
-    job: TranslationJob,
-    updates: &mpsc::Sender<TranslationUpdate>,
-) {
-    match job {
-        TranslationJob::Shutdown => {}
-        TranslationJob::Partial { token, text, pair } => {
-            let source = text.clone();
-            let request = TranslationRequest {
-                segment_id: token as i64,
-                pair,
-                text,
-            };
-            match provider.translate(&request) {
-                Ok(result) => {
-                    let _ = updates.send(TranslationUpdate::Partial {
-                        token,
-                        source,
-                        result,
-                    });
-                }
-                Err(err) => {
-                    let _ = updates.send(TranslationUpdate::Failed {
-                        segment_id: None,
-                        message: err.to_string(),
-                    });
-                }
-            }
-        }
-        TranslationJob::Final {
-            segment_id,
-            text,
-            pair,
-        } => {
-            let request = TranslationRequest {
-                segment_id,
-                pair,
-                text,
-            };
-            match provider.translate(&request) {
-                Ok(result) => {
-                    let _ = updates.send(TranslationUpdate::Final { segment_id, result });
-                }
-                Err(err) => {
-                    let _ = updates.send(TranslationUpdate::Failed {
-                        segment_id: Some(segment_id),
-                        message: err.to_string(),
-                    });
-                }
-            }
-        }
-    }
-}
-
-impl TranslationQueue {
-    pub fn new<P>(mut provider: P) -> Self
-    where
-        P: TranslationProvider + Send + 'static,
-    {
-        let (jobs, incoming) = mpsc::sync_channel(TRANSLATION_QUEUE_CAPACITY);
-        let (updates_tx, updates) = mpsc::channel();
-        let worker = thread::spawn(move || {
-            let mut active_partial = 0u64;
-            while let Ok(first) = incoming.recv() {
-                let mut batch = collect_ready(first, incoming.try_iter());
-                for job in batch.finals {
-                    run(&mut provider, job, &updates_tx);
-                }
-                if let Some(TranslationJob::Partial { token, .. }) = &batch.partial {
-                    if *token > active_partial {
-                        active_partial = *token;
-                    } else {
-                        batch.partial = None;
-                    }
-                }
-                if let Some(job) = batch.partial {
-                    run(&mut provider, job, &updates_tx);
-                }
-                if batch.shutdown {
-                    break;
-                }
-            }
-        });
-        Self {
-            jobs,
-            updates,
-            worker: Some(worker),
-        }
-    }
-
-    pub fn submit(&self, job: TranslationJob) -> Result<(), TrySendError<TranslationJob>> {
-        self.jobs.try_send(job)
-    }
-
-    pub fn updates(&self) -> &Receiver<TranslationUpdate> {
-        &self.updates
-    }
-
-    pub fn shutdown(&mut self) {
-        if let Some(worker) = self.worker.take() {
-            let _ = self.jobs.send(TranslationJob::Shutdown);
-            let _ = worker.join();
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn test_channel() -> (
-        Self,
-        mpsc::Sender<TranslationUpdate>,
-        Receiver<TranslationJob>,
-    ) {
-        let (jobs_tx, jobs_rx) = mpsc::sync_channel(TRANSLATION_QUEUE_CAPACITY);
-        let (updates_tx, updates_rx) = mpsc::channel();
-        let queue = Self {
-            jobs: jobs_tx,
-            updates: updates_rx,
-            worker: None,
-        };
-        (queue, updates_tx, jobs_rx)
-    }
-}
-
-impl Drop for TranslationQueue {
-    fn drop(&mut self) {
-        self.shutdown();
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use super::scheduler::collect_ready;
     use super::*;
 
     struct MockProvider {

@@ -4,8 +4,8 @@ use std::time::{Duration, Instant};
 use santhra_transcript::{Captions, Storage, TranslationStatus};
 
 use super::{
-    LanguagePair, PARTIAL_DEBOUNCE_MS, PARTIAL_MAX_WORDS, TranslationJob, TranslationQueue,
-    TranslationUpdate, normalize_translation,
+    LanguagePair, PARTIAL_DEBOUNCE_MS, PARTIAL_MAX_WORDS, TranslationJob,
+    TranslationMetricsSnapshot, TranslationQueue, TranslationUpdate, normalize_translation,
 };
 
 pub const PARTIAL_DEBOUNCE_MAX_MS: u64 = 800;
@@ -54,6 +54,10 @@ impl TranslationCoordinator {
 
     pub fn pending_finals(&self) -> usize {
         self.pending_finals.len()
+    }
+
+    pub fn metrics(&self) -> TranslationMetricsSnapshot {
+        self.queue.metrics()
     }
 
     pub fn on_partial(&mut self, text: &str) {

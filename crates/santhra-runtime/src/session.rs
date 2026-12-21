@@ -15,6 +15,7 @@ use crate::translation::Ct2Provider;
 use crate::translation::SidecarProvider;
 use crate::translation::{
     LanguagePair, TranslationCoordinator, TranslationModelMetadata, TranslationQueue,
+    TranslationResourceProfile,
 };
 use crate::vad::{Vad, VadOptions};
 use anyhow::Result;
@@ -161,6 +162,22 @@ pub fn open_translation_coordinator(
     model_id: Option<&str>,
     partial_enabled: bool,
 ) -> Option<TranslationCoordinator> {
+    open_translation_coordinator_with_profile(
+        source,
+        target,
+        model_id,
+        partial_enabled,
+        TranslationResourceProfile::from_preset(None),
+    )
+}
+
+pub fn open_translation_coordinator_with_profile(
+    source: &str,
+    target: &str,
+    model_id: Option<&str>,
+    partial_enabled: bool,
+    profile: TranslationResourceProfile,
+) -> Option<TranslationCoordinator> {
     let pair = LanguagePair::new(source, target);
     let (entry, dir) = resolve_translation_model(&pair, model_id)?;
     let metadata = TranslationModelMetadata {
@@ -170,10 +187,12 @@ pub fn open_translation_coordinator(
         license: entry.license.to_owned(),
         local_path: dir.clone(),
     };
+    let threads = profile.threads();
     #[cfg(target_os = "android")]
-    let created = Ct2Provider::new(metadata, &dir);
+    let created = Ct2Provider::new_with_threads(metadata, &dir, threads);
     #[cfg(not(target_os = "android"))]
-    let created = SidecarProvider::new(metadata, &dir, &pair.source, &pair.target);
+    let created =
+        SidecarProvider::new_with_threads(metadata, &dir, &pair.source, &pair.target, threads);
     match created {
         Ok(provider) => Some(TranslationCoordinator::new(
             TranslationQueue::new(provider),
@@ -205,11 +224,12 @@ fn build_translation(opts: &SessionOptions) -> Option<TranslationCoordinator> {
             return None;
         }
     };
-    open_translation_coordinator(
+    open_translation_coordinator_with_profile(
         source,
         target,
         opts.translation_model_id.as_deref(),
         opts.partial_translation_enabled,
+        TranslationResourceProfile::from_preset(opts.preset),
     )
 }
 
