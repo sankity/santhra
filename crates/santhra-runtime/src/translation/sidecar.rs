@@ -21,6 +21,7 @@ const MAX_STDERR_TAIL_LINES: usize = 4;
 
 enum SendError {
     Ipc(String),
+    Desync(TranslationError),
     Backend(TranslationError),
 }
 
@@ -37,6 +38,7 @@ pub struct SidecarProvider {
     ready_timeout: Duration,
     request_timeout: Duration,
     restarts: u8,
+    desynced: bool,
     next_id: u64,
 }
 
@@ -150,11 +152,13 @@ fn spawn_sidecar(
     if let Err(err) = std::thread::Builder::new()
         .name("santhra-translate-stdout".into())
         .spawn(move || {
+            let mut buf = Vec::new();
             loop {
-                let mut line = String::new();
-                match stdout_reader.read_line(&mut line) {
+                buf.clear();
+                match stdout_reader.read_until(b'\n', &mut buf) {
                     Ok(0) => break,
                     Ok(_) => {
+                        let line = String::from_utf8_lossy(&buf).into_owned();
                         if stdout_tx.send(Ok(line)).is_err() {
                             break;
                         }
@@ -275,6 +279,7 @@ impl SidecarProvider {
             ready_timeout,
             request_timeout,
             restarts: 0,
+            desynced: false,
             next_id: 0,
         })
     }
@@ -293,6 +298,7 @@ impl SidecarProvider {
         self.child = child;
         self.stdin = stdin;
         self.stdout_rx = stdout_rx;
+        self.desynced = false;
         Ok(())
     }
 
@@ -326,9 +332,9 @@ impl SidecarProvider {
             }
         };
         let response: serde_json::Value = serde_json::from_str(&line)
-            .map_err(|err| SendError::Backend(TranslationError::Backend(err.to_string())))?;
+            .map_err(|err| SendError::Desync(TranslationError::Backend(err.to_string())))?;
         if response["id"].as_u64() != Some(id) {
-            return Err(SendError::Backend(TranslationError::Backend(
+            return Err(SendError::Desync(TranslationError::Backend(
                 "translation response id mismatch".into(),
             )));
         }
@@ -366,9 +372,26 @@ impl SidecarProvider {
         chunks: &[String],
         options: TranslationDecodeOptions,
     ) -> std::result::Result<Vec<String>, TranslationError> {
+        if self.desynced {
+            if self.restarts >= MAX_SIDECAR_RESTARTS {
+                return Err(TranslationError::Backend(format!(
+                    "sidecar desynchronized (sidecar restart limit {MAX_SIDECAR_RESTARTS} reached)"
+                )));
+            }
+            self.restarts += 1;
+            self.respawn().map_err(|respawn_err| {
+                TranslationError::Backend(format!(
+                    "sidecar desynchronized; sidecar restart failed: {respawn_err}"
+                ))
+            })?;
+        }
         match self.send_batch(chunks, options) {
             Ok(texts) => Ok(texts),
             Err(SendError::Backend(err)) => Err(err),
+            Err(SendError::Desync(err)) => {
+                self.desynced = true;
+                Err(err)
+            }
             Err(SendError::Ipc(err)) => {
                 if self.restarts >= MAX_SIDECAR_RESTARTS {
                     return Err(TranslationError::Backend(format!(
@@ -384,6 +407,10 @@ impl SidecarProvider {
                 self.send_batch(chunks, options)
                     .map_err(|retry_err| match retry_err {
                         SendError::Backend(err) => err,
+                        SendError::Desync(err) => {
+                            self.desynced = true;
+                            err
+                        }
                         SendError::Ipc(err) => TranslationError::Backend(err),
                     })
             }
@@ -1257,6 +1284,64 @@ for _ in sys.stdin:
                 message,
             } if message.contains("timed out")
         ));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sidecar_recovers_on_next_request_after_protocol_id_desync() {
+        let _guard = MOCK_SIDECAR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let root = make_temp_dir("id-desync-recover");
+        let counter = root.join("spawns.txt");
+        let script = format!(
+            r#"#!/usr/bin/env python3
+import json, os, sys
+counter_path = {counter:?}
+count = 0
+if os.path.exists(counter_path):
+    with open(counter_path) as f:
+        count = int(f.read().strip() or "0")
+count += 1
+with open(counter_path, "w") as f:
+    f.write(str(count))
+print("santhra-translate ready: mock", file=sys.stderr, flush=True)
+for line in sys.stdin:
+    req = json.loads(line)
+    if count == 1:
+        print(json.dumps({{"id": 999, "texts": req["texts"], "error": None}}), flush=True)
+    else:
+        texts = [f"ok{{count}}:{{t}}" for t in req["texts"]]
+        print(json.dumps({{"id": req["id"], "texts": texts, "error": None}}), flush=True)
+"#,
+            counter = counter.to_str().unwrap()
+        );
+        let mock = write_mock_sidecar(&root, "mock-id-desync", &script);
+        let mut provider =
+            SidecarProvider::new_with_binary(mock, test_metadata(), &root, "en", "id", 1).unwrap();
+        let pair = super::super::LanguagePair::new("en", "id");
+
+        let r1 = provider.translate(&TranslationRequest {
+            segment_id: 1,
+            pair: pair.clone(),
+            text: "first".into(),
+        });
+        assert!(matches!(r1, Err(TranslationError::Backend(msg)) if msg.contains("id mismatch")));
+        assert_eq!(provider.restarts, 0);
+        assert!(provider.desynced);
+
+        let r2 = provider
+            .translate(&TranslationRequest {
+                segment_id: 2,
+                pair,
+                text: "second".into(),
+            })
+            .unwrap();
+        assert_eq!(r2.text, "ok2:second");
+        assert_eq!(provider.restarts, 1);
+        assert!(!provider.desynced);
+        assert_eq!(fs::read_to_string(&counter).unwrap().trim(), "2");
+
+        drop(provider);
         let _ = fs::remove_dir_all(&root);
     }
 }

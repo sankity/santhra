@@ -185,6 +185,25 @@ fn handle_request(
     }
 }
 
+fn process_jsonl_line(
+    line: &str,
+    defaults: &CliArgs,
+    translate_fn: impl FnMut(
+        &[&str],
+        &TranslationOptions<String, String>,
+    ) -> Result<Vec<(String, Option<f32>)>>,
+) -> Response {
+    match serde_json::from_str::<Request>(line) {
+        Ok(request) => handle_request(request, defaults, translate_fn),
+        Err(err) => Response {
+            id: 0,
+            text: None,
+            texts: None,
+            error: Some(format!("invalid translation request: {err}")),
+        },
+    }
+}
+
 fn main() -> Result<()> {
     let args = parse_args_from(env::args().skip(1))?;
     let tokenizer = SpTokenizer {
@@ -209,9 +228,7 @@ fn main() -> Result<()> {
         if line.trim().is_empty() {
             continue;
         }
-        let request: Request =
-            serde_json::from_str(&line).context("invalid translation request")?;
-        let response = handle_request(request, &args, |refs, options| {
+        let response = process_jsonl_line(&line, &args, |refs, options| {
             translator.translate_batch(refs, options, None)
         });
         writeln!(out, "{}", serde_json::to_string(&response)?)?;
@@ -324,6 +341,34 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&resp).unwrap(),
             r#"{"id":4,"error":"request must include text or texts"}"#
+        );
+    }
+
+    #[test]
+    fn invalid_jsonl_line_returns_error_response_without_failing() {
+        let defaults = default_args();
+
+        let bad = process_jsonl_line("{not json", &defaults, |_, _| {
+            panic!("should not translate malformed json")
+        });
+        assert_eq!(bad.id, 0);
+        assert!(bad.text.is_none());
+        assert!(bad.texts.is_none());
+        assert!(
+            bad.error
+                .as_deref()
+                .is_some_and(|msg| msg.contains("invalid translation request")),
+            "unexpected error: {:?}",
+            bad.error
+        );
+
+        let good = process_jsonl_line(r#"{"id":5,"text":"hello"}"#, &defaults, |refs, _| {
+            assert_eq!(refs, ["hello"]);
+            Ok(vec![("halo".into(), None)])
+        });
+        assert_eq!(
+            serde_json::to_string(&good).unwrap(),
+            r#"{"id":5,"text":"halo","error":null}"#
         );
     }
 }
