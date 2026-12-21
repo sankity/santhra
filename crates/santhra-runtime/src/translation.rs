@@ -17,8 +17,8 @@ pub use scheduler::{
     TranslationSchedulerConfig,
 };
 pub use segmenter::{
-    TRANSLATION_CHUNK_WORDS, has_internal_clause_punct, is_incomplete_clause,
-    join_incomplete_clause, normalize_source_for_mt, normalize_translation,
+    TRANSLATION_CHUNK_WORDS, has_internal_clause_punct, is_contextual_continuation_candidate,
+    is_incomplete_clause, join_incomplete_clause, normalize_source_for_mt, normalize_translation,
     segment_for_translation, split_contextual_translation, split_for_translation,
 };
 pub use sidecar::SidecarProvider;

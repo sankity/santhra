@@ -6,9 +6,9 @@ use santhra_transcript::{Captions, Storage, TranslationStatus};
 
 use super::{
     LanguagePair, PARTIAL_DEBOUNCE_MS, PARTIAL_MAX_WORDS, TRANSLATION_CHUNK_WORDS, TranslationJob,
-    TranslationMetricsSnapshot, TranslationQueue, TranslationUpdate, has_internal_clause_punct,
-    is_incomplete_clause, join_incomplete_clause, normalize_translation,
-    split_contextual_translation,
+    TranslationMetricsSnapshot, TranslationQueue, TranslationUpdate,
+    is_contextual_continuation_candidate, is_incomplete_clause, join_incomplete_clause,
+    normalize_translation, split_contextual_translation,
 };
 
 pub const PARTIAL_DEBOUNCE_MAX_MS: u64 = 800;
@@ -156,8 +156,7 @@ impl TranslationCoordinator {
         let parent = self.last_incomplete.take().filter(|p| {
             p.at.elapsed() <= CONTEXT_WINDOW
                 && p.words + child_words <= TRANSLATION_CHUNK_WORDS
-                && !text.trim().is_empty()
-                && !has_internal_clause_punct(text)
+                && is_contextual_continuation_candidate(text)
         });
 
         let (submit_text, context) = match parent {
@@ -320,18 +319,20 @@ impl TranslationCoordinator {
     ) {
         self.partial_enabled = false;
         self.invalidate_partial();
+        // Drain updates immediately so a nearly-full bounded channel cannot block the worker.
+        self.drain(captions, storage, segment_ids);
         let deadline = Instant::now() + SHUTDOWN_DRAIN_TIMEOUT;
         while self.queue.has_worker()
-            && (!self.deferred_finals.is_empty()
-                || self.pending_finals.values().any(|p| p.context.is_some()))
+            && (!self.deferred_finals.is_empty() || !self.pending_finals.is_empty())
             && Instant::now() < deadline
         {
             let prev_deferred = self.deferred_finals.len();
+            let prev_pending = self.pending_finals.len();
             let changed = self.drain(captions, storage, segment_ids);
             if !changed
                 && self.deferred_finals.len() == prev_deferred
-                && (!self.deferred_finals.is_empty()
-                    || self.pending_finals.values().any(|p| p.context.is_some()))
+                && self.pending_finals.len() == prev_pending
+                && (!self.deferred_finals.is_empty() || !self.pending_finals.is_empty())
             {
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -347,6 +348,14 @@ impl TranslationCoordinator {
         pending: PendingFinal,
         captions: &mut Captions,
     ) -> bool {
+        if self.pending_finals.contains_key(&caption_id)
+            || self
+                .deferred_finals
+                .iter()
+                .any(|d| d.caption_id == caption_id)
+        {
+            return true;
+        }
         self.flush_deferred_finals(captions);
         if self.deferred_finals.is_empty() {
             match self.queue.submit(TranslationJob::Final {
@@ -365,6 +374,7 @@ impl TranslationCoordinator {
                         submit_text,
                         pending,
                     });
+                    self.queue.record_deferred_final(self.deferred_finals.len());
                     captions.set_translation_status(caption_id, TranslationStatus::Pending);
                     self.warn_final_pressure("translation queue full: deferring final for retry");
                     return true;
@@ -385,6 +395,7 @@ impl TranslationCoordinator {
         {
             captions.clear_translation(evicted.caption_id, TranslationStatus::Failed);
             self.queue.record_dropped_final();
+            self.queue.set_deferred_depth(self.deferred_finals.len());
             self.warn_final_pressure("translation deferred buffer full: dropped oldest final");
         }
         self.deferred_finals.push_back(DeferredFinal {
@@ -392,6 +403,7 @@ impl TranslationCoordinator {
             submit_text,
             pending,
         });
+        self.queue.record_deferred_final(self.deferred_finals.len());
         captions.set_translation_status(caption_id, TranslationStatus::Pending);
         true
     }
@@ -406,6 +418,7 @@ impl TranslationCoordinator {
             }) {
                 Ok(()) => {
                     let deferred = self.deferred_finals.pop_front().expect("checked front");
+                    self.queue.set_deferred_depth(self.deferred_finals.len());
                     self.queue.record_retried_final();
                     self.pending_finals
                         .insert(deferred.caption_id, deferred.pending);
@@ -413,6 +426,7 @@ impl TranslationCoordinator {
                 Err(TrySendError::Full(_)) => break,
                 Err(TrySendError::Disconnected(_)) => {
                     let deferred = self.deferred_finals.pop_front().expect("checked front");
+                    self.queue.set_deferred_depth(self.deferred_finals.len());
                     captions.clear_translation(deferred.caption_id, TranslationStatus::Failed);
                     changed = true;
                 }
@@ -1850,5 +1864,226 @@ mod tests {
             }
             other => panic!("expected standalone child job, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn shutdown_and_drain_does_not_deadlock_when_updates_buffer_is_nearly_full() {
+        use std::sync::mpsc;
+
+        use crate::translation::{
+            TRANSLATION_QUEUE_CAPACITY, TRANSLATION_UPDATES_CAPACITY, TranslationSchedulerConfig,
+        };
+
+        struct CountingProvider {
+            completed_tx: mpsc::Sender<i64>,
+        }
+
+        impl TranslationProvider for CountingProvider {
+            fn metadata(&self) -> &TranslationModelMetadata {
+                unreachable!()
+            }
+
+            fn translate(
+                &mut self,
+                request: &TranslationRequest,
+            ) -> Result<TranslationResult, TranslationError> {
+                let res = result(request.segment_id, &format!("id:{}", request.text));
+                let _ = self.completed_tx.send(request.segment_id);
+                Ok(res)
+            }
+        }
+
+        let (completed_tx, completed_rx) = mpsc::channel();
+        let config = TranslationSchedulerConfig {
+            max_batch_size: 1,
+            max_batch_wait_ms: 0,
+            ..TranslationSchedulerConfig::default()
+        };
+        let queue = TranslationQueue::new_with_config(CountingProvider { completed_tx }, config);
+        let mut coord = TranslationCoordinator::new(queue, pair(), false);
+        let prefill = 54usize;
+        let in_flight = TRANSLATION_QUEUE_CAPACITY;
+        let total = prefill + in_flight;
+        assert!(prefill < TRANSLATION_UPDATES_CAPACITY);
+        assert!(total > TRANSLATION_UPDATES_CAPACITY);
+
+        let mut captions = Captions::new(CaptionConfig {
+            max_lines: total + 4,
+            show_partial: false,
+        });
+        let mut expected = Vec::with_capacity(total);
+
+        for i in 0..prefill {
+            let text = format!("Prefill item {i}.");
+            let (id, seg) = add_final(&mut captions, &text, (i as u64) * 100, (i as u64 + 1) * 100);
+            expected.push((id, format!("id:{text}")));
+            coord.on_final(id, &seg.text, &mut captions, None, None);
+        }
+        for _ in 0..prefill {
+            completed_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        }
+
+        // Now enqueue 16 more finals without draining `updates`, filling the 64-slot buffer
+        // and blocking the worker on updates.send().
+        for i in prefill..total {
+            let text = format!("Flight item {i}.");
+            let (id, seg) = add_final(&mut captions, &text, (i as u64) * 100, (i as u64 + 1) * 100);
+            expected.push((id, format!("id:{text}")));
+            coord.on_final(id, &seg.text, &mut captions, None, None);
+        }
+        for _ in prefill..TRANSLATION_UPDATES_CAPACITY {
+            completed_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        }
+
+        let (done_tx, done_rx) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            coord.shutdown_and_drain(&mut captions, None, &HashMap::new());
+            let _ = done_tx.send((coord.pending_finals(), captions.snapshot(), coord.metrics()));
+        });
+
+        let (pending, snap, metrics) = done_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("shutdown_and_drain deadlocked with nearly-full updates buffer");
+        handle.join().unwrap();
+
+        assert_eq!(pending, 0);
+        assert_eq!(snap.finals.len(), total);
+        for (line, (id, tr)) in snap.finals.iter().zip(expected.iter()) {
+            assert_eq!(line.id, *id);
+            assert_eq!(line.translation_status, TranslationStatus::Completed);
+            assert_eq!(line.translated_text.as_deref(), Some(tr.as_str()));
+        }
+        assert_eq!(metrics.completed_finals, total as u64);
+        assert_eq!(metrics.dropped_finals, 0);
+    }
+
+    #[test]
+    fn long_pause_between_incomplete_clause_and_next_final_prevents_join() {
+        let (queue, _updates_tx, jobs_rx) = TranslationQueue::test_channel();
+        let mut coord = TranslationCoordinator::new(queue, pair(), false);
+        let mut captions = captions();
+
+        let (id1, seg1) = add_final(&mut captions, "Because the server crashed", 0, 1000);
+        coord.on_final(id1, &seg1.text, &mut captions, None, None);
+        assert!(matches!(
+            jobs_rx.try_recv(),
+            Ok(TranslationJob::Final { segment_id, text, .. })
+                if segment_id == id1 as i64 && text == "Because the server crashed"
+        ));
+
+        // Simulate a pause longer than CONTEXT_WINDOW (4s).
+        coord.last_incomplete.as_mut().unwrap().at =
+            Instant::now() - CONTEXT_WINDOW - Duration::from_millis(50);
+
+        let (id2, seg2) = add_final(&mut captions, "we restarted the service.", 6000, 7000);
+        coord.on_final(id2, &seg2.text, &mut captions, None, None);
+        match jobs_rx.try_recv().unwrap() {
+            TranslationJob::Final {
+                segment_id, text, ..
+            } => {
+                assert_eq!(segment_id, id2 as i64);
+                assert_eq!(text, "we restarted the service.");
+            }
+            other => panic!("expected standalone child job after long pause, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn unrelated_question_after_incomplete_clause_is_not_joined() {
+        let (queue, _updates_tx, jobs_rx) = TranslationQueue::test_channel();
+        let mut coord = TranslationCoordinator::new(queue, pair(), false);
+        let mut captions = captions();
+
+        let (id1, seg1) = add_final(&mut captions, "Because the server restarted", 0, 1000);
+        coord.on_final(id1, &seg1.text, &mut captions, None, None);
+        assert!(matches!(
+            jobs_rx.try_recv(),
+            Ok(TranslationJob::Final { segment_id, text, .. })
+                if segment_id == id1 as i64 && text == "Because the server restarted"
+        ));
+
+        let (id2, seg2) = add_final(&mut captions, "Where are the logs?", 1000, 2000);
+        coord.on_final(id2, &seg2.text, &mut captions, None, None);
+        match jobs_rx.try_recv().unwrap() {
+            TranslationJob::Final {
+                segment_id, text, ..
+            } => {
+                assert_eq!(segment_id, id2 as i64);
+                assert_eq!(text, "Where are the logs?");
+            }
+            other => panic!("expected standalone question job, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn deferred_metrics_track_depth_peak_enqueued_retried_and_dropped() {
+        use crate::translation::TRANSLATION_QUEUE_CAPACITY;
+
+        let (queue, _updates_tx, jobs_rx) = TranslationQueue::test_channel();
+        let mut coord = TranslationCoordinator::new(queue, pair(), false);
+        let overflow = 2usize;
+        let total = TRANSLATION_QUEUE_CAPACITY + MAX_DEFERRED_FINALS + overflow;
+        let mut captions = Captions::new(CaptionConfig {
+            max_lines: total + 4,
+            show_partial: false,
+        });
+
+        for i in 0..total {
+            let text = format!("Deferred metric item {i}.");
+            let (id, seg) = add_final(&mut captions, &text, (i as u64) * 100, (i as u64 + 1) * 100);
+            coord.on_final(id, &seg.text, &mut captions, None, None);
+        }
+
+        let peak_metrics = coord.metrics();
+        assert_eq!(
+            peak_metrics.deferred_enqueued_finals,
+            (MAX_DEFERRED_FINALS + overflow) as u64
+        );
+        assert_eq!(
+            peak_metrics.deferred_queue_depth,
+            MAX_DEFERRED_FINALS as u64
+        );
+        assert_eq!(
+            peak_metrics.peak_deferred_queue_depth,
+            MAX_DEFERRED_FINALS as u64
+        );
+        assert_eq!(peak_metrics.dropped_finals, overflow as u64);
+        assert_eq!(peak_metrics.retried_finals, 0);
+
+        // Drain the channel in two waves to flush all 32 surviving deferred finals.
+        for _ in 0..TRANSLATION_QUEUE_CAPACITY {
+            assert!(jobs_rx.try_recv().is_ok());
+        }
+        coord.drain(&mut captions, None, &HashMap::new());
+        let mid_metrics = coord.metrics();
+        assert_eq!(
+            mid_metrics.retried_finals,
+            TRANSLATION_QUEUE_CAPACITY as u64
+        );
+        assert_eq!(
+            mid_metrics.deferred_queue_depth,
+            (MAX_DEFERRED_FINALS - TRANSLATION_QUEUE_CAPACITY) as u64
+        );
+        assert_eq!(
+            mid_metrics.peak_deferred_queue_depth,
+            MAX_DEFERRED_FINALS as u64
+        );
+
+        for _ in 0..TRANSLATION_QUEUE_CAPACITY {
+            assert!(jobs_rx.try_recv().is_ok());
+        }
+        coord.drain(&mut captions, None, &HashMap::new());
+        let done_metrics = coord.metrics();
+        assert_eq!(done_metrics.retried_finals, MAX_DEFERRED_FINALS as u64);
+        assert_eq!(done_metrics.deferred_queue_depth, 0);
+        assert_eq!(
+            done_metrics.peak_deferred_queue_depth,
+            MAX_DEFERRED_FINALS as u64
+        );
+        assert_eq!(done_metrics.dropped_finals, overflow as u64);
+        assert_eq!(
+            done_metrics.deferred_enqueued_finals,
+            (MAX_DEFERRED_FINALS + overflow) as u64
+        );
     }
 }
