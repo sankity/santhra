@@ -1,4 +1,5 @@
 use std::collections::{HashMap, VecDeque};
+use std::sync::mpsc::TrySendError;
 use std::time::{Duration, Instant};
 
 use santhra_transcript::{Captions, Storage, TranslationStatus};
@@ -10,12 +11,14 @@ use super::{
 };
 
 pub const PARTIAL_DEBOUNCE_MAX_MS: u64 = 800;
+pub const MAX_DEFERRED_FINALS: usize = 32;
 
 const PARTIAL_LATENCY_THRESHOLD_MS: u64 = 250;
 const PARTIAL_LONG_WORDS: usize = 12;
 const FINAL_CACHE_CAPACITY: usize = 64;
 const DROP_WARN_INTERVAL: Duration = Duration::from_secs(30);
 const CONTEXT_WINDOW: Duration = Duration::from_secs(4);
+const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
 struct IncompleteClause {
     caption_id: u64,
@@ -36,6 +39,12 @@ struct PendingFinal {
     context: Option<ContextJoin>,
 }
 
+struct DeferredFinal {
+    caption_id: u64,
+    submit_text: String,
+    pending: PendingFinal,
+}
+
 pub struct TranslationCoordinator {
     queue: TranslationQueue,
     pair: LanguagePair,
@@ -48,6 +57,7 @@ pub struct TranslationCoordinator {
     deferred_partial: Option<String>,
     last_preview: Option<(String, String)>,
     pending_finals: HashMap<u64, PendingFinal>,
+    deferred_finals: VecDeque<DeferredFinal>,
     final_cache: VecDeque<(String, String)>,
     last_incomplete: Option<IncompleteClause>,
     last_final_drop: Option<Instant>,
@@ -67,6 +77,7 @@ impl TranslationCoordinator {
             deferred_partial: None,
             last_preview: None,
             pending_finals: HashMap::new(),
+            deferred_finals: VecDeque::new(),
             final_cache: VecDeque::new(),
             last_incomplete: None,
             last_final_drop: None,
@@ -78,7 +89,7 @@ impl TranslationCoordinator {
     }
 
     pub fn pending_finals(&self) -> usize {
-        self.pending_finals.len()
+        self.pending_finals.len() + self.deferred_finals.len()
     }
 
     pub fn metrics(&self) -> TranslationMetricsSnapshot {
@@ -122,7 +133,12 @@ impl TranslationCoordinator {
             return;
         }
 
-        if self.pending_finals.contains_key(&caption_id) {
+        if self.pending_finals.contains_key(&caption_id)
+            || self
+                .deferred_finals
+                .iter()
+                .any(|d| d.caption_id == caption_id)
+        {
             return;
         }
 
@@ -155,42 +171,22 @@ impl TranslationCoordinator {
             None => (text.to_owned(), None),
         };
         let joined = context.is_some();
-
-        match self.queue.submit(TranslationJob::Final {
-            segment_id: caption_id as i64,
-            text: submit_text,
-            pair: self.pair.clone(),
-        }) {
-            Ok(()) => {
-                self.pending_finals.insert(
-                    caption_id,
-                    PendingFinal {
-                        cache_key,
-                        raw_source: text.to_owned(),
-                        context,
-                    },
-                );
-                captions.set_translation_status(caption_id, TranslationStatus::Pending);
-                // Only record incomplete clauses after standalone finals to cap chaining at 2 segments.
-                if !joined && is_incomplete_clause(text) {
-                    self.last_incomplete = Some(IncompleteClause {
-                        caption_id,
-                        text: text.trim().to_owned(),
-                        words: child_words,
-                        at: Instant::now(),
-                    });
-                }
-            }
-            Err(_) => {
-                captions.set_translation_status(caption_id, TranslationStatus::Failed);
-                if self
-                    .last_final_drop
-                    .is_none_or(|at| at.elapsed() >= DROP_WARN_INTERVAL)
-                {
-                    eprintln!("translation queue full: final kept as source only");
-                    self.last_final_drop = Some(Instant::now());
-                }
-            }
+        let pending = PendingFinal {
+            cache_key,
+            raw_source: text.to_owned(),
+            context,
+        };
+        if self.enqueue_or_defer_final(caption_id, submit_text, pending, captions)
+            && !joined
+            && is_incomplete_clause(text)
+        {
+            // Only record incomplete clauses after standalone finals to cap chaining at 2 segments.
+            self.last_incomplete = Some(IncompleteClause {
+                caption_id,
+                text: text.trim().to_owned(),
+                words: child_words,
+                at: Instant::now(),
+            });
         }
     }
 
@@ -239,25 +235,20 @@ impl TranslationCoordinator {
                                 changed = true;
                             } else {
                                 // Resubmit child standalone so S2 completes cleanly without duplicating S1.
-                                match self.queue.submit(TranslationJob::Final {
-                                    segment_id,
-                                    text: pending.raw_source.clone(),
-                                    pair: self.pair.clone(),
-                                }) {
-                                    Ok(()) => {
-                                        self.pending_finals.insert(
-                                            id,
-                                            PendingFinal {
-                                                cache_key: pending.cache_key,
-                                                raw_source: pending.raw_source,
-                                                context: None,
-                                            },
-                                        );
-                                    }
-                                    Err(_) => {
-                                        captions.clear_translation(id, TranslationStatus::Failed);
-                                        changed = true;
-                                    }
+                                let prev_dropped = self.queue.metrics().dropped_finals;
+                                let enqueued = self.enqueue_or_defer_final(
+                                    id,
+                                    pending.raw_source.clone(),
+                                    PendingFinal {
+                                        cache_key: pending.cache_key,
+                                        raw_source: pending.raw_source,
+                                        context: None,
+                                    },
+                                    captions,
+                                );
+                                if !enqueued || self.queue.metrics().dropped_finals != prev_dropped
+                                {
+                                    changed = true;
                                 }
                             }
                         } else {
@@ -316,6 +307,7 @@ impl TranslationCoordinator {
                 }
             }
         }
+        changed |= self.flush_deferred_finals(captions);
         self.maybe_dispatch_partial();
         changed
     }
@@ -328,8 +320,115 @@ impl TranslationCoordinator {
     ) {
         self.partial_enabled = false;
         self.invalidate_partial();
+        let deadline = Instant::now() + SHUTDOWN_DRAIN_TIMEOUT;
+        while self.queue.has_worker()
+            && (!self.deferred_finals.is_empty()
+                || self.pending_finals.values().any(|p| p.context.is_some()))
+            && Instant::now() < deadline
+        {
+            let prev_deferred = self.deferred_finals.len();
+            let changed = self.drain(captions, storage, segment_ids);
+            if !changed
+                && self.deferred_finals.len() == prev_deferred
+                && (!self.deferred_finals.is_empty()
+                    || self.pending_finals.values().any(|p| p.context.is_some()))
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
         self.queue.shutdown();
         self.drain(captions, storage, segment_ids);
+    }
+
+    fn enqueue_or_defer_final(
+        &mut self,
+        caption_id: u64,
+        submit_text: String,
+        pending: PendingFinal,
+        captions: &mut Captions,
+    ) -> bool {
+        self.flush_deferred_finals(captions);
+        if self.deferred_finals.is_empty() {
+            match self.queue.submit(TranslationJob::Final {
+                segment_id: caption_id as i64,
+                text: submit_text.clone(),
+                pair: self.pair.clone(),
+            }) {
+                Ok(()) => {
+                    self.pending_finals.insert(caption_id, pending);
+                    captions.set_translation_status(caption_id, TranslationStatus::Pending);
+                    return true;
+                }
+                Err(TrySendError::Full(_)) => {
+                    self.deferred_finals.push_back(DeferredFinal {
+                        caption_id,
+                        submit_text,
+                        pending,
+                    });
+                    captions.set_translation_status(caption_id, TranslationStatus::Pending);
+                    self.warn_final_pressure("translation queue full: deferring final for retry");
+                    return true;
+                }
+                Err(TrySendError::Disconnected(_)) => {
+                    captions.clear_translation(caption_id, TranslationStatus::Failed);
+                    self.warn_final_pressure(
+                        "translation queue disconnected: final kept as source only",
+                    );
+                    return false;
+                }
+            }
+        }
+
+        // Preserve FIFO ordering while keeping the deferred buffer strictly bounded.
+        if self.deferred_finals.len() >= MAX_DEFERRED_FINALS
+            && let Some(evicted) = self.deferred_finals.pop_front()
+        {
+            captions.clear_translation(evicted.caption_id, TranslationStatus::Failed);
+            self.queue.record_dropped_final();
+            self.warn_final_pressure("translation deferred buffer full: dropped oldest final");
+        }
+        self.deferred_finals.push_back(DeferredFinal {
+            caption_id,
+            submit_text,
+            pending,
+        });
+        captions.set_translation_status(caption_id, TranslationStatus::Pending);
+        true
+    }
+
+    fn flush_deferred_finals(&mut self, captions: &mut Captions) -> bool {
+        let mut changed = false;
+        while let Some(front) = self.deferred_finals.front() {
+            match self.queue.submit(TranslationJob::Final {
+                segment_id: front.caption_id as i64,
+                text: front.submit_text.clone(),
+                pair: self.pair.clone(),
+            }) {
+                Ok(()) => {
+                    let deferred = self.deferred_finals.pop_front().expect("checked front");
+                    self.queue.record_retried_final();
+                    self.pending_finals
+                        .insert(deferred.caption_id, deferred.pending);
+                }
+                Err(TrySendError::Full(_)) => break,
+                Err(TrySendError::Disconnected(_)) => {
+                    let deferred = self.deferred_finals.pop_front().expect("checked front");
+                    captions.clear_translation(deferred.caption_id, TranslationStatus::Failed);
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
+    fn warn_final_pressure(&mut self, message: &str) {
+        if self
+            .last_final_drop
+            .is_none_or(|at| at.elapsed() >= DROP_WARN_INTERVAL)
+        {
+            eprintln!("{message}");
+            self.last_final_drop = Some(Instant::now());
+        }
     }
 
     fn invalidate_partial(&mut self) {
@@ -344,6 +443,7 @@ impl TranslationCoordinator {
     fn maybe_dispatch_partial(&mut self) {
         if !self.partial_enabled
             || !self.pending_finals.is_empty()
+            || !self.deferred_finals.is_empty()
             || self.in_flight_partial.is_some()
         {
             return;
@@ -1285,5 +1385,252 @@ mod tests {
             TranslationJob::Final { text, .. } => assert_eq!(text, "alerts started firing."),
             other => panic!("expected standalone job 3, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn queue_saturation_defers_and_recovers_all_finals_without_loss() {
+        use crate::translation::{TRANSLATION_QUEUE_CAPACITY, TranslationSchedulerConfig};
+
+        struct DelayedProvider {
+            delay: Duration,
+        }
+
+        impl TranslationProvider for DelayedProvider {
+            fn metadata(&self) -> &TranslationModelMetadata {
+                unreachable!()
+            }
+
+            fn translate(
+                &mut self,
+                request: &TranslationRequest,
+            ) -> Result<TranslationResult, TranslationError> {
+                std::thread::sleep(self.delay);
+                Ok(result(request.segment_id, &format!("id:{}", request.text)))
+            }
+        }
+
+        let config = TranslationSchedulerConfig {
+            max_batch_size: 1,
+            max_batch_wait_ms: 0,
+            ..TranslationSchedulerConfig::default()
+        };
+        let queue = TranslationQueue::new_with_config(
+            DelayedProvider {
+                delay: Duration::from_millis(12),
+            },
+            config,
+        );
+        let mut coord = TranslationCoordinator::new(queue, pair(), false);
+        let mut captions = Captions::new(CaptionConfig {
+            max_lines: 32,
+            show_partial: false,
+        });
+
+        let total = 24usize;
+        assert!(total > TRANSLATION_QUEUE_CAPACITY);
+        let mut expected = Vec::with_capacity(total);
+        for i in 0..total {
+            let text = format!("Sentence number {i}.");
+            let (id, seg) = add_final(&mut captions, &text, (i as u64) * 500, (i as u64 + 1) * 500);
+            expected.push((id, format!("id:{text}")));
+            coord.on_final(id, &seg.text, &mut captions, None, None);
+        }
+
+        assert!(coord.metrics().queue_saturations > 0);
+        assert!(!coord.deferred_finals.is_empty());
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while coord.pending_finals() > 0 && Instant::now() < deadline {
+            coord.drain(&mut captions, None, &HashMap::new());
+            if coord.pending_finals() > 0 {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        assert_eq!(coord.pending_finals(), 0);
+
+        let snap = captions.snapshot();
+        assert_eq!(snap.finals.len(), total);
+        for (line, (id, tr)) in snap.finals.iter().zip(expected.iter()) {
+            assert_eq!(line.id, *id);
+            assert_eq!(line.translation_status, TranslationStatus::Completed);
+            assert_eq!(line.translated_text.as_deref(), Some(tr.as_str()));
+        }
+
+        let metrics = coord.metrics();
+        assert!(metrics.queue_saturations > 0);
+        assert!(metrics.retried_finals > 0);
+        assert_eq!(metrics.dropped_finals, 0);
+        assert_eq!(metrics.completed_finals, total as u64);
+
+        coord.shutdown_and_drain(&mut captions, None, &HashMap::new());
+    }
+
+    #[test]
+    fn deferred_finals_remains_strictly_bounded_past_capacity() {
+        use crate::translation::TRANSLATION_QUEUE_CAPACITY;
+
+        let (queue, _updates_tx, _jobs_rx) = TranslationQueue::test_channel();
+        let mut coord = TranslationCoordinator::new(queue, pair(), false);
+        let overflow = 4usize;
+        let total = TRANSLATION_QUEUE_CAPACITY + MAX_DEFERRED_FINALS + overflow;
+        let mut captions = Captions::new(CaptionConfig {
+            max_lines: total + 4,
+            show_partial: false,
+        });
+
+        let mut ids = Vec::with_capacity(total);
+        for i in 0..total {
+            let text = format!("Paused item {i}.");
+            let (id, seg) = add_final(&mut captions, &text, (i as u64) * 100, (i as u64 + 1) * 100);
+            ids.push(id);
+            coord.on_final(id, &seg.text, &mut captions, None, None);
+        }
+
+        assert!(coord.deferred_finals.len() <= MAX_DEFERRED_FINALS);
+        assert_eq!(coord.deferred_finals.len(), MAX_DEFERRED_FINALS);
+        assert_eq!(coord.metrics().dropped_finals, overflow as u64);
+        assert!(coord.metrics().queue_saturations > 0);
+
+        // Oldest deferred entries (right after the 16 queued in the channel) were evicted and marked Failed.
+        let snap = captions.snapshot();
+        for evicted_id in &ids[TRANSLATION_QUEUE_CAPACITY..TRANSLATION_QUEUE_CAPACITY + overflow] {
+            let line = snap.finals.iter().find(|l| l.id == *evicted_id).unwrap();
+            assert_eq!(line.translation_status, TranslationStatus::Failed);
+            assert_eq!(line.translated_text, None);
+        }
+    }
+
+    #[test]
+    fn shutdown_drains_queued_finals_without_dropping_them() {
+        use crate::translation::TranslationSchedulerConfig;
+
+        struct DelayedProvider {
+            delay: Duration,
+        }
+
+        impl TranslationProvider for DelayedProvider {
+            fn metadata(&self) -> &TranslationModelMetadata {
+                unreachable!()
+            }
+
+            fn translate(
+                &mut self,
+                request: &TranslationRequest,
+            ) -> Result<TranslationResult, TranslationError> {
+                std::thread::sleep(self.delay);
+                Ok(result(request.segment_id, &format!("id:{}", request.text)))
+            }
+        }
+
+        let config = TranslationSchedulerConfig {
+            max_batch_size: 2,
+            max_batch_wait_ms: 0,
+            ..TranslationSchedulerConfig::default()
+        };
+        let queue = TranslationQueue::new_with_config(
+            DelayedProvider {
+                delay: Duration::from_millis(15),
+            },
+            config,
+        );
+        let mut coord = TranslationCoordinator::new(queue, pair(), false);
+        let mut captions = Captions::new(CaptionConfig {
+            max_lines: 16,
+            show_partial: false,
+        });
+
+        let mut expected = Vec::new();
+        for i in 0..8usize {
+            let text = format!("Shutdown item {i}.");
+            let (id, seg) = add_final(&mut captions, &text, (i as u64) * 500, (i as u64 + 1) * 500);
+            expected.push((id, format!("id:{text}")));
+            coord.on_final(id, &seg.text, &mut captions, None, None);
+        }
+
+        coord.shutdown_and_drain(&mut captions, None, &HashMap::new());
+        assert_eq!(coord.pending_finals(), 0);
+
+        let snap = captions.snapshot();
+        assert_eq!(snap.finals.len(), 8);
+        for (line, (id, tr)) in snap.finals.iter().zip(expected.iter()) {
+            assert_eq!(line.id, *id);
+            assert_eq!(line.translation_status, TranslationStatus::Completed);
+            assert_eq!(line.translated_text.as_deref(), Some(tr.as_str()));
+        }
+
+        let metrics = coord.metrics();
+        assert_eq!(metrics.completed_finals, 8);
+        assert_eq!(metrics.dropped_finals, 0);
+    }
+
+    #[test]
+    fn shutdown_and_drain_completes_contextual_standalone_fallback() {
+        use crate::translation::TranslationSchedulerConfig;
+
+        struct UnsplittableJoinProvider;
+
+        impl TranslationProvider for UnsplittableJoinProvider {
+            fn metadata(&self) -> &TranslationModelMetadata {
+                unreachable!()
+            }
+
+            fn translate(
+                &mut self,
+                request: &TranslationRequest,
+            ) -> Result<TranslationResult, TranslationError> {
+                if request.text.contains(',') {
+                    std::thread::sleep(Duration::from_millis(15));
+                    // Omit comma/semicolon so split_contextual_translation returns None.
+                    Ok(result(
+                        request.segment_id,
+                        "karena server mati kami menyalakan layanan",
+                    ))
+                } else {
+                    Ok(result(request.segment_id, &format!("id:{}", request.text)))
+                }
+            }
+        }
+
+        let config = TranslationSchedulerConfig {
+            max_batch_size: 1,
+            max_batch_wait_ms: 0,
+            ..TranslationSchedulerConfig::default()
+        };
+        let queue = TranslationQueue::new_with_config(UnsplittableJoinProvider, config);
+        let mut coord = TranslationCoordinator::new(queue, pair(), false);
+        let mut captions = captions();
+
+        let (id1, seg1) = add_final(&mut captions, "Because the server crashed", 0, 1000);
+        coord.on_final(id1, &seg1.text, &mut captions, None, None);
+
+        let (id2, seg2) = add_final(&mut captions, "we restarted the service.", 1000, 2000);
+        coord.on_final(id2, &seg2.text, &mut captions, None, None);
+
+        coord.shutdown_and_drain(&mut captions, None, &HashMap::new());
+        assert_eq!(coord.pending_finals(), 0);
+
+        let snap = captions.snapshot();
+        assert_eq!(snap.finals[0].id, id1);
+        assert_eq!(
+            snap.finals[0].translation_status,
+            TranslationStatus::Completed
+        );
+        assert_eq!(
+            snap.finals[0].translated_text.as_deref(),
+            Some("id:Because the server crashed")
+        );
+        assert_eq!(snap.finals[1].id, id2);
+        assert_eq!(
+            snap.finals[1].translation_status,
+            TranslationStatus::Completed
+        );
+        assert_eq!(
+            snap.finals[1].translated_text.as_deref(),
+            Some("id:we restarted the service.")
+        );
+
+        let metrics = coord.metrics();
+        assert_eq!(metrics.dropped_finals, 0);
+        assert_eq!(metrics.failed_finals, 0);
     }
 }

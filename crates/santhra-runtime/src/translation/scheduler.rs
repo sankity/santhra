@@ -39,6 +39,8 @@ pub struct TranslationMetricsSnapshot {
     pub completed_finals: u64,
     pub failed_finals: u64,
     pub dropped_finals: u64,
+    pub queue_saturations: u64,
+    pub retried_finals: u64,
     pub submitted_partials: u64,
     pub completed_partials: u64,
     pub dropped_stale_partials: u64,
@@ -54,6 +56,8 @@ struct TranslationMetrics {
     completed_finals: AtomicU64,
     failed_finals: AtomicU64,
     dropped_finals: AtomicU64,
+    queue_saturations: AtomicU64,
+    retried_finals: AtomicU64,
     submitted_partials: AtomicU64,
     completed_partials: AtomicU64,
     dropped_stale_partials: AtomicU64,
@@ -70,6 +74,8 @@ impl TranslationMetrics {
             completed_finals: self.completed_finals.load(Ordering::Relaxed),
             failed_finals: self.failed_finals.load(Ordering::Relaxed),
             dropped_finals: self.dropped_finals.load(Ordering::Relaxed),
+            queue_saturations: self.queue_saturations.load(Ordering::Relaxed),
+            retried_finals: self.retried_finals.load(Ordering::Relaxed),
             submitted_partials: self.submitted_partials.load(Ordering::Relaxed),
             completed_partials: self.completed_partials.load(Ordering::Relaxed),
             dropped_stale_partials: self.dropped_stale_partials.load(Ordering::Relaxed),
@@ -397,6 +403,24 @@ impl TranslationQueue {
                 }
 
                 if batch.shutdown || worker_shutdown.load(Ordering::Acquire) {
+                    // Drain any already-queued finals before exiting; skip partials and shutdown sentinels.
+                    let mut remaining = incoming
+                        .try_iter()
+                        .filter(|queued| matches!(queued.job, TranslationJob::Final { .. }));
+                    loop {
+                        let chunk: Vec<QueuedJob> =
+                            remaining.by_ref().take(max_batch_size).collect();
+                        if chunk.is_empty() {
+                            break;
+                        }
+                        execute_final_chunk(
+                            &mut provider,
+                            chunk,
+                            config.final_options,
+                            &updates_tx,
+                            &worker_metrics,
+                        );
+                    }
                     break;
                 }
             }
@@ -441,13 +465,32 @@ impl TranslationQueue {
                         .fetch_add(1, Ordering::Relaxed);
                 }
             }
-            Err(_) => {
+            Err(TrySendError::Full(_)) => {
+                if is_final {
+                    self.metrics
+                        .queue_saturations
+                        .fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            Err(TrySendError::Disconnected(_)) => {
                 if is_final {
                     self.metrics.dropped_finals.fetch_add(1, Ordering::Relaxed);
                 }
             }
         }
         res
+    }
+
+    pub fn record_retried_final(&self) {
+        self.metrics.retried_finals.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn record_dropped_final(&self) {
+        self.metrics.dropped_finals.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn has_worker(&self) -> bool {
+        self.worker.is_some()
     }
 
     pub fn updates(&self) -> &Receiver<TranslationUpdate> {
@@ -753,7 +796,8 @@ mod tests {
             }),
             Err(TrySendError::Full(_))
         ));
-        assert_eq!(queue.metrics().dropped_finals, 1);
+        assert_eq!(queue.metrics().queue_saturations, 1);
+        assert_eq!(queue.metrics().dropped_finals, 0);
 
         let (done_tx, done_rx) = mpsc::channel();
         let shutdown_thread = thread::spawn(move || {
@@ -927,5 +971,122 @@ mod tests {
         assert_eq!(metrics.dropped_stale_partials, 1);
         assert_eq!(metrics.batches_executed, 1);
         assert_eq!(metrics.total_batched_items, 1);
+    }
+
+    #[test]
+    fn worker_shutdown_drains_already_queued_finals() {
+        struct GatedProvider {
+            metadata: TranslationModelMetadata,
+            started_tx: Option<mpsc::Sender<()>>,
+            gate: Arc<(Mutex<bool>, Condvar)>,
+        }
+
+        impl TranslationProvider for GatedProvider {
+            fn metadata(&self) -> &TranslationModelMetadata {
+                &self.metadata
+            }
+
+            fn translate(
+                &mut self,
+                request: &TranslationRequest,
+            ) -> Result<TranslationResult, TranslationError> {
+                if let Some(tx) = self.started_tx.take() {
+                    let _ = tx.send(());
+                    let (lock, cvar) = &*self.gate;
+                    let mut open = lock.lock().unwrap();
+                    while !*open {
+                        open = cvar.wait(open).unwrap();
+                    }
+                }
+                Ok(TranslationResult {
+                    segment_id: request.segment_id,
+                    pair: request.pair.clone(),
+                    text: format!("id:{}", request.text),
+                    model_id: self.metadata.id.clone(),
+                    confidence: None,
+                })
+            }
+        }
+
+        let (started_tx, started_rx) = mpsc::channel();
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let provider = GatedProvider {
+            metadata: test_metadata(),
+            started_tx: Some(started_tx),
+            gate: gate.clone(),
+        };
+        let config = TranslationSchedulerConfig {
+            max_batch_size: 2,
+            max_batch_wait_ms: 0,
+            ..TranslationSchedulerConfig::default()
+        };
+        let mut queue = TranslationQueue::new_with_config(provider, config);
+        let pair = LanguagePair::new("en", "id");
+
+        queue
+            .submit(TranslationJob::Final {
+                segment_id: 0,
+                text: "seg-0".into(),
+                pair: pair.clone(),
+            })
+            .unwrap();
+        started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+
+        for i in 1..=6 {
+            queue
+                .submit(TranslationJob::Final {
+                    segment_id: i,
+                    text: format!("seg-{i}"),
+                    pair: pair.clone(),
+                })
+                .unwrap();
+        }
+        queue
+            .submit(TranslationJob::Partial {
+                token: 1,
+                text: "skip-me".into(),
+                pair,
+            })
+            .unwrap();
+
+        let shutdown_flag = queue.shutdown_flag.clone();
+        let worker = queue.worker.take().unwrap();
+        shutdown_flag.store(true, Ordering::Release);
+        if let JobSink::Scheduled(tx) = &queue.jobs {
+            let _ = tx.try_send(QueuedJob {
+                job: TranslationJob::Shutdown,
+                enqueued_at: Instant::now(),
+            });
+        }
+        {
+            let (lock, cvar) = &*gate;
+            let mut open = lock.lock().unwrap();
+            *open = true;
+            cvar.notify_all();
+        }
+        worker.join().unwrap();
+
+        let mut completed = Vec::new();
+        while let Ok(update) = queue.updates().try_recv() {
+            match update {
+                TranslationUpdate::Final { segment_id, result } => {
+                    completed.push((segment_id, result.text));
+                }
+                TranslationUpdate::Partial { .. } => {
+                    panic!("partial must be skipped during shutdown drain");
+                }
+                TranslationUpdate::Failed { message, .. } => {
+                    panic!("unexpected failure during shutdown drain: {message}");
+                }
+            }
+        }
+        completed.sort_by_key(|(id, _)| *id);
+        let expected: Vec<(i64, String)> = (0..=6).map(|i| (i, format!("id:seg-{i}"))).collect();
+        assert_eq!(completed, expected);
+
+        let metrics = queue.metrics();
+        assert_eq!(metrics.completed_finals, 7);
+        assert_eq!(metrics.dropped_finals, 0);
+        assert_eq!(metrics.completed_partials, 0);
     }
 }
