@@ -1511,13 +1511,16 @@ mod tests {
 
     #[test]
     fn queue_saturation_defers_and_recovers_all_finals_without_loss() {
+        use std::sync::{Arc, Condvar, Mutex};
+
         use crate::translation::{TRANSLATION_QUEUE_CAPACITY, TranslationSchedulerConfig};
 
-        struct DelayedProvider {
-            delay: Duration,
+        // Block the first worker item until all finals are submitted so saturation is deterministic.
+        struct GatedProvider {
+            gate: Arc<(Mutex<(bool, bool)>, Condvar)>,
         }
 
-        impl TranslationProvider for DelayedProvider {
+        impl TranslationProvider for GatedProvider {
             fn metadata(&self) -> &TranslationModelMetadata {
                 unreachable!()
             }
@@ -1526,22 +1529,27 @@ mod tests {
                 &mut self,
                 request: &TranslationRequest,
             ) -> Result<TranslationResult, TranslationError> {
-                std::thread::sleep(self.delay);
+                let (lock, cv) = &*self.gate;
+                let mut state = lock.lock().unwrap();
+                if !state.0 {
+                    state.0 = true;
+                    cv.notify_all();
+                    while !state.1 {
+                        state = cv.wait(state).unwrap();
+                    }
+                }
+                drop(state);
                 Ok(result(request.segment_id, &format!("id:{}", request.text)))
             }
         }
 
+        let gate = Arc::new((Mutex::new((false, false)), Condvar::new()));
         let config = TranslationSchedulerConfig {
             max_batch_size: 1,
             max_batch_wait_ms: 0,
             ..TranslationSchedulerConfig::default()
         };
-        let queue = TranslationQueue::new_with_config(
-            DelayedProvider {
-                delay: Duration::from_millis(12),
-            },
-            config,
-        );
+        let queue = TranslationQueue::new_with_config(GatedProvider { gate: gate.clone() }, config);
         let mut coord = TranslationCoordinator::new(queue, pair(), false);
         let mut captions = Captions::new(CaptionConfig {
             max_lines: 32,
@@ -1556,10 +1564,25 @@ mod tests {
             let (id, seg) = add_final(&mut captions, &text, (i as u64) * 500, (i as u64 + 1) * 500);
             expected.push((id, format!("id:{text}")));
             coord.on_final(id, &seg.text, &mut captions, None, None);
+            if i == 0 {
+                let (lock, cv) = &*gate;
+                let state = lock.lock().unwrap();
+                let (state, timeout) = cv
+                    .wait_timeout_while(state, Duration::from_secs(2), |s| !s.0)
+                    .unwrap();
+                assert!(!timeout.timed_out() && state.0);
+            }
         }
 
         assert!(coord.metrics().queue_saturations > 0);
         assert!(!coord.deferred_finals.is_empty());
+
+        {
+            let (lock, cv) = &*gate;
+            let mut state = lock.lock().unwrap();
+            state.1 = true;
+            cv.notify_all();
+        }
 
         let deadline = Instant::now() + Duration::from_secs(5);
         while coord.pending_finals() > 0 && Instant::now() < deadline {
