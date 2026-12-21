@@ -368,8 +368,26 @@ pub fn t(lang: Lang, key: &str) -> &'static str {
             Lang::Id => "Terjemahkan teks",
         },
         (_, "translation_desc") => match lang {
-            Lang::En => "Experimental on-device EN ↔ ID translation.",
-            Lang::Id => "Terjemahan lokal EN ↔ ID (eksperimental).",
+            Lang::En => "Experimental on-device translation.",
+            Lang::Id => "Terjemahan lokal di perangkat (eksperimental).",
+        },
+        (_, "target_language") => match lang {
+            Lang::En => "Target language",
+            Lang::Id => "Bahasa tujuan",
+        },
+        (_, "translation_pivot_note_title") => match lang {
+            Lang::En => "Pivot via English",
+            Lang::Id => "Pivot via Bahasa Inggris",
+        },
+        (_, "translation_pivot_note") => match lang {
+            Lang::En => "Translates through English using two models (higher latency and RAM).",
+            Lang::Id => {
+                "Menerjemahkan lewat Bahasa Inggris dengan dua model (latensi dan RAM lebih tinggi)."
+            }
+        },
+        (_, "translation_same_language") => match lang {
+            Lang::En => "Source and target language are the same.",
+            Lang::Id => "Bahasa sumber dan bahasa tujuan sama.",
         },
         (_, "translation_missing_hint") => match lang {
             Lang::En => "Download the translation model in Models to enable live translation.",

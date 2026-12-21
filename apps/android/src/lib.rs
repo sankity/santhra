@@ -362,6 +362,16 @@ impl State {
         self.refresh_model_presence();
     }
 
+    pub(crate) fn set_target_language(&mut self, code: &str) {
+        self.settings.set_target_language(code);
+        let l = lang(self);
+        if let Err(err) = self.settings.save() {
+            self.push_toast(t(l, "error"), Some(format!("{err:#}")), true);
+        }
+        self.models = core::model_rows(&self.settings);
+        self.refresh_model_presence();
+    }
+
     pub(crate) fn reload_history(&mut self) {
         self.history_state = HistoryState::Loading;
         let query = self.search_query.text.clone();

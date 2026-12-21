@@ -280,6 +280,8 @@ pub struct AndroidSettings {
     pub save_transcripts: bool,
     pub translation_enabled: bool,
     #[serde(default)]
+    pub target_language: Option<String>,
+    #[serde(default)]
     pub ui_theme: UiTheme,
     #[serde(default = "default_caption_font_size")]
     pub caption_font_size: f32,
@@ -308,6 +310,7 @@ impl Default for AndroidSettings {
             vad_enabled: true,
             save_transcripts: true,
             translation_enabled: false,
+            target_language: None,
             ui_theme: UiTheme::System,
             caption_font_size: default_caption_font_size(),
             show_timestamps: true,
@@ -372,22 +375,42 @@ impl AndroidSettings {
     }
 
     pub fn spoken_language(&self) -> &'static str {
-        if self.language == "id" {
-            "indonesia"
-        } else {
-            "english"
-        }
+        santhra_models::speech_language_by_whisper_code(&self.language)
+            .map(|lang| lang.id)
+            .unwrap_or("english")
     }
 
-    pub fn target_code(&self) -> &'static str {
+    pub fn target_code(&self) -> &str {
+        if let Some(code) = self.target_language.as_deref()
+            && santhra_models::speech_language_by_whisper_code(code).is_some()
+        {
+            return code;
+        }
         if self.language == "id" { "en" } else { "id" }
     }
 
+    pub fn set_target_language(&mut self, code: &str) {
+        if santhra_models::speech_language_by_whisper_code(code).is_some() {
+            self.target_language = Some(code.to_owned());
+        }
+    }
+
+    pub fn translation_route(&self) -> Option<santhra_models::TranslationRoute> {
+        santhra_models::translation_route(&self.language, self.target_code())
+    }
+
+    pub fn required_translation_models(&self) -> Vec<&'static santhra_models::ModelEntry> {
+        self.translation_route()
+            .map(|r| r.models())
+            .unwrap_or_default()
+    }
+
+    #[allow(dead_code)]
     pub fn translation_model_id(&self) -> &'static str {
-        if self.language == "id" {
-            "opus-mt-id-en-ct2-int8"
-        } else {
-            "opus-mt-en-id-ct2-int8"
+        match self.translation_route() {
+            Some(santhra_models::TranslationRoute::Direct(entry)) => entry.id,
+            Some(santhra_models::TranslationRoute::Pivot { first, .. }) => first.id,
+            None => "opus-mt-en-id-ct2-int8",
         }
     }
 
@@ -433,11 +456,14 @@ pub fn session_options(settings: &AndroidSettings) -> Result<santhra_runtime::Se
     if !santhra_models::files_present(entry, &dir) {
         bail!("model {} is not downloaded", entry.id);
     }
-    let translation_model = settings.translation_model_id();
-    let translation_ready = santhra_models::entry(translation_model).is_some_and(|entry| {
-        santhra_models::model_dir(entry.id)
-            .is_ok_and(|dir| santhra_models::files_present(entry, &dir))
-    });
+    let route = settings.translation_route();
+    let translation_ready = translation_model_installed(settings);
+    let translation_model_id = match route {
+        Some(santhra_models::TranslationRoute::Direct(entry)) if translation_ready => {
+            Some(entry.id.to_owned())
+        }
+        _ => None,
+    };
     Ok(santhra_runtime::SessionOptions {
         target: santhra_runtime::Target::Default,
         model_dir: dir,
@@ -461,7 +487,7 @@ pub fn session_options(settings: &AndroidSettings) -> Result<santhra_runtime::Se
         show_partial: true,
         translation_enabled: settings.translation_enabled && translation_ready,
         partial_translation_enabled: false,
-        translation_model_id: translation_ready.then(|| translation_model.to_owned()),
+        translation_model_id,
         target_language: Some(settings.target_code().to_owned()),
     })
 }
@@ -489,10 +515,12 @@ pub fn model_rows(settings: &AndroidSettings) -> Vec<ModelRow> {
         .filter(|entry| entry.category == santhra_models::ModelCategory::Asr)
         .map(|entry| entry.id)
         .collect();
-    for extra in [
-        santhra_models::VAD_MODEL_ID,
-        settings.translation_model_id(),
-    ] {
+    for extra in [santhra_models::VAD_MODEL_ID].into_iter().chain(
+        settings
+            .required_translation_models()
+            .into_iter()
+            .map(|entry| entry.id),
+    ) {
         if !ids.contains(&extra) {
             ids.push(extra);
         }
@@ -604,10 +632,12 @@ pub fn active_model_installed(settings: &AndroidSettings) -> bool {
 }
 
 pub fn translation_model_installed(settings: &AndroidSettings) -> bool {
-    santhra_models::entry(settings.translation_model_id()).is_some_and(|entry| {
-        santhra_models::model_dir(entry.id)
-            .is_ok_and(|dir| santhra_models::files_present(entry, &dir))
-    })
+    let required = settings.required_translation_models();
+    !required.is_empty()
+        && required.iter().all(|entry| {
+            santhra_models::model_dir(entry.id)
+                .is_ok_and(|dir| santhra_models::files_present(entry, &dir))
+        })
 }
 
 pub fn search_history(query: &str) -> Result<Vec<santhra_transcript::TranscriptSession>> {
@@ -737,6 +767,58 @@ translation_enabled = true
         assert_eq!(loaded.overlay_style.as_jni_int(), 1);
         assert_eq!(loaded.overlay_highlight_color, "#0B1B33");
         assert_eq!(loaded.overlay_highlight_rgb(), 0x0B1B33);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn target_code_defaults_and_custom_override() {
+        let dir = std::env::temp_dir().join("santhra-android-target-lang-test");
+        let path = dir.join("config.toml");
+
+        let mut settings = AndroidSettings::default();
+        assert_eq!(settings.target_code(), "id");
+        settings.set_language("id");
+        assert_eq!(settings.target_code(), "en");
+
+        settings.set_target_language("invalid");
+        assert_eq!(settings.target_code(), "en");
+
+        settings.set_target_language("ja");
+        assert_eq!(settings.target_code(), "ja");
+        let required_ids: Vec<&str> = settings
+            .required_translation_models()
+            .into_iter()
+            .map(|entry| entry.id)
+            .collect();
+        let rows: Vec<&str> = model_rows(&settings).into_iter().map(|r| r.id).collect();
+        assert!(rows.contains(&santhra_models::VAD_MODEL_ID));
+        for id in &required_ids {
+            assert!(
+                rows.contains(id),
+                "missing translation model {id} in {rows:?}"
+            );
+        }
+
+        // Direct EN->ID route includes opus-mt-en-id-ct2-int8 in model_rows.
+        let mut en_id = AndroidSettings::default();
+        assert_eq!(en_id.target_code(), "id");
+        assert_eq!(
+            en_id.translation_route(),
+            santhra_models::translation_route("en", "id")
+        );
+        en_id.set_target_language("id");
+        let en_id_rows: Vec<&str> = model_rows(&en_id).into_iter().map(|r| r.id).collect();
+        assert!(en_id_rows.contains(&"opus-mt-en-id-ct2-int8"));
+
+        // Same language has no translation route and is not marked installed.
+        en_id.set_target_language("en");
+        assert!(en_id.translation_route().is_none());
+        assert!(!translation_model_installed(&en_id));
+
+        settings.save_to(&path).unwrap();
+        let loaded = AndroidSettings::load_from(&path).unwrap();
+        assert_eq!(loaded.target_language.as_deref(), Some("ja"));
+        assert_eq!(loaded.target_code(), "ja");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -519,19 +519,97 @@ pub fn settings_screen(s: &State, safe_area: [f32; 4], dark: bool, kit: &Kit) ->
             kit,
         ));
 
-    if s.settings.translation_enabled && !s.translation_model_installed {
+    if s.settings.translation_enabled {
+        let active_target = s.settings.target_code();
+        let mut target_pills = row().w_full().gap(6.0).flex_wrap().center_y();
+        for lang_opt in santhra_models::speech_languages() {
+            let Some(code) = lang_opt.whisper_code else {
+                continue;
+            };
+            let selected = code.eq_ignore_ascii_case(active_target);
+            let fill = if selected {
+                theme::tonal_container(dark)
+            } else {
+                kit.c.layer_02
+            };
+            let fg = if selected {
+                theme::on_tonal_container(dark)
+            } else {
+                kit.c.text_muted
+            };
+            let border = if selected {
+                theme::brand_accent(dark)
+            } else {
+                kit.c.border_muted
+            };
+            let pill = Button::new(code.to_uppercase())
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Regular)
+                .skin_with(move |sk| {
+                    sk.fill(fill)
+                        .sheen(None)
+                        .shadows(Vec::new())
+                        .ring(Some((if selected { 1.5 } else { 1.0 }, border)))
+                        .ink(fg)
+                        .icon(fg)
+                })
+                .on_press(move |s: &mut State| {
+                    s.set_target_language(code);
+                })
+                .build(kit)
+                .key(format!("set-target-{code}"))
+                .h(32.0)
+                .radius(999.0);
+            target_pills = target_pills.child(pill);
+        }
+
         rec_body = rec_body.child(
-            Callout::info()
-                .description(t(l, "translation_missing_hint"))
-                .action(
-                    Button::new(t(l, "open_models"))
-                        .variant(ButtonVariant::Neutral)
-                        .control_size(ControlSize::Regular)
-                        .on_press(|s: &mut State| s.select_screen(Screen::Models))
-                        .build(kit),
+            col()
+                .w_full()
+                .gap(6.0)
+                .child(
+                    text(t(l, "target_language"))
+                        .font(kit.ty.small)
+                        .color(kit.c.text_muted),
                 )
-                .build(kit),
+                .child(target_pills),
         );
+
+        let same_language = s.settings.language.eq_ignore_ascii_case(active_target);
+        if same_language {
+            rec_body = rec_body.child(
+                Callout::info()
+                    .description(t(l, "translation_same_language"))
+                    .build(kit),
+            );
+        } else if s.settings.translation_route().is_some_and(|r| r.is_pivot()) {
+            rec_body = rec_body.child(
+                Callout::info()
+                    .title(t(l, "translation_pivot_note_title"))
+                    .description(format!(
+                        "{} → EN → {}: {}",
+                        s.settings.language.to_uppercase(),
+                        active_target.to_uppercase(),
+                        t(l, "translation_pivot_note")
+                    ))
+                    .build(kit),
+            );
+        }
+
+        if !same_language && !s.translation_model_installed {
+            rec_body = rec_body.child(
+                Callout::info()
+                    .description(t(l, "translation_missing_hint"))
+                    .action(
+                        Button::new(t(l, "open_models"))
+                            .variant(ButtonVariant::Neutral)
+                            .control_size(ControlSize::Regular)
+                            .on_press(|s: &mut State| s.select_screen(Screen::Models))
+                            .build(kit),
+                    )
+                    .build(kit),
+            );
+        }
     }
 
     let recognition_card = theme::m3_card(Some(t(l, "recognition")), None, None, rec_body, kit);
