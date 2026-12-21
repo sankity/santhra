@@ -38,6 +38,9 @@ _LABEL_SAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _HAS_SACREBLEU = importlib.util.find_spec("sacrebleu") is not None
 
 SEGMENTER_CHUNK_WORDS = 28
+TRANSLATION_QUEUE_CAPACITY = 16
+MAX_DEFERRED_FINALS = 32
+PARTIAL_MAX_WORDS = 20
 _OPENING_WRAP = "\"'\u201c\u2018("
 _CLOSING_WRAP = "\"'\u201d\u2019)"
 _CLAUSE_TRIM_END = ",.;:!?\u2014\u2013\"'\u201d\u2019)"
@@ -259,6 +262,23 @@ def prepare_chunks(text: str, chunk_mode: str, chunk_words: int | None = None) -
         trimmed = normalized.strip()
         return [trimmed] if trimmed else []
     raise ValueError(f"unknown chunk_mode: {chunk_mode}")
+
+
+def build_partial_prefixes(
+    text: str, chunk_mode: str, max_words: int = PARTIAL_MAX_WORDS
+) -> list[str]:
+    """Build 2 progressive partial prefixes (~40% and ~75% of words, capped at max_words)."""
+    normalized = (
+        normalize_source_for_mt_v2(text)
+        if chunk_mode == "segmenter"
+        else normalize_source_for_mt(text)
+    )
+    words = normalized.split()
+    if not words:
+        return []
+    p40 = max(1, min(max_words, round(len(words) * 0.40)))
+    p75 = max(1, min(max_words, round(len(words) * 0.75)))
+    return [" ".join(words[:p40]), " ".join(words[:p75])]
 
 
 def normalize_translation(text: str) -> str:
@@ -735,6 +755,48 @@ def _select_human_eval_samples(records: list[dict[str, Any]]) -> list[dict[str, 
     return samples
 
 
+def _execute_final_batch(
+    runner: _SidecarRunner,
+    batch: list[tuple[int, int, str]],
+    *,
+    batch_size: int,
+    beam_size: int | None,
+    no_repeat_ngram: int | None,
+    repetition_penalty: float | None,
+    seg_translated: list[list[str]],
+    seg_inference_ms: list[float],
+    seg_finish_t: list[float | None],
+    batch_counts: Counter[int],
+) -> None:
+    texts = [entry[2] for entry in batch]
+    batch_counts[len(batch)] += 1
+    t_req_start = time.monotonic()
+    if batch_size == 1:
+        outputs = [
+            runner.translate_one(
+                texts[0],
+                beam_size=beam_size,
+                no_repeat_ngram_size=no_repeat_ngram,
+                repetition_penalty=repetition_penalty,
+            )
+        ]
+    else:
+        outputs = runner.translate_batch(
+            texts,
+            beam_size=beam_size,
+            no_repeat_ngram_size=no_repeat_ngram,
+            repetition_penalty=repetition_penalty,
+        )
+    t_req_end = time.monotonic()
+
+    elapsed_ms = (t_req_end - t_req_start) * 1000.0
+    share_ms = elapsed_ms / len(batch)
+    for (seg_idx, chunk_idx, _), out_text in zip(batch, outputs):
+        seg_translated[seg_idx][chunk_idx] = out_text
+        seg_inference_ms[seg_idx] += share_ms
+        seg_finish_t[seg_idx] = t_req_end
+
+
 def benchmark_direction(
     direction: str,
     items: list[dict[str, Any]],
@@ -749,9 +811,12 @@ def benchmark_direction(
     chunk_mode: str = "fixed20",
     chunk_words: int | None = None,
     simulate_burst_ms: float | None = None,
+    scenario: str = "standard",
 ) -> dict[str, Any]:
     if direction not in DEFAULT_MODELS:
         raise ValueError(f"unsupported direction: {direction}")
+    if scenario not in ("standard", "streaming", "saturation"):
+        raise ValueError(f"unsupported scenario: {scenario}")
     model_id, src_lang, tgt_lang = DEFAULT_MODELS[direction]
     model_dir = models_dir / model_id
 
@@ -770,7 +835,6 @@ def benchmark_direction(
     )
 
     try:
-        # Prepare per-segment chunks and simulated arrival schedule.
         seg_chunks: list[list[str]] = [
             prepare_chunks(item["source"], chunk_mode, chunk_words) for item in items
         ]
@@ -778,74 +842,244 @@ def benchmark_direction(
         seg_dispatch_t: list[float | None] = [None] * len(items)
         seg_finish_t: list[float | None] = [None] * len(items)
         seg_inference_ms: list[float] = [0.0] * len(items)
+        seg_arrival_t: list[float | None] = [None] * len(items)
+        batch_counts: Counter[int] = Counter()
+        dropped_indices: set[int] = set()
+        streaming_metrics: dict[str, Any] | None = None
+        saturation_metrics: dict[str, Any] | None = None
 
         start_wall = time.monotonic()
-        burst_s = (simulate_burst_ms / 1000.0) if simulate_burst_ms is not None else None
-        seg_arrival_t: list[float | None] = (
-            [start_wall + idx * burst_s for idx in range(len(items))]
-            if burst_s is not None
-            else [None] * len(items)
-        )
-
-        queue: deque[tuple[int, int, str]] = deque()
-        for seg_idx, chunks in enumerate(seg_chunks):
-            for chunk_idx, text in enumerate(chunks):
-                queue.append((seg_idx, chunk_idx, text))
-
         cpu_start = runner.cpu_time_s()
 
-        while queue:
-            first_seg = queue[0][0]
-            now = time.monotonic()
-            first_arrival = seg_arrival_t[first_seg]
-            if first_arrival is not None and now < first_arrival:
-                time.sleep(first_arrival - now)
+        if scenario == "standard":
+            burst_s = (simulate_burst_ms / 1000.0) if simulate_burst_ms is not None else None
+            if burst_s is not None:
+                seg_arrival_t = [start_wall + idx * burst_s for idx in range(len(items))]
+
+            queue: deque[tuple[int, int, str]] = deque()
+            for seg_idx, chunks in enumerate(seg_chunks):
+                for chunk_idx, text in enumerate(chunks):
+                    queue.append((seg_idx, chunk_idx, text))
+
+            while queue:
+                first_seg = queue[0][0]
                 now = time.monotonic()
+                first_arrival = seg_arrival_t[first_seg]
+                if first_arrival is not None and now < first_arrival:
+                    time.sleep(first_arrival - now)
+                    now = time.monotonic()
 
-            batch: list[tuple[int, int, str]] = [queue.popleft()]
-            while queue and len(batch) < batch_size:
-                next_seg = queue[0][0]
-                if burst_s is None and next_seg != first_seg:
-                    # Sequential mode: batch chunks of the same segment only.
-                    break
-                next_arrival = seg_arrival_t[next_seg]
-                if burst_s is not None and burst_s > 0.0 and next_arrival is not None and next_arrival > now:
-                    break
-                batch.append(queue.popleft())
+                batch: list[tuple[int, int, str]] = [queue.popleft()]
+                while queue and len(batch) < batch_size:
+                    next_seg = queue[0][0]
+                    if burst_s is None and next_seg != first_seg:
+                        # Sequential mode: batch chunks of the same segment only.
+                        break
+                    next_arrival = seg_arrival_t[next_seg]
+                    if (
+                        burst_s is not None
+                        and burst_s > 0.0
+                        and next_arrival is not None
+                        and next_arrival > now
+                    ):
+                        break
+                    batch.append(queue.popleft())
 
-            dispatch_t = time.monotonic()
-            for seg_idx, _, _ in batch:
-                if seg_arrival_t[seg_idx] is None:
-                    seg_arrival_t[seg_idx] = dispatch_t
-                if seg_dispatch_t[seg_idx] is None:
-                    seg_dispatch_t[seg_idx] = dispatch_t
+                dispatch_t = time.monotonic()
+                for seg_idx, _, _ in batch:
+                    if seg_arrival_t[seg_idx] is None:
+                        seg_arrival_t[seg_idx] = dispatch_t
+                    if seg_dispatch_t[seg_idx] is None:
+                        seg_dispatch_t[seg_idx] = dispatch_t
 
-            texts = [entry[2] for entry in batch]
-            t_req_start = time.monotonic()
-            if batch_size == 1:
-                outputs = [
-                    runner.translate_one(
-                        texts[0],
-                        beam_size=beam_size,
-                        no_repeat_ngram_size=no_repeat_ngram,
-                        repetition_penalty=repetition_penalty,
-                    )
-                ]
-            else:
-                outputs = runner.translate_batch(
-                    texts,
+                _execute_final_batch(
+                    runner,
+                    batch,
+                    batch_size=batch_size,
                     beam_size=beam_size,
-                    no_repeat_ngram_size=no_repeat_ngram,
+                    no_repeat_ngram=no_repeat_ngram,
                     repetition_penalty=repetition_penalty,
+                    seg_translated=seg_translated,
+                    seg_inference_ms=seg_inference_ms,
+                    seg_finish_t=seg_finish_t,
+                    batch_counts=batch_counts,
                 )
-            t_req_end = time.monotonic()
 
-            elapsed_ms = (t_req_end - t_req_start) * 1000.0
-            share_ms = elapsed_ms / len(batch)
-            for (seg_idx, chunk_idx, _), out_text in zip(batch, outputs):
-                seg_translated[seg_idx][chunk_idx] = out_text
-                seg_inference_ms[seg_idx] += share_ms
-                seg_finish_t[seg_idx] = t_req_end
+        elif scenario == "streaming":
+            # Default rapid partial cadence (5ms) when caller does not override.
+            event_gap_s = (simulate_burst_ms / 1000.0) if simulate_burst_ms is not None else 0.005
+            events: deque[tuple[float, str, int, str]] = deque()
+            partials_generated = 0
+            t_ev = start_wall
+            for seg_idx, item in enumerate(items):
+                prefixes = build_partial_prefixes(item["source"], chunk_mode, PARTIAL_MAX_WORDS)
+                partials_generated += len(prefixes)
+                for prefix in prefixes:
+                    events.append((t_ev, "partial", seg_idx, prefix))
+                    t_ev += event_gap_s
+                events.append((t_ev, "final", seg_idx, ""))
+                t_ev += event_gap_s
+
+            partials_executed = 0
+            partials_dropped_stale = 0
+            next_partial_token = 0
+            min_valid_partial_token = 0
+            pending_partial: tuple[int, str] | None = None
+            final_queue: deque[tuple[int, int, str]] = deque()
+
+            def _ingest_due_events(now: float) -> None:
+                nonlocal next_partial_token, min_valid_partial_token
+                nonlocal pending_partial, partials_dropped_stale
+                while events and events[0][0] <= now:
+                    arr_t, kind, seg_idx, p_text = events.popleft()
+                    if kind == "partial":
+                        next_partial_token += 1
+                        if pending_partial is not None:
+                            partials_dropped_stale += 1
+                        pending_partial = (next_partial_token, p_text)
+                    else:
+                        min_valid_partial_token = next_partial_token + 1
+                        if pending_partial is not None:
+                            partials_dropped_stale += 1
+                            pending_partial = None
+                        seg_arrival_t[seg_idx] = arr_t
+                        for chunk_idx, text in enumerate(seg_chunks[seg_idx]):
+                            final_queue.append((seg_idx, chunk_idx, text))
+
+            while events or final_queue or pending_partial is not None:
+                now = time.monotonic()
+                _ingest_due_events(now)
+                if not final_queue and pending_partial is None and events:
+                    sleep_s = events[0][0] - now
+                    if sleep_s > 0:
+                        time.sleep(sleep_s)
+                    _ingest_due_events(time.monotonic())
+
+                if final_queue:
+                    batch = [final_queue.popleft()]
+                    while final_queue and len(batch) < batch_size:
+                        batch.append(final_queue.popleft())
+
+                    dispatch_t = time.monotonic()
+                    for seg_idx, _, _ in batch:
+                        if seg_dispatch_t[seg_idx] is None:
+                            seg_dispatch_t[seg_idx] = dispatch_t
+
+                    _execute_final_batch(
+                        runner,
+                        batch,
+                        batch_size=batch_size,
+                        beam_size=beam_size,
+                        no_repeat_ngram=no_repeat_ngram,
+                        repetition_penalty=repetition_penalty,
+                        seg_translated=seg_translated,
+                        seg_inference_ms=seg_inference_ms,
+                        seg_finish_t=seg_finish_t,
+                        batch_counts=batch_counts,
+                    )
+                elif pending_partial is not None:
+                    token, p_text = pending_partial
+                    pending_partial = None
+                    if token < min_valid_partial_token:
+                        partials_dropped_stale += 1
+                        continue
+                    batch_counts[1] += 1
+                    runner.translate_one(p_text, beam_size=1)
+                    partials_executed += 1
+
+            streaming_metrics = {
+                "event_gap_ms": round(event_gap_s * 1000.0, 2),
+                "partial_max_words": PARTIAL_MAX_WORDS,
+                "partials_generated": partials_generated,
+                "partials_executed": partials_executed,
+                "partials_dropped_stale": partials_dropped_stale,
+            }
+
+        else:  # saturation
+            # Immediate burst (0.0ms) through bounded 16-slot admission + 32-slot deferred buffer.
+            seg_arrival_t = [start_wall] * len(items)
+            admission_queue: deque[int] = deque()
+            deferred_buffer: deque[int] = deque()
+            queue_saturations = 0
+            peak_deferred_depth = 0
+            recovered_finals = 0
+            dropped_finals = 0
+
+            for seg_idx in range(len(items)):
+                if not deferred_buffer and len(admission_queue) < TRANSLATION_QUEUE_CAPACITY:
+                    admission_queue.append(seg_idx)
+                else:
+                    queue_saturations += 1
+                    if len(deferred_buffer) >= MAX_DEFERRED_FINALS:
+                        evicted = deferred_buffer.popleft()
+                        dropped_indices.add(evicted)
+                        dropped_finals += 1
+                    deferred_buffer.append(seg_idx)
+                    if len(deferred_buffer) > peak_deferred_depth:
+                        peak_deferred_depth = len(deferred_buffer)
+
+            remaining_chunks = [len(chunks) for chunks in seg_chunks]
+            admitted_active: set[int] = set()
+            pending_chunks: deque[tuple[int, int, str]] = deque()
+
+            def _admit_seg(seg_idx: int) -> None:
+                if seg_chunks[seg_idx]:
+                    admitted_active.add(seg_idx)
+                    for chunk_idx, text in enumerate(seg_chunks[seg_idx]):
+                        pending_chunks.append((seg_idx, chunk_idx, text))
+
+            while admission_queue:
+                _admit_seg(admission_queue.popleft())
+
+            def _refill_admission() -> None:
+                nonlocal recovered_finals
+                while deferred_buffer and len(admitted_active) < TRANSLATION_QUEUE_CAPACITY:
+                    seg_idx = deferred_buffer.popleft()
+                    recovered_finals += 1
+                    _admit_seg(seg_idx)
+
+            _refill_admission()
+
+            while pending_chunks:
+                batch = [pending_chunks.popleft()]
+                while pending_chunks and len(batch) < batch_size:
+                    batch.append(pending_chunks.popleft())
+
+                dispatch_t = time.monotonic()
+                for seg_idx, _, _ in batch:
+                    if seg_dispatch_t[seg_idx] is None:
+                        seg_dispatch_t[seg_idx] = dispatch_t
+
+                _execute_final_batch(
+                    runner,
+                    batch,
+                    batch_size=batch_size,
+                    beam_size=beam_size,
+                    no_repeat_ngram=no_repeat_ngram,
+                    repetition_penalty=repetition_penalty,
+                    seg_translated=seg_translated,
+                    seg_inference_ms=seg_inference_ms,
+                    seg_finish_t=seg_finish_t,
+                    batch_counts=batch_counts,
+                )
+
+                for seg_idx, _, _ in batch:
+                    remaining_chunks[seg_idx] -= 1
+                    if remaining_chunks[seg_idx] == 0:
+                        admitted_active.discard(seg_idx)
+                _refill_admission()
+
+            saturation_metrics = {
+                "effective_burst_ms": 0.0,
+                "admission_capacity": TRANSLATION_QUEUE_CAPACITY,
+                "deferred_capacity": MAX_DEFERRED_FINALS,
+                "submitted_finals": len(items),
+                "completed_finals": len(items) - dropped_finals,
+                "queue_saturations": queue_saturations,
+                "peak_deferred_depth": peak_deferred_depth,
+                "recovered_finals": recovered_finals,
+                "dropped_finals": dropped_finals,
+            }
 
         end_wall = time.monotonic()
         cpu_end = runner.cpu_time_s()
@@ -861,9 +1095,12 @@ def benchmark_direction(
     records: list[dict[str, Any]] = []
     end_to_end_ms: list[float] = []
     queue_wait_ms: list[float] = []
+    completed_inference_ms: list[float] = []
     total_source_words = 0
 
     for idx, item in enumerate(items):
+        if idx in dropped_indices:
+            continue
         hyp = normalize_translation(" ".join(seg_translated[idx]))
         total_source_words += len(item["source"].split())
         if seg_dispatch_t[idx] is not None and seg_finish_t[idx] is not None and seg_arrival_t[idx] is not None:
@@ -874,6 +1111,7 @@ def benchmark_direction(
             total = 0.0
         queue_wait_ms.append(wait)
         end_to_end_ms.append(total)
+        completed_inference_ms.append(seg_inference_ms[idx])
         records.append({**item, "hypothesis": hyp})
 
     overall_pairs = [(r["reference"], r["hypothesis"]) for r in records]
@@ -887,8 +1125,11 @@ def benchmark_direction(
         for cat, pairs in sorted(by_cat_pairs.items())
     }
 
-    return {
+    e2e_p50 = round(percentile(end_to_end_ms, 50), 2)
+    e2e_p95 = round(percentile(end_to_end_ms, 95), 2)
+    result: dict[str, Any] = {
         "direction": direction,
+        "scenario": scenario,
         "model_id": model_id,
         "model_dir": str(model_dir),
         "source": src_lang,
@@ -904,29 +1145,38 @@ def benchmark_direction(
         },
         "latency": {
             "model_init_ms": round(runner.model_init_ms, 2),
-            "p50_ms": round(percentile(end_to_end_ms, 50), 2),
-            "p95_ms": round(percentile(end_to_end_ms, 95), 2),
+            "p50_ms": e2e_p50,
+            "p95_ms": e2e_p95,
+            "e2e_p50_ms": e2e_p50,
+            "e2e_p95_ms": e2e_p95,
             "mean_ms": round(statistics.mean(end_to_end_ms), 2) if end_to_end_ms else 0.0,
-            "inference_p50_ms": round(percentile(seg_inference_ms, 50), 2),
-            "inference_p95_ms": round(percentile(seg_inference_ms, 95), 2),
-            "inference_mean_ms": round(statistics.mean(seg_inference_ms), 2)
-            if seg_inference_ms
+            "inference_p50_ms": round(percentile(completed_inference_ms, 50), 2),
+            "inference_p95_ms": round(percentile(completed_inference_ms, 95), 2),
+            "inference_mean_ms": round(statistics.mean(completed_inference_ms), 2)
+            if completed_inference_ms
             else 0.0,
             "queue_wait_mean_ms": round(statistics.mean(queue_wait_ms), 2)
             if queue_wait_ms
             else 0.0,
+            "queue_wait_p50_ms": round(percentile(queue_wait_ms, 50), 2),
             "queue_wait_p95_ms": round(percentile(queue_wait_ms, 95), 2),
             "throughput_seg_per_s": round(len(records) / wall_s, 3),
             "throughput_words_per_s": round(total_source_words / wall_s, 2),
             "total_wall_s": round(wall_s, 4),
             "total_source_words": total_source_words,
         },
+        "batch_size_distribution": {str(k): batch_counts[k] for k in sorted(batch_counts)},
         "resources": {
             "cpu_percent": round(cpu_percent, 2),
             "peak_rss_mb": round(runner.peak_rss_mb, 2),
         },
         "human_eval_samples": _select_human_eval_samples(records),
     }
+    if streaming_metrics is not None:
+        result["streaming"] = streaming_metrics
+    if saturation_metrics is not None:
+        result["saturation"] = saturation_metrics
+    return result
 
 
 # --- Reporting ---
@@ -949,7 +1199,8 @@ def render_markdown(report: dict[str, Any]) -> str:
         f"- **CPU**: {env['cpu_model']} ({env['cpu_cores_physical']} phys / {env['cpu_cores_logical']} log)",
         f"- **RAM**: {env['total_ram_gb']} GB",
         f"- **Git**: `{env['git_branch'] or 'unknown'}` @ `{env['git_commit'] or 'unknown'}`",
-        f"- **Options**: chunk_mode=`{opts.get('chunk_mode')}`, chunk_words=`{opts.get('chunk_words')}`, "
+        f"- **Options**: scenario=`{opts.get('scenario', 'standard')}`, "
+        f"chunk_mode=`{opts.get('chunk_mode')}`, chunk_words=`{opts.get('chunk_words')}`, "
         f"batch_size=`{opts.get('batch_size')}`, threads=`{opts.get('threads')}`, "
         f"beam_size=`{opts.get('beam_size')}`, no_repeat_ngram=`{opts.get('no_repeat_ngram')}`, "
         f"repetition_penalty=`{opts.get('repetition_penalty')}`, "
@@ -957,18 +1208,22 @@ def render_markdown(report: dict[str, Any]) -> str:
         "",
         "## Summary",
         "",
-        "| Direction | N | BLEU-4 | chrF | COMET | Init ms | p50 ms | p95 ms | Mean ms | Inf mean ms | Queue mean/p95 ms | Seg/s | Words/s | CPU % | Peak RSS MB |",
-        "| --- | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| Direction | N | BLEU-4 | chrF | COMET | Init ms | E2E p50/p95 ms | Mean ms | Inf p50/p95/mean ms | Queue p50/p95/mean ms | Seg/s | Words/s | CPU % | Peak RSS MB |",
+        "| --- | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for direction, data in report["directions"].items():
         q = data["quality"]
         lat = data["latency"]
         res = data["resources"]
+        e2e_p50 = lat.get("e2e_p50_ms", lat["p50_ms"])
+        e2e_p95 = lat.get("e2e_p95_ms", lat["p95_ms"])
+        q_p50 = lat.get("queue_wait_p50_ms", 0.0)
         lines.append(
             f"| {direction} | {data['count']} | {q['bleu']:.2f} | {q['chrf']:.2f} | n/a | "
-            f"{lat['model_init_ms']:.1f} | {lat['p50_ms']:.1f} | {lat['p95_ms']:.1f} | "
-            f"{lat['mean_ms']:.1f} | {lat['inference_mean_ms']:.1f} | "
-            f"{lat['queue_wait_mean_ms']:.1f}/{lat['queue_wait_p95_ms']:.1f} | "
+            f"{lat['model_init_ms']:.1f} | {e2e_p50:.1f}/{e2e_p95:.1f} | "
+            f"{lat['mean_ms']:.1f} | "
+            f"{lat['inference_p50_ms']:.1f}/{lat['inference_p95_ms']:.1f}/{lat['inference_mean_ms']:.1f} | "
+            f"{q_p50:.1f}/{lat['queue_wait_p95_ms']:.1f}/{lat['queue_wait_mean_ms']:.1f} | "
             f"{lat['throughput_seg_per_s']:.2f} | {lat['throughput_words_per_s']:.1f} | "
             f"{res['cpu_percent']:.1f} | {res['peak_rss_mb']:.1f} |"
         )
@@ -988,6 +1243,49 @@ def render_markdown(report: dict[str, Any]) -> str:
         )
         for cat, scores in q["by_category"].items():
             lines.append(f"| {_md_cell(cat)} | {scores['count']} | {scores['bleu']:.2f} | {scores['chrf']:.2f} |")
+
+        batch_dist = data.get("batch_size_distribution", {})
+        if batch_dist:
+            dist_summary = ", ".join(f"`{k}`: {v}" for k, v in batch_dist.items())
+            lines.extend(["", f"### {direction} — Batch Size Distribution", "", dist_summary])
+
+        streaming = data.get("streaming")
+        if streaming:
+            lines.extend(
+                [
+                    "",
+                    f"### {direction} — Streaming Metrics",
+                    "",
+                    "| Metric | Value |",
+                    "| --- | ---: |",
+                    f"| Event gap ms | {streaming['event_gap_ms']:.2f} |",
+                    f"| Partial max words | {streaming['partial_max_words']} |",
+                    f"| Partials generated | {streaming['partials_generated']} |",
+                    f"| Partials executed | {streaming['partials_executed']} |",
+                    f"| Partials dropped stale | {streaming['partials_dropped_stale']} |",
+                ]
+            )
+
+        saturation = data.get("saturation")
+        if saturation:
+            lines.extend(
+                [
+                    "",
+                    f"### {direction} — Saturation Metrics",
+                    "",
+                    "| Metric | Value |",
+                    "| --- | ---: |",
+                    f"| Effective burst ms | {saturation['effective_burst_ms']:.1f} |",
+                    f"| Admission capacity | {saturation['admission_capacity']} |",
+                    f"| Deferred capacity | {saturation['deferred_capacity']} |",
+                    f"| Submitted finals | {saturation['submitted_finals']} |",
+                    f"| Completed finals | {saturation['completed_finals']} |",
+                    f"| Queue saturations | {saturation['queue_saturations']} |",
+                    f"| Peak deferred depth | {saturation['peak_deferred_depth']} |",
+                    f"| Recovered finals | {saturation['recovered_finals']} |",
+                    f"| Dropped finals | {saturation['dropped_finals']} |",
+                ]
+            )
 
         lines.extend(
             [
@@ -1059,6 +1357,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--chunk-words", type=int, default=None)
     parser.add_argument("--simulate-burst-ms", type=float, default=None)
+    parser.add_argument(
+        "--scenario",
+        choices=("standard", "streaming", "saturation"),
+        default="standard",
+    )
     return parser.parse_args(argv)
 
 
@@ -1091,6 +1394,7 @@ def main(argv: list[str] | None = None) -> int:
             chunk_mode=args.chunk_mode,
             chunk_words=chunk_words,
             simulate_burst_ms=args.simulate_burst_ms,
+            scenario=args.scenario,
         )
 
     if not directions_report:

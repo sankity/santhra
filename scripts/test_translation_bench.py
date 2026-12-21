@@ -513,6 +513,235 @@ class EndToEndHarnessTest(unittest.TestCase):
             sample = report["directions"]["id-en"]["human_eval_samples"][0]
             self.assertIn("[b2] [n3] [r1.05]", sample["hypothesis"])
 
+    def test_build_partial_prefixes_and_batch_size_distribution(self):
+        self.assertEqual(bench.build_partial_prefixes("   ", "fixed20"), [])
+        self.assertEqual(
+            bench.build_partial_prefixes("HELLO WORLD", "fixed20"),
+            ["hello", "hello world"],
+        )
+        self.assertEqual(
+            bench.build_partial_prefixes("API calls fast", "segmenter"),
+            ["API", "API calls"],
+        )
+        self.assertEqual(
+            bench.build_partial_prefixes("API CALLS FAST", "segmenter"),
+            ["api", "api calls"],
+        )
+        long_50 = " ".join(f"w{i}" for i in range(1, 51))
+        prefixes = bench.build_partial_prefixes(long_50, "fixed20")
+        self.assertEqual(len(prefixes), 2)
+        self.assertEqual([len(p.split()) for p in prefixes], [20, 20])
+        long_25 = " ".join(f"w{i}" for i in range(1, 26))
+        self.assertEqual([len(p.split()) for p in bench.build_partial_prefixes(long_25, "fixed20")], [10, 19])
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = bench.main(
+                [
+                    "--dataset",
+                    str(self.dataset),
+                    "--bin",
+                    str(self.sidecar),
+                    "--models-dir",
+                    str(self.models_dir),
+                    "--direction",
+                    "en-id",
+                    "--output-dir",
+                    str(self.out_dir),
+                    "--label",
+                    "std-dist",
+                    "--chunk-mode",
+                    "fixed20",
+                    "--batch-size",
+                    "2",
+                ]
+            )
+        self.assertEqual(rc, 0)
+        run_dir = next(self.out_dir.glob("translation-*-std-dist"))
+        report = json.loads((run_dir / "report.json").read_text(encoding="utf-8"))
+        report_md = (run_dir / "report.md").read_text(encoding="utf-8")
+        en_id = report["directions"]["en-id"]
+        self.assertEqual(en_id["scenario"], "standard")
+        self.assertNotIn("streaming", en_id)
+        self.assertNotIn("saturation", en_id)
+        # Sequential mode batches chunks per segment: en-1 (1 chunk) + en-2 (2 chunks).
+        self.assertEqual(en_id["batch_size_distribution"], {"1": 1, "2": 1})
+        lat = en_id["latency"]
+        self.assertEqual(lat["e2e_p50_ms"], lat["p50_ms"])
+        self.assertEqual(lat["e2e_p95_ms"], lat["p95_ms"])
+        self.assertIn("inference_p50_ms", lat)
+        self.assertIn("inference_p95_ms", lat)
+        self.assertIn("queue_wait_p50_ms", lat)
+        self.assertIn("scenario=`standard`", report_md)
+        self.assertIn("Batch Size Distribution", report_md)
+        self.assertIn("`1`: 1, `2`: 1", report_md)
+
+    def test_streaming_scenario_partials_stale_drop_and_final_quality(self):
+        old_log = os.environ.get("MOCK_REQUEST_LOG")
+        for label, extra_args in (
+            ("stream-default", []),
+            ("stream-burst0", ["--simulate-burst-ms", "0"]),
+        ):
+            req_log = self.root / f"{label}.jsonl"
+            os.environ["MOCK_REQUEST_LOG"] = str(req_log)
+            try:
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = bench.main(
+                        [
+                            "--dataset",
+                            str(self.dataset),
+                            "--bin",
+                            str(self.sidecar),
+                            "--models-dir",
+                            str(self.models_dir),
+                            "--direction",
+                            "en-id",
+                            "--output-dir",
+                            str(self.out_dir),
+                            "--label",
+                            label,
+                            "--scenario",
+                            "streaming",
+                            "--chunk-mode",
+                            "none",
+                            "--batch-size",
+                            "2",
+                            "--beam-size",
+                            "3",
+                            "--no-repeat-ngram",
+                            "3",
+                            "--repetition-penalty",
+                            "1.05",
+                            *extra_args,
+                        ]
+                    )
+            finally:
+                if old_log is None:
+                    os.environ.pop("MOCK_REQUEST_LOG", None)
+                else:
+                    os.environ["MOCK_REQUEST_LOG"] = old_log
+
+            self.assertEqual(rc, 0)
+            run_dir = next(self.out_dir.glob(f"translation-*-{label}"))
+            report = json.loads((run_dir / "report.json").read_text(encoding="utf-8"))
+            report_md = (run_dir / "report.md").read_text(encoding="utf-8")
+            en_id = report["directions"]["en-id"]
+
+            self.assertEqual(en_id["scenario"], "streaming")
+            self.assertEqual(en_id["count"], 2)
+            stream = en_id["streaming"]
+            self.assertEqual(stream["partials_generated"], 4)
+            self.assertEqual(
+                stream["partials_executed"] + stream["partials_dropped_stale"],
+                stream["partials_generated"],
+            )
+            if label == "stream-burst0":
+                self.assertEqual(stream["partials_executed"], 0)
+                self.assertEqual(stream["partials_dropped_stale"], 4)
+            else:
+                self.assertGreaterEqual(stream["partials_executed"], 1)
+
+            reqs = [json.loads(line) for line in req_log.read_text(encoding="utf-8").splitlines()]
+            partial_reqs = [r for r in reqs if "text" in r and "texts" not in r]
+            final_reqs = [r for r in reqs if "texts" in r]
+            self.assertEqual(len(partial_reqs), stream["partials_executed"])
+            for r in partial_reqs:
+                self.assertEqual(r["beam_size"], 1)
+                self.assertNotIn("no_repeat_ngram_size", r)
+                self.assertNotIn("repetition_penalty", r)
+            self.assertGreaterEqual(len(final_reqs), 1)
+            for r in final_reqs:
+                self.assertEqual(r["beam_size"], 3)
+                self.assertEqual(r["no_repeat_ngram_size"], 3)
+                self.assertEqual(r["repetition_penalty"], 1.05)
+
+            samples_by_cat = {s["category"]: s for s in en_id["human_eval_samples"]}
+            self.assertEqual(
+                samples_by_cat["short"]["hypothesis"],
+                "[b3] [n3] [r1.05] hello world,",
+            )
+            self.assertIn("scenario=`streaming`", report_md)
+            self.assertIn("Streaming Metrics", report_md)
+            self.assertIn("Batch Size Distribution", report_md)
+
+    def test_saturation_scenario_bounded_queue_recovery_and_drops(self):
+        for total, label, expected_dropped, expected_recovered, expected_peak in (
+            (55, "sat-55", 7, 32, 32),
+            (24, "sat-24", 0, 8, 8),
+        ):
+            dataset = self.root / f"{label}.jsonl"
+            rows = [
+                {
+                    "id": f"s-{i}",
+                    "direction": "en-id",
+                    "category": "burst",
+                    "source": f"hello world {i}",
+                    "reference": f"hello world {i},",
+                }
+                for i in range(total)
+            ]
+            dataset.write_text(
+                "\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8"
+            )
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = bench.main(
+                    [
+                        "--dataset",
+                        str(dataset),
+                        "--bin",
+                        str(self.sidecar),
+                        "--models-dir",
+                        str(self.models_dir),
+                        "--direction",
+                        "en-id",
+                        "--output-dir",
+                        str(self.out_dir),
+                        "--label",
+                        label,
+                        "--scenario",
+                        "saturation",
+                        "--batch-size",
+                        "4",
+                        "--chunk-mode",
+                        "none",
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            run_dir = next(self.out_dir.glob(f"translation-*-{label}"))
+            report = json.loads((run_dir / "report.json").read_text(encoding="utf-8"))
+            report_md = (run_dir / "report.md").read_text(encoding="utf-8")
+            en_id = report["directions"]["en-id"]
+
+            self.assertEqual(en_id["scenario"], "saturation")
+            sat = en_id["saturation"]
+            self.assertEqual(sat["admission_capacity"], 16)
+            self.assertEqual(sat["deferred_capacity"], 32)
+            self.assertEqual(sat["effective_burst_ms"], 0.0)
+            self.assertEqual(sat["submitted_finals"], total)
+            self.assertEqual(sat["queue_saturations"], total - 16)
+            self.assertEqual(sat["peak_deferred_depth"], expected_peak)
+            self.assertEqual(sat["dropped_finals"], expected_dropped)
+            self.assertEqual(sat["recovered_finals"], expected_recovered)
+            self.assertEqual(sat["completed_finals"], total - expected_dropped)
+            self.assertEqual(en_id["count"], total - expected_dropped)
+
+            dist = en_id["batch_size_distribution"]
+            self.assertIn("4", dist)
+            self.assertEqual(sum(int(k) * v for k, v in dist.items()), sat["completed_finals"])
+
+            lat = en_id["latency"]
+            self.assertGreater(lat["queue_wait_p50_ms"], 0.0)
+            self.assertGreaterEqual(lat["queue_wait_p95_ms"], lat["queue_wait_p50_ms"])
+            self.assertGreaterEqual(lat["e2e_p95_ms"], lat["e2e_p50_ms"])
+            self.assertGreater(lat["throughput_seg_per_s"], 0.0)
+            self.assertGreater(en_id["resources"]["peak_rss_mb"], 0.0)
+
+            self.assertIn("scenario=`saturation`", report_md)
+            self.assertIn("Saturation Metrics", report_md)
+            self.assertIn("Batch Size Distribution", report_md)
+
 
 if __name__ == "__main__":
     unittest.main()
