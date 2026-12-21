@@ -2,7 +2,10 @@ pub const TRANSLATION_CHUNK_WORDS: usize = 28;
 
 const MIN_INCOMPLETE_WORDS: usize = 3;
 const MAX_INCOMPLETE_WORDS: usize = 18;
-const SPLIT_RATIO_TOLERANCE: f32 = 0.25;
+const SPLIT_WORD_RATIO_TOLERANCE: f32 = 0.18;
+const SPLIT_CHAR_RATIO_TOLERANCE: f32 = 0.22;
+const MIN_TOTAL_LENGTH_RATIO: f32 = 0.40;
+const MAX_TOTAL_LENGTH_RATIO: f32 = 2.50;
 
 const OPENING_WRAP: &[char] = &['"', '\'', '“', '‘', '('];
 const CLOSING_WRAP: &[char] = &['"', '\'', '”', '’', ')'];
@@ -14,11 +17,6 @@ const SUBORDINATORS: &[&str] = &[
     "because", "if", "although", "though", "when", "while", "before", "after", "since", "unless",
     "until", "whereas", "karena", "jika", "kalau", "meskipun", "walaupun", "ketika", "saat",
     "sebelum", "setelah", "selama", "kecuali",
-];
-
-const DANGLING_TAILS: &[&str] = &[
-    "and", "but", "or", "so", "to", "of", "for", "with", "in", "on", "at", "that", "which", "dan",
-    "tetapi", "tapi", "atau", "untuk", "dari", "dengan", "di", "ke", "yang",
 ];
 
 const ABBREVIATIONS: &[&str] = &[
@@ -128,9 +126,15 @@ pub fn normalize_translation(text: &str) -> String {
     out
 }
 
+pub fn has_internal_clause_punct(text: &str) -> bool {
+    let stripped = text.trim().trim_end_matches(CLOSING_WRAP);
+    let stripped = stripped.strip_suffix([',', ';']).unwrap_or(stripped);
+    stripped.contains([',', ';'])
+}
+
 pub fn is_incomplete_clause(text: &str) -> bool {
     let trimmed = text.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || has_internal_clause_punct(trimmed) {
         return false;
     }
     if trimmed
@@ -150,14 +154,7 @@ pub fn is_incomplete_clause(text: &str) -> bool {
         return true;
     }
     let last = words[words.len() - 1];
-    if last
-        .trim_end_matches(CLOSING_WRAP)
-        .ends_with([',', ';', ':'])
-    {
-        return true;
-    }
-    let last_core = normalize_word(last);
-    DANGLING_TAILS.contains(&last_core.as_str())
+    last.trim_end_matches(CLOSING_WRAP).ends_with([',', ';'])
 }
 
 pub fn join_incomplete_clause(first: &str, second: &str) -> String {
@@ -172,29 +169,60 @@ pub fn join_incomplete_clause(first: &str, second: &str) -> String {
 
 pub fn split_contextual_translation(
     combined: &str,
-    first_words: usize,
-    second_words: usize,
+    first_source: &str,
+    second_source: &str,
 ) -> Option<(String, String)> {
-    let total = first_words + second_words;
-    if total == 0 {
+    let combined = combined.trim();
+    let first_source = first_source.trim();
+    let second_source = second_source.trim();
+    if has_internal_clause_punct(first_source) || has_internal_clause_punct(second_source) {
         return None;
     }
-    let target_ratio = first_words as f32 / total as f32;
+    let first_words = first_source.split_whitespace().count();
+    let second_words = second_source.split_whitespace().count();
+    let first_chars = first_source.chars().count();
+    let second_chars = second_source.chars().count();
+    if first_words < 2 || second_words < 2 || first_chars == 0 || second_chars == 0 {
+        return None;
+    }
     let words: Vec<&str> = combined.split_whitespace().collect();
     if words.len() < 4 {
         return None;
     }
-    let idx = (1..(words.len() - 1))
+    let total_src_chars = (first_chars + second_chars) as f32;
+    let total_tgt_chars = combined.chars().count() as f32;
+    let len_ratio = total_tgt_chars / total_src_chars;
+    if !(MIN_TOTAL_LENGTH_RATIO..=MAX_TOTAL_LENGTH_RATIO).contains(&len_ratio) {
+        return None;
+    }
+    let all_boundaries: Vec<usize> = (1..words.len())
         .filter(|&i| {
             words[i - 1]
                 .trim_end_matches(CLOSING_WRAP)
                 .ends_with([',', ';'])
         })
-        .map(|i| (i, ((i as f32 / words.len() as f32) - target_ratio).abs()))
-        .filter(|&(_, diff)| diff <= SPLIT_RATIO_TOLERANCE)
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(i, _)| i)?;
-    Some((words[..idx].join(" "), words[idx..].join(" ")))
+        .collect();
+    if all_boundaries.len() != 1 {
+        return None;
+    }
+    let idx = all_boundaries[0];
+    if idx < 2 || words.len() - idx < 2 {
+        return None;
+    }
+    let target_word_ratio = first_words as f32 / (first_words + second_words) as f32;
+    let actual_word_ratio = idx as f32 / words.len() as f32;
+    if (actual_word_ratio - target_word_ratio).abs() > SPLIT_WORD_RATIO_TOLERANCE {
+        return None;
+    }
+    let left_text = words[..idx].join(" ");
+    let right_text = words[idx..].join(" ");
+    let target_char_ratio = first_chars as f32 / total_src_chars;
+    let actual_char_ratio = left_text.chars().count() as f32
+        / (left_text.chars().count() + right_text.chars().count()) as f32;
+    if (actual_char_ratio - target_char_ratio).abs() > SPLIT_CHAR_RATIO_TOLERANCE {
+        return None;
+    }
+    Some((left_text, right_text))
 }
 
 fn normalize_word(word: &str) -> String {
@@ -475,17 +503,15 @@ mod tests {
         assert!(is_incomplete_clause("Kalau kita berangkat pagi"));
         assert!(is_incomplete_clause("Meskipun sudah malam"));
 
-        // Trailing punctuation or dangling connector/preposition
+        // Trailing comma or semicolon (with optional closing wrap)
         assert!(is_incomplete_clause("we checked the logs,"));
-        assert!(is_incomplete_clause("note the value:"));
+        assert!(is_incomplete_clause("we checked the logs;"));
         assert!(is_incomplete_clause("he said \"wait,\""));
-        assert!(is_incomplete_clause("we went to the store and"));
-        assert!(is_incomplete_clause("kami pergi ke pasar untuk"));
-        assert!(is_incomplete_clause("this is the file that"));
 
-        // Rejects empty, terminal punctuation, out-of-range word counts, and plain clauses
+        // Rejects empty, terminal punctuation, colon, out-of-range word counts, and plain clauses
         assert!(!is_incomplete_clause(""));
         assert!(!is_incomplete_clause("   "));
+        assert!(!is_incomplete_clause("note the value:"));
         assert!(!is_incomplete_clause("Because it rained."));
         assert!(!is_incomplete_clause("When did you leave?"));
         assert!(!is_incomplete_clause("If only we knew!"));
@@ -519,45 +545,222 @@ mod tests {
     }
 
     #[test]
-    fn splits_contextual_translation_at_closest_clause_boundary() {
-        // Exact match near target ratio 4/8 = 0.5
+    fn splits_contextual_translation_at_single_clause_boundary() {
         assert_eq!(
-            split_contextual_translation("Karena servernya mati, kami langsung memuat ulang", 4, 4),
+            split_contextual_translation(
+                "Karena servernya mati, kami langsung memuat ulang",
+                "Because the server crashed",
+                "we reloaded it right away"
+            ),
             Some((
                 "Karena servernya mati,".into(),
                 "kami langsung memuat ulang".into()
             ))
         );
 
-        // Multiple commas: picks the one closest to target ratio (3/9 = 0.333)
+        // Semicolon and closing wrap before split
         assert_eq!(
             split_contextual_translation(
-                "satu dua tiga, empat lima, enam tujuh delapan sembilan",
-                3,
-                6
+                "dia bilang \"tunggu;\" kita pergi dulu",
+                "he said \"wait\"",
+                "we leave first"
+            ),
+            Some(("dia bilang \"tunggu;\"".into(), "kita pergi dulu".into()))
+        );
+    }
+
+    #[test]
+    fn different_source_target_word_ratios() {
+        let first = "Because the deployment pipeline failed";
+        let second = "we paused the rollout immediately";
+
+        // Moderate EN->ID contraction succeeds within word/char tolerances.
+        assert_eq!(
+            split_contextual_translation(
+                "Karena pipeline gagal, kami langsung hentikan rilis sekarang",
+                first,
+                second
             ),
             Some((
-                "satu dua tiga,".into(),
-                "empat lima, enam tujuh delapan sembilan".into()
+                "Karena pipeline gagal,".into(),
+                "kami langsung hentikan rilis sekarang".into()
             ))
         );
 
-        // Semicolon and closing wrap before split
+        // Extreme word-ratio distortion is rejected.
         assert_eq!(
-            split_contextual_translation("dia bilang \"tunggu;\" kita pergi dulu", 3, 3),
-            Some(("dia bilang \"tunggu;\"".into(), "kita pergi dulu".into()))
+            split_contextual_translation(
+                "Karena gagal, kami segera menghentikan seluruh proses rilis layanan produksi",
+                first,
+                second
+            ),
+            None
         );
 
-        // Rejects zero total, too few words, missing comma/semicolon, and out-of-tolerance boundary
-        assert_eq!(split_contextual_translation("a b, c d", 0, 0), None);
-        assert_eq!(split_contextual_translation("a, b c", 1, 2), None);
+        // Balanced word ratio but extreme char-ratio distortion is rejected.
         assert_eq!(
-            split_contextual_translation("karena hujan kita pulang lebih awal", 3, 3),
+            split_contextual_translation(
+                "x y, supercalifragilisticexpialidocious extraordinary",
+                "alpha bravo charlie delta",
+                "echo foxtrot golf hotel"
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn short_contextual_clauses_and_no_one_word_split() {
+        assert_eq!(
+            split_contextual_translation(
+                "karena hujan turun, kami pulang cepat",
+                "because it rained",
+                "we went home"
+            ),
+            Some(("karena hujan turun,".into(), "kami pulang cepat".into()))
+        );
+
+        // One-word target halves are rejected.
+        assert_eq!(
+            split_contextual_translation(
+                "karena, kami pulang lebih cepat",
+                "because it",
+                "we went home"
+            ),
             None
         );
         assert_eq!(
-            split_contextual_translation("a, b c d e f g h i j", 5, 5),
+            split_contextual_translation(
+                "karena hujan turun deras, pulang",
+                "because it rained",
+                "we left"
+            ),
             None
         );
+
+        // One-word source halves are rejected.
+        assert_eq!(
+            split_contextual_translation("karena hujan, kami pulang", "because", "we went home"),
+            None
+        );
+        assert_eq!(
+            split_contextual_translation("karena hujan, pulang cepat", "because it rained", "home"),
+            None
+        );
+    }
+
+    #[test]
+    fn long_contextual_clauses() {
+        let first =
+            "Because the production database server unexpectedly ran out of available disk space";
+        let second = "the engineering team quickly paused background workers and notified every affected customer service desk";
+        assert_eq!(first.split_whitespace().count(), 12);
+        assert_eq!(second.split_whitespace().count(), 14);
+
+        let left = "Karena server basis data produksi tiba-tiba kehabisan ruang penyimpanan yang tersedia malam ini,";
+        let right = "tim rekayasa segera menghentikan seluruh pekerja latar belakang lalu menghubungi setiap meja layanan pelanggan yang terdampak";
+        let combined = format!("{left} {right}");
+
+        assert_eq!(
+            split_contextual_translation(&combined, first, second),
+            Some((left.into(), right.into()))
+        );
+    }
+
+    #[test]
+    fn clauses_with_internal_punctuation_are_not_joined_or_split() {
+        assert!(has_internal_clause_punct("well, we arrived late"));
+        assert!(has_internal_clause_punct("first step; second step"));
+        assert!(has_internal_clause_punct("double comma,,"));
+        assert!(!has_internal_clause_punct("we checked the logs,"));
+        assert!(!has_internal_clause_punct("he said \"wait;\""));
+
+        assert!(!is_incomplete_clause(
+            "Because, honestly, the server crashed"
+        ));
+        assert!(!is_incomplete_clause("first step; then we stopped"));
+        assert!(!is_incomplete_clause("we checked the logs,,"));
+
+        assert_eq!(
+            split_contextual_translation(
+                "karena jujur servernya mati, kami langsung memuat ulang",
+                "Because, honestly, the server crashed",
+                "we reloaded it now"
+            ),
+            None
+        );
+        assert_eq!(
+            split_contextual_translation(
+                "karena servernya mati, kami segera memuat ulang",
+                "Because the server crashed",
+                "we reloaded, then verified"
+            ),
+            None
+        );
+        assert_eq!(
+            split_contextual_translation(
+                "karena servernya mati, kami segera memuat ulang",
+                "Because the server crashed",
+                "we reloaded; then verified"
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn conjunction_and_preposition_tails_do_not_trigger_contextual_join() {
+        for phrase in [
+            "We tested the service with",
+            "I went to the store and",
+            "Kami menguji layanan di",
+            "kami pergi ke pasar untuk",
+            "this is the file that",
+            "the packet arrived from",
+            "she looked at the door or",
+        ] {
+            assert!(
+                !is_incomplete_clause(phrase),
+                "expected dangling tail not to trigger join: {phrase:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn missing_or_multiple_commas_in_target_returns_none() {
+        let first = "Because the server crashed";
+        let second = "we restarted the service now";
+
+        // Missing comma/semicolon
+        assert_eq!(
+            split_contextual_translation(
+                "karena server mati kami menyalakan layanan sekarang",
+                first,
+                second
+            ),
+            None
+        );
+
+        // Two or more commas
+        assert_eq!(
+            split_contextual_translation(
+                "karena server mati, kami segera, menyalakan layanan sekarang",
+                first,
+                second
+            ),
+            None
+        );
+
+        // Truncated output (len_ratio < 0.40)
+        assert_eq!(
+            split_contextual_translation("mati, ya", first, second),
+            None
+        );
+
+        // Overlong output (len_ratio > 2.50)
+        let bloated = format!(
+            "karena {} mati, kami {} layanan",
+            "sangat ".repeat(12),
+            "menyalakan ".repeat(12)
+        );
+        assert_eq!(split_contextual_translation(&bloated, first, second), None);
     }
 }

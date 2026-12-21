@@ -6,8 +6,9 @@ use santhra_transcript::{Captions, Storage, TranslationStatus};
 
 use super::{
     LanguagePair, PARTIAL_DEBOUNCE_MS, PARTIAL_MAX_WORDS, TRANSLATION_CHUNK_WORDS, TranslationJob,
-    TranslationMetricsSnapshot, TranslationQueue, TranslationUpdate, is_incomplete_clause,
-    join_incomplete_clause, normalize_translation, split_contextual_translation,
+    TranslationMetricsSnapshot, TranslationQueue, TranslationUpdate, has_internal_clause_punct,
+    is_incomplete_clause, join_incomplete_clause, normalize_translation,
+    split_contextual_translation,
 };
 
 pub const PARTIAL_DEBOUNCE_MAX_MS: u64 = 800;
@@ -29,8 +30,7 @@ struct IncompleteClause {
 
 struct ContextJoin {
     parent_id: u64,
-    parent_words: usize,
-    child_words: usize,
+    parent_source: String,
 }
 
 struct PendingFinal {
@@ -157,6 +157,7 @@ impl TranslationCoordinator {
             p.at.elapsed() <= CONTEXT_WINDOW
                 && p.words + child_words <= TRANSLATION_CHUNK_WORDS
                 && !text.trim().is_empty()
+                && !has_internal_clause_punct(text)
         });
 
         let (submit_text, context) = match parent {
@@ -164,8 +165,7 @@ impl TranslationCoordinator {
                 join_incomplete_clause(&p.text, text),
                 Some(ContextJoin {
                     parent_id: p.caption_id,
-                    parent_words: p.words,
-                    child_words,
+                    parent_source: p.text,
                 }),
             ),
             None => (text.to_owned(), None),
@@ -206,8 +206,8 @@ impl TranslationCoordinator {
                         if let Some(ctx) = pending.context {
                             if let Some((parent_tr, child_tr)) = split_contextual_translation(
                                 &normalized,
-                                ctx.parent_words,
-                                ctx.child_words,
+                                &ctx.parent_source,
+                                &pending.raw_source,
                             ) {
                                 // Drop any still-pending standalone parent job so it cannot overwrite the refined text.
                                 self.pending_finals.remove(&ctx.parent_id);
@@ -1632,5 +1632,223 @@ mod tests {
         let metrics = coord.metrics();
         assert_eq!(metrics.dropped_finals, 0);
         assert_eq!(metrics.failed_finals, 0);
+    }
+
+    #[test]
+    fn out_of_order_parent_completion_does_not_overwrite_contextual_refinement() {
+        let (_tmp, storage) = TempDb::open();
+        let session = storage
+            .create_session("ooo-ctx", "mock-asr", "default", Some("en".into()))
+            .unwrap();
+        let (queue, updates_tx, jobs_rx) = TranslationQueue::test_channel();
+        let mut coord = TranslationCoordinator::new(queue, pair(), false);
+        let mut captions = captions();
+        let mut segment_ids = HashMap::new();
+
+        let (id1, seg1) = add_final(&mut captions, "Because the server crashed", 0, 1000);
+        let db1 = storage.append_final(session.id, &seg1).unwrap();
+        segment_ids.insert(id1, db1);
+        coord.on_final(id1, &seg1.text, &mut captions, Some(&storage), Some(db1));
+        assert!(matches!(
+            jobs_rx.try_recv(),
+            Ok(TranslationJob::Final { segment_id, text, .. })
+                if segment_id == id1 as i64 && text == "Because the server crashed"
+        ));
+
+        let (id2, seg2) = add_final(&mut captions, "we restarted the service.", 1000, 2000);
+        let db2 = storage.append_final(session.id, &seg2).unwrap();
+        segment_ids.insert(id2, db2);
+        coord.on_final(id2, &seg2.text, &mut captions, Some(&storage), Some(db2));
+        assert!(matches!(
+            jobs_rx.try_recv(),
+            Ok(TranslationJob::Final { segment_id, text, .. })
+                if segment_id == id2 as i64
+                    && text == "Because the server crashed, we restarted the service."
+        ));
+
+        // Contextual S2 arrives BEFORE standalone S1.
+        updates_tx
+            .send(TranslationUpdate::Final {
+                segment_id: id2 as i64,
+                result: result(
+                    id2 as i64,
+                    "Karena servernya mati, kami menyalakan layanan.",
+                ),
+            })
+            .unwrap();
+        assert!(coord.drain(&mut captions, Some(&storage), &segment_ids));
+
+        // Late standalone S1 arrives after refinement.
+        updates_tx
+            .send(TranslationUpdate::Final {
+                segment_id: id1 as i64,
+                result: result(id1 as i64, "karena server rusak"),
+            })
+            .unwrap();
+        assert!(!coord.drain(&mut captions, Some(&storage), &segment_ids));
+        assert_eq!(coord.pending_finals(), 0);
+
+        let finals = captions.snapshot().finals;
+        assert_eq!(finals[0].id, id1);
+        assert_eq!(
+            finals[0].translated_text.as_deref(),
+            Some("Karena servernya mati,")
+        );
+        assert_eq!(finals[0].translation_status, TranslationStatus::Completed);
+        assert_eq!(finals[1].id, id2);
+        assert_eq!(
+            finals[1].translated_text.as_deref(),
+            Some("kami menyalakan layanan.")
+        );
+        assert_eq!(finals[1].translation_status, TranslationStatus::Completed);
+
+        let rows = storage.segments(session.id).unwrap();
+        assert_eq!(
+            rows[0].translated_text.as_deref(),
+            Some("Karena servernya mati,")
+        );
+        assert_eq!(
+            rows[1].translated_text.as_deref(),
+            Some("kami menyalakan layanan.")
+        );
+    }
+
+    #[test]
+    fn concurrent_finals_cache_hits_previews_and_sqlite_preserve_exact_ordering() {
+        let (_tmp, storage) = TempDb::open();
+        let session = storage
+            .create_session("ordering", "mock-asr", "default", Some("en".into()))
+            .unwrap();
+        let (queue, updates_tx, jobs_rx) = TranslationQueue::test_channel();
+        let mut coord = TranslationCoordinator::new(queue, pair(), true);
+        let mut captions = Captions::new(CaptionConfig {
+            max_lines: 16,
+            show_partial: true,
+        });
+        let mut segment_ids = HashMap::new();
+
+        // Dispatch a partial preview that will arrive late after finals complete.
+        captions.set_partial("stale preview phrase");
+        coord.on_partial("stale preview phrase");
+        let stale_token = match jobs_rx.try_recv().unwrap() {
+            TranslationJob::Partial { token, .. } => token,
+            other => panic!("expected partial job, got {other:?}"),
+        };
+
+        // Prime cache with segment 0.
+        let (id0, seg0) = add_final(&mut captions, "System is ready.", 0, 500);
+        let db0 = storage.append_final(session.id, &seg0).unwrap();
+        segment_ids.insert(id0, db0);
+        coord.on_final(id0, &seg0.text, &mut captions, Some(&storage), Some(db0));
+        assert!(matches!(
+            jobs_rx.try_recv(),
+            Ok(TranslationJob::Final { segment_id, .. }) if segment_id == id0 as i64
+        ));
+        updates_tx
+            .send(TranslationUpdate::Final {
+                segment_id: id0 as i64,
+                result: result(id0 as i64, "Sistem siap."),
+            })
+            .unwrap();
+        assert!(coord.drain(&mut captions, Some(&storage), &segment_ids));
+
+        // Enqueue 5 concurrent finals, with segment 3 hitting the cache for "System is ready.".
+        let (id1, seg1) = add_final(&mut captions, "First update.", 500, 1000);
+        let (id2, seg2) = add_final(&mut captions, "Second update.", 1000, 1500);
+        let (id3, seg3) = add_final(&mut captions, "System is ready.", 1500, 2000);
+        let (id4, seg4) = add_final(&mut captions, "Fourth update.", 2000, 2500);
+        let (id5, seg5) = add_final(&mut captions, "Fifth update.", 2500, 3000);
+
+        for (id, seg) in [
+            (id1, &seg1),
+            (id2, &seg2),
+            (id3, &seg3),
+            (id4, &seg4),
+            (id5, &seg5),
+        ] {
+            let db_id = storage.append_final(session.id, seg).unwrap();
+            segment_ids.insert(id, db_id);
+            coord.on_final(id, &seg.text, &mut captions, Some(&storage), Some(db_id));
+        }
+
+        // Complete the 4 queued finals in scrambled/reverse order interleaved with the stale preview.
+        for (id, tr) in [
+            (id4, "Pembaruan keempat."),
+            (id2, "Pembaruan kedua."),
+            (id5, "Pembaruan kelima."),
+            (id1, "Pembaruan pertama."),
+        ] {
+            updates_tx
+                .send(TranslationUpdate::Final {
+                    segment_id: id as i64,
+                    result: result(id as i64, tr),
+                })
+                .unwrap();
+        }
+        updates_tx
+            .send(TranslationUpdate::Partial {
+                token: stale_token,
+                source: "stale preview phrase".into(),
+                result: result(stale_token as i64, "pratinjau basi"),
+            })
+            .unwrap();
+
+        assert!(coord.drain(&mut captions, Some(&storage), &segment_ids));
+        assert_eq!(coord.pending_finals(), 0);
+
+        let expected = [
+            (id0, "Sistem siap."),
+            (id1, "Pembaruan pertama."),
+            (id2, "Pembaruan kedua."),
+            (id3, "Sistem siap."),
+            (id4, "Pembaruan keempat."),
+            (id5, "Pembaruan kelima."),
+        ];
+
+        let snap = captions.snapshot();
+        assert_eq!(snap.partial_translation, None);
+        assert_eq!(snap.finals.len(), expected.len());
+        for (line, (id, tr)) in snap.finals.iter().zip(expected.iter()) {
+            assert_eq!(line.id, *id);
+            assert_eq!(line.translation_status, TranslationStatus::Completed);
+            assert_eq!(line.translated_text.as_deref(), Some(*tr));
+        }
+
+        let rows = storage.segments(session.id).unwrap();
+        assert_eq!(rows.len(), expected.len());
+        for (row, (_, tr)) in rows.iter().zip(expected.iter()) {
+            assert_eq!(row.translated_text.as_deref(), Some(*tr));
+        }
+    }
+
+    #[test]
+    fn contextual_join_skipped_when_child_has_internal_comma() {
+        let (queue, _updates_tx, jobs_rx) = TranslationQueue::test_channel();
+        let mut coord = TranslationCoordinator::new(queue, pair(), false);
+        let mut captions = captions();
+
+        let (id1, seg1) = add_final(&mut captions, "Because the server crashed", 0, 1000);
+        coord.on_final(id1, &seg1.text, &mut captions, None, None);
+        match jobs_rx.try_recv().unwrap() {
+            TranslationJob::Final {
+                segment_id, text, ..
+            } => {
+                assert_eq!(segment_id, id1 as i64);
+                assert_eq!(text, "Because the server crashed");
+            }
+            other => panic!("expected standalone parent job, got {other:?}"),
+        }
+
+        let (id2, seg2) = add_final(&mut captions, "we paused, then restarted.", 1000, 2000);
+        coord.on_final(id2, &seg2.text, &mut captions, None, None);
+        match jobs_rx.try_recv().unwrap() {
+            TranslationJob::Final {
+                segment_id, text, ..
+            } => {
+                assert_eq!(segment_id, id2 as i64);
+                assert_eq!(text, "we paused, then restarted.");
+            }
+            other => panic!("expected standalone child job, got {other:?}"),
+        }
     }
 }
