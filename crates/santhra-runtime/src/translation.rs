@@ -1,5 +1,6 @@
 #[cfg(target_os = "android")]
 pub mod ct2;
+pub mod segmenter;
 pub mod sidecar;
 
 use std::fmt;
@@ -9,6 +10,10 @@ use std::thread::{self, JoinHandle};
 
 #[cfg(target_os = "android")]
 pub use ct2::Ct2Provider;
+pub use segmenter::{
+    TRANSLATION_CHUNK_WORDS, normalize_source_for_mt, normalize_translation,
+    segment_for_translation, split_for_translation,
+};
 pub use sidecar::SidecarProvider;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -118,56 +123,6 @@ pub trait TranslationProvider {
 pub const TRANSLATION_QUEUE_CAPACITY: usize = 16;
 pub const PARTIAL_DEBOUNCE_MS: u64 = 500;
 pub const PARTIAL_MAX_WORDS: usize = 20;
-
-pub const TRANSLATION_CHUNK_WORDS: usize = 20;
-
-pub fn normalize_source_for_mt(text: &str) -> String {
-    let letters: Vec<char> = text.chars().filter(|ch| ch.is_alphabetic()).collect();
-    if !letters.is_empty()
-        && letters.iter().filter(|ch| ch.is_uppercase()).count() * 10 >= letters.len() * 6
-    {
-        return text.to_lowercase();
-    }
-    text.to_owned()
-}
-
-pub fn split_for_translation(text: &str, max_words: usize) -> Vec<String> {
-    let words: Vec<&str> = text.split_whitespace().collect();
-    if words.len() <= max_words {
-        let trimmed = text.trim();
-        return if trimmed.is_empty() {
-            Vec::new()
-        } else {
-            vec![trimmed.to_owned()]
-        };
-    }
-    words
-        .chunks(max_words)
-        .map(|chunk| chunk.join(" "))
-        .collect()
-}
-
-pub fn normalize_translation(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut pending_space = false;
-    let mut previous: Option<char> = None;
-    for ch in text.chars() {
-        if ch.is_whitespace() {
-            pending_space = !out.is_empty();
-            continue;
-        }
-        if previous == Some(ch) && ch != '.' && matches!(ch, ',' | ';' | '!' | '?' | ':') {
-            continue;
-        }
-        if pending_space {
-            out.push(' ');
-            pending_space = false;
-        }
-        out.push(ch);
-        previous = Some(ch);
-    }
-    out
-}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum TranslationJob {
