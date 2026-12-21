@@ -761,7 +761,11 @@ def main() -> int:
         if "JA → EN → ID" not in pivot_text:
             raise AssertionError(f"Expected 'JA → EN → ID' in translation-pivot-note, got {pivot_text!r}")
         ok(f"Pivot note verified (language={chosen_ja!r}, target={chosen_id!r}): {pivot_text}")
+        client.wheel(900.0, 500.0, dx=0.0, dy=-260.0)
+        time.sleep(0.25)
         snap("01-recognition-pivot-note.png")
+        client.wheel(900.0, 500.0, dx=0.0, dy=260.0)
+        time.sleep(0.25)
         summary["steps"].append("verify_pivot_note")
 
         step("Step 5: Configure English → Indonesian live translation")
@@ -905,15 +909,14 @@ def main() -> int:
             raise AssertionError(
                 f"Expected source text {cap_src!r} in history view, got {hist_text[:400]!r}"
             )
-        if cap_tr.lower() in hist_text.lower():
-            ok(f"History view opened {session_key} with both source and translated text")
-        else:
-            warn(
-                f"History view opened {session_key} with source text, but translated text "
-                f"{cap_tr!r} is not rendered by history_view.rs (verified in SQLite below)"
+        if cap_tr.lower() not in hist_text.lower():
+            raise AssertionError(
+                f"Expected translated text {cap_tr!r} in history view ({session_key}), "
+                f"got {hist_text[:400]!r}"
             )
+        ok(f"History view opened {session_key} with both source and translated text")
         snap("06-history-session.png")
-        summary["history_shows_translation"] = cap_tr.lower() in hist_text.lower()
+        summary["history_shows_translation"] = True
         summary["steps"].append("history_verify")
 
         step("Step 13: Run a11y.audit on main window")

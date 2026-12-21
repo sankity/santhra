@@ -835,27 +835,42 @@ pub(crate) fn recognition_body(
         );
 
     if settings.experimental_translation {
+        let model_header = match (same_language, active_pair, active_route) {
+            (
+                false,
+                Some((src, tgt)),
+                Some(santhra_models::TranslationRoute::Pivot { first, second }),
+            ) => row().w_full().min_w(0.0).center_y().child(
+                text(format!(
+                    "{}→en→{} · {} MB · 2 models",
+                    src,
+                    tgt,
+                    (first.total_bytes() + second.total_bytes()) / 1_000_000,
+                ))
+                .font(kit.ty.small)
+                .color(kit.c.text_muted),
+            ),
+            _ => row()
+                .w_full()
+                .min_w(0.0)
+                .center_y()
+                .justify_between()
+                .child(
+                    text(format!(
+                        "{}→{} · {} MB · {}",
+                        translation_entry.translation_source.unwrap_or("?"),
+                        translation_entry.translation_target.unwrap_or("?"),
+                        translation_entry.total_bytes() / 1_000_000,
+                        translation_entry.license,
+                    ))
+                    .font(kit.ty.small)
+                    .color(kit.c.text_muted),
+                )
+                .child(translation_actions),
+        };
         exp_inner = exp_inner
             .child(Divider::horizontal().build(kit))
-            .child(
-                row()
-                    .w_full()
-                    .min_w(0.0)
-                    .center_y()
-                    .justify_between()
-                    .child(
-                        text(format!(
-                            "{}→{} · {} MB · {}",
-                            translation_entry.translation_source.unwrap_or("?"),
-                            translation_entry.translation_target.unwrap_or("?"),
-                            translation_entry.total_bytes() / 1_000_000,
-                            translation_entry.license,
-                        ))
-                        .font(kit.ty.small)
-                        .color(kit.c.text_muted),
-                    )
-                    .child(translation_actions),
-            )
+            .child(model_header)
             .child(
                 Field::new()
                     .label(crate::i18n::t!("model"))
@@ -958,13 +973,15 @@ pub(crate) fn recognition_body(
                     set_partial_translation_enabled(s, !current);
                 },
                 kit,
-            ))
-            .child(
+            ));
+        if !active_route.is_some_and(|route| route.is_pivot()) {
+            exp_inner = exp_inner.child(
                 text(translation_status)
                     .wrap()
                     .font(kit.ty.small)
                     .color(kit.c.text_muted),
             );
+        }
         if let Some((ratio, _, _)) = translation_download {
             exp_inner = exp_inner.child(
                 Progress::new(ratio)

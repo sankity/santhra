@@ -320,7 +320,7 @@ fn captions_live_translation_mode_switch_and_unavailable_banner() {
 #[test]
 fn history_session_opens_and_displays_translated_segments() {
     let _guard = reset_shared_for_test();
-    let session_id = app::with_history(|db| {
+    let (session_id, seg1, seg2) = app::with_history(|db| {
         let session = db.create_session(
             "Headless sync",
             "zipformer-en-20m",
@@ -349,7 +349,7 @@ fn history_session_opens_and_displays_translated_segments() {
             },
         )?;
         db.set_segment_translation(seg2, "Baris terjemahan kedua.")?;
-        Ok(session.id)
+        Ok((session.id, seg1, seg2))
     })
     .expect("seed temp history db");
 
@@ -369,6 +369,8 @@ fn history_session_opens_and_displays_translated_segments() {
     assert!(rt.state.history.open.is_some());
     assert!(rt.find("history-transcript").is_some());
     assert!(rt.find("history-segments").is_some());
+    assert!(rt.find(&format!("hist-tr-{seg1}")).is_some());
+    assert!(rt.find(&format!("hist-tr-{seg2}")).is_some());
 }
 
 #[test]

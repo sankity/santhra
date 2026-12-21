@@ -1389,21 +1389,21 @@ fn transcript_body(s: &State, kit: &Kit, overlays: &mut Vec<El>, narrow: bool) -
                         icon(&glyphs::STAR_FILLED, 13.0).color(theme::warn_accent(dark)),
                     )
                     .variant(IconButtonVariant::Ghost)
-                    .control_size(ControlSize::Small)
+                    .control_size(ControlSize::Regular)
                     .label("Remove bookmark")
                     .on_press(move |s: &mut State| toggle_bookmark(s, id))
                     .build(kit)
                 } else {
                     IconButton::new(&glyphs::STAR)
                         .variant(IconButtonVariant::GhostMuted)
-                        .control_size(ControlSize::Small)
+                        .control_size(ControlSize::Regular)
                         .label("Bookmark")
                         .on_press(move |s: &mut State| toggle_bookmark(s, id))
                         .build(kit)
                 };
                 let edit_button = IconButton::new(&icons::PENCIL)
                     .variant(IconButtonVariant::GhostMuted)
-                    .control_size(ControlSize::Small)
+                    .control_size(ControlSize::Regular)
                     .label("Edit segment text")
                     .on_press(move |s: &mut State| {
                         if let Some(text) = s
@@ -1419,7 +1419,7 @@ fn transcript_body(s: &State, kit: &Kit, overlays: &mut Vec<El>, narrow: bool) -
                     .build(kit);
                 let copy_button = IconButton::new(&glyphs::COPY)
                     .variant(IconButtonVariant::GhostMuted)
-                    .control_size(ControlSize::Small)
+                    .control_size(ControlSize::Regular)
                     .label("Copy segment text")
                     .on_press(move |s: &mut State, tx: &mut Tx| {
                         if let Some(text) = s
@@ -1453,6 +1453,30 @@ fn transcript_body(s: &State, kit: &Kit, overlays: &mut Vec<El>, narrow: bool) -
                                     &mut s.history.editing.as_mut().expect("editing").1
                                 })
                                 .build(kit),
+                        )
+                } else if let Some(translated) = seg
+                    .translated_text
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                {
+                    col()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .gap(4.0)
+                        .child(
+                            text(seg.source_text.clone())
+                                .wrap_anywhere()
+                                .font(kit.ty.body)
+                                .color(kit.c.text_base),
+                        )
+                        .child(
+                            text(translated.to_owned())
+                                .wrap_anywhere()
+                                .font(kit.ty.body)
+                                .color(kit.c.text_muted)
+                                .key(format!("hist-tr-{id}")),
                         )
                 } else {
                     text(seg.source_text.clone())
