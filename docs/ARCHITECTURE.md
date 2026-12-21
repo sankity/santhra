@@ -80,10 +80,13 @@ All platforms implement the `AudioBackend` trait returning normalized 16 kHz mon
 - **Export (`export.rs`)**: Pure, I/O-free renderers for TXT, Markdown, JSON, SRT, and WebVTT.
 
 ### Translation (`santhra-runtime::translation`)
-- Defined behind the `TranslationProvider` trait so backends can be swapped independently of the session pipeline.
-- On Linux and Windows, `SidecarProvider` spawns `santhra-translate` (with `CREATE_NO_WINDOW` on Windows) over JSONL stdin/stdout to keep CTranslate2's C++ runtime isolated from ONNX Runtime.
-- On Android, `Ct2Provider` links CTranslate2 statically (`ruy` backend) in-process.
-- Long unpunctuated ASR lines are chunked (~20 words), mostly-uppercase ASR text is lowercased for the translator, and committed final segments always preempt partial previews.
+- **Shared pipeline**: Lives in `segmenter.rs`, `coordinator.rs`, `scheduler.rs`, `sidecar.rs`, and `ct2.rs` so Linux, Windows, Android, and the CLI share identical logic behind the `TranslationProvider` trait.
+- **Segmentation (`segmenter.rs`)**: Sentence- and clause-aware chunking (`TRANSLATION_CHUNK_WORDS = 28`) preserves abbreviations, decimals, and version numbers, uses clause punctuation and EN/ID conjunction fallbacks without orphan tails, normalizes source text in an acronym-safe way, and exposes cross-segment incomplete-clause helpers.
+- **Coordination (`coordinator.rs`)**: `TranslationCoordinator` separates preview and final lifecycles with monotonic partial token/generation invalidation so stale previews never overwrite finalized captions, plus adaptive partial debounce (500–800 ms), normalized partial deduplication, a bounded 64-entry final cache, SQLite persistence for promoted previews and cache hits, and cross-segment incomplete-clause grouping with safe standalone fallback.
+- **Scheduling & decoding (`scheduler.rs`)**: Bounded priority `TranslationQueue` (16-slot jobs, 64-slot updates) with non-blocking shutdown, dynamic batching for finals (`max_batch_size = 4`, `max_batch_wait_ms = 50`), separate decode profiles (greedy `beam_size = 1` for previews; `beam_size = 2`, `no_repeat_ngram_size = 3`, `repetition_penalty = 1.05` for finals), and atomic `TranslationMetricsSnapshot` counters.
+- **Providers & recovery**: `SidecarProvider` (Linux/Windows) spawns `santhra-translate` (with `CREATE_NO_WINDOW` on Windows) over a backward-compatible batched JSONL protocol (`texts: [...]`) to isolate CTranslate2 from ONNX Runtime, with bounded auto-restart recovery (`MAX_SIDECAR_RESTARTS = 2`). `Ct2Provider` (Android) links CTranslate2 statically (`ruy` backend) in-process with matching batched inference.
+- **CPU profiles**: `TranslationResourceProfile` (`Low`, `Balanced`, `Performance`) coordinates CTranslate2 CPU threads (`--threads` / `num_threads_per_replica`) with ASR presets across both providers.
+- **Auto-resolution**: CLI (`santhra-cli transcribe --translate`) and live sessions automatically resolve installed translation models after language detection.
 
 ### UI & Floating Overlays
 - **Desktop (`apps/desktop`)**: Built with Rune (`WindowSpec::from_app`), supporting tray minimize-on-close, global shortcuts, native file save dialogs, notifications with 30 s cooldown deduplication, and EN/ID localization via `rune-i18n`. The floating overlay uses `rune::Overlay` (full-display transparent Wayland layer-shell surface with input regions so dragging and resizing stay exact, or X11 override-redirect).
