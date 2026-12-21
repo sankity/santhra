@@ -2,6 +2,8 @@
 
 mod app;
 mod captions_view;
+#[cfg(test)]
+mod headless_tests;
 mod history_view;
 mod i18n;
 mod notify;
