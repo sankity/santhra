@@ -166,6 +166,13 @@ impl Captions {
         }
     }
 
+    pub fn clear_translation(&mut self, id: u64, status: TranslationStatus) {
+        if let Some(line) = self.finals.iter_mut().find(|line| line.id == id) {
+            line.translated_text = None;
+            line.translation_status = status;
+        }
+    }
+
     pub fn set_translation_status(&mut self, id: u64, status: TranslationStatus) {
         if let Some(line) = self.finals.iter_mut().find(|line| line.id == id) {
             line.translation_status = status;

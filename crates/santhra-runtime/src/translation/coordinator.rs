@@ -46,6 +46,7 @@ pub struct TranslationCoordinator {
     last_partial_sent: Option<(Instant, String)>,
     last_partial_latency_ms: u64,
     deferred_partial: Option<String>,
+    last_preview: Option<(String, String)>,
     pending_finals: HashMap<u64, PendingFinal>,
     final_cache: VecDeque<(String, String)>,
     last_incomplete: Option<IncompleteClause>,
@@ -64,6 +65,7 @@ impl TranslationCoordinator {
             last_partial_sent: None,
             last_partial_latency_ms: 0,
             deferred_partial: None,
+            last_preview: None,
             pending_finals: HashMap::new(),
             final_cache: VecDeque::new(),
             last_incomplete: None,
@@ -101,12 +103,18 @@ impl TranslationCoordinator {
         storage: Option<&Storage>,
         db_id: Option<i64>,
     ) {
+        let cache_key = final_cache_key(&self.pair, text);
+        // Capture verified preview before invalidate_partial() clears last_preview.
+        let promoted = self
+            .last_preview
+            .take()
+            .filter(|(fp, _)| fp == &cache_key)
+            .map(|(_, tr)| tr);
         // Invalidate in-flight previews so they cannot resurrect a ghost caption after finalization.
         self.invalidate_partial();
-        let cache_key = final_cache_key(&self.pair, text);
         let child_words = text.split_whitespace().count();
 
-        if let Some(preview) = captions.translation_for(caption_id) {
+        if let Some(preview) = promoted {
             captions.set_translation(caption_id, preview.clone(), TranslationStatus::Completed);
             self.cache_insert(cache_key, preview.clone());
             persist_translation(storage, db_id, &preview);
@@ -114,14 +122,18 @@ impl TranslationCoordinator {
             return;
         }
 
+        if self.pending_finals.contains_key(&caption_id) {
+            return;
+        }
+
+        if captions.translation_for(caption_id).is_some() {
+            captions.clear_translation(caption_id, TranslationStatus::Pending);
+        }
+
         if let Some(cached) = self.cache_lookup(&cache_key) {
             captions.set_translation(caption_id, cached.clone(), TranslationStatus::Completed);
             persist_translation(storage, db_id, &cached);
             self.update_last_incomplete(caption_id, text, child_words);
-            return;
-        }
-
-        if self.pending_finals.contains_key(&caption_id) {
             return;
         }
 
@@ -243,11 +255,7 @@ impl TranslationCoordinator {
                                         );
                                     }
                                     Err(_) => {
-                                        captions.set_translation(
-                                            id,
-                                            String::new(),
-                                            TranslationStatus::Failed,
-                                        );
+                                        captions.clear_translation(id, TranslationStatus::Failed);
                                         changed = true;
                                     }
                                 }
@@ -282,8 +290,12 @@ impl TranslationCoordinator {
                     if token >= self.min_valid_partial_token
                         && token == self.next_partial_token
                         && !captions.partial().is_empty()
+                        && partial_dedup_key(&source) == partial_dedup_key(captions.partial())
                     {
-                        captions.set_preview(source, normalize_translation(&result.text));
+                        let normalized = normalize_translation(&result.text);
+                        self.last_preview =
+                            Some((final_cache_key(&self.pair, &source), normalized.clone()));
+                        captions.set_preview(source, normalized);
                         changed = true;
                     }
                 }
@@ -293,7 +305,7 @@ impl TranslationCoordinator {
                 } => {
                     let id = id as u64;
                     if self.pending_finals.remove(&id).is_some() {
-                        captions.set_translation(id, String::new(), TranslationStatus::Failed);
+                        captions.clear_translation(id, TranslationStatus::Failed);
                         changed = true;
                     }
                 }
@@ -326,6 +338,7 @@ impl TranslationCoordinator {
         self.in_flight_partial = None;
         self.deferred_partial = None;
         self.last_partial_sent = None;
+        self.last_preview = None;
     }
 
     fn maybe_dispatch_partial(&mut self) {
@@ -629,12 +642,25 @@ mod tests {
         let session = storage
             .create_session("test", "mock-asr", "default", Some("en".into()))
             .unwrap();
-        let (queue, _updates_tx, jobs_rx) = TranslationQueue::test_channel();
+        let (queue, updates_tx, jobs_rx) = TranslationQueue::test_channel();
         let mut coord = TranslationCoordinator::new(queue, pair(), true);
         let mut captions = captions();
 
         captions.set_partial("good morning");
-        captions.set_preview("good morning".into(), "selamat pagi".into());
+        coord.on_partial("good morning");
+        let token = match jobs_rx.try_recv().unwrap() {
+            TranslationJob::Partial { token, .. } => token,
+            other => panic!("expected partial job, got {other:?}"),
+        };
+        updates_tx
+            .send(TranslationUpdate::Partial {
+                token,
+                source: "good morning".into(),
+                result: result(token as i64, "selamat pagi"),
+            })
+            .unwrap();
+        assert!(coord.drain(&mut captions, Some(&storage), &HashMap::new()));
+
         let (id, seg) = add_final(&mut captions, "good morning", 0, 1200);
         let db_id = storage.append_final(session.id, &seg).unwrap();
 
@@ -651,6 +677,161 @@ mod tests {
         );
         let rows = storage.segments(session.id).unwrap();
         assert_eq!(rows[0].translated_text.as_deref(), Some("selamat pagi"));
+    }
+
+    #[test]
+    fn matching_preview_is_promoted_and_persisted() {
+        let (_tmp, storage) = TempDb::open();
+        let session = storage
+            .create_session("match-preview", "mock-asr", "default", Some("en".into()))
+            .unwrap();
+        let (queue, updates_tx, jobs_rx) = TranslationQueue::test_channel();
+        let mut coord = TranslationCoordinator::new(queue, pair(), true);
+        let mut captions = captions();
+
+        captions.set_partial("Good morning");
+        coord.on_partial("Good morning");
+        let token = match jobs_rx.try_recv().unwrap() {
+            TranslationJob::Partial { token, .. } => token,
+            other => panic!("expected partial job, got {other:?}"),
+        };
+        updates_tx
+            .send(TranslationUpdate::Partial {
+                token,
+                source: "Good morning".into(),
+                result: result(token as i64, "  selamat   pagi "),
+            })
+            .unwrap();
+        assert!(coord.drain(&mut captions, Some(&storage), &HashMap::new()));
+
+        // Same normalized source fingerprint (pair + collapse_lower).
+        let (id, seg) = add_final(&mut captions, "good   morning", 0, 1200);
+        let db_id = storage.append_final(session.id, &seg).unwrap();
+        coord.on_final(id, &seg.text, &mut captions, Some(&storage), Some(db_id));
+
+        assert!(
+            jobs_rx.try_recv().is_err(),
+            "must promote without resubmitting"
+        );
+        assert_eq!(coord.pending_finals(), 0);
+        let line = &captions.snapshot().finals[0];
+        assert_eq!(line.translated_text.as_deref(), Some("selamat pagi"));
+        assert_eq!(line.translation_status, TranslationStatus::Completed);
+        let rows = storage.segments(session.id).unwrap();
+        assert_eq!(rows[0].translated_text.as_deref(), Some("selamat pagi"));
+    }
+
+    #[test]
+    fn mismatching_preview_is_not_promoted_and_triggers_final_translation() {
+        let (queue, updates_tx, jobs_rx) = TranslationQueue::test_channel();
+        let mut coord = TranslationCoordinator::new(queue, pair(), true);
+        let mut captions = captions();
+
+        captions.set_partial("hello");
+        coord.on_partial("hello");
+        let token = match jobs_rx.try_recv().unwrap() {
+            TranslationJob::Partial { token, .. } => token,
+            other => panic!("expected partial job, got {other:?}"),
+        };
+        updates_tx
+            .send(TranslationUpdate::Partial {
+                token,
+                source: "hello".into(),
+                result: result(token as i64, "halo"),
+            })
+            .unwrap();
+        assert!(coord.drain(&mut captions, None, &HashMap::new()));
+
+        // Even if captions carries a preview for the finalized text without a matching
+        // coordinator fingerprint, on_final must clear it and submit a real Final job.
+        captions.set_preview("hello world".into(), "halo salah".into());
+        let (id, seg) = add_final(&mut captions, "hello world", 0, 1000);
+        assert_eq!(captions.translation_for(id).as_deref(), Some("halo salah"));
+
+        coord.on_final(id, &seg.text, &mut captions, None, None);
+
+        let line = &captions.snapshot().finals[0];
+        assert_eq!(line.translated_text, None);
+        assert_eq!(line.translation_status, TranslationStatus::Pending);
+        match jobs_rx.try_recv().unwrap() {
+            TranslationJob::Final {
+                segment_id, text, ..
+            } => {
+                assert_eq!(segment_id, id as i64);
+                assert_eq!(text, "hello world");
+            }
+            other => panic!("expected final job, got {other:?}"),
+        }
+
+        updates_tx
+            .send(TranslationUpdate::Final {
+                segment_id: id as i64,
+                result: result(id as i64, "halo dunia"),
+            })
+            .unwrap();
+        assert!(coord.drain(&mut captions, None, &HashMap::new()));
+        let line = &captions.snapshot().finals[0];
+        assert_eq!(line.translated_text.as_deref(), Some("halo dunia"));
+        assert_eq!(line.translation_status, TranslationStatus::Completed);
+    }
+
+    #[test]
+    fn stale_partial_is_rejected_when_caption_partial_has_advanced() {
+        let (queue, updates_tx, jobs_rx) = TranslationQueue::test_channel();
+        let mut coord = TranslationCoordinator::new(queue, pair(), true);
+        let mut captions = captions();
+
+        captions.set_partial("hello");
+        coord.on_partial("hello");
+        let token1 = match jobs_rx.try_recv().unwrap() {
+            TranslationJob::Partial { token, .. } => token,
+            other => panic!("expected partial job, got {other:?}"),
+        };
+
+        // ASR advances while token1 is still in flight; new partial stays deferred.
+        captions.set_partial("hello world");
+        coord.on_partial("hello world");
+        assert!(jobs_rx.try_recv().is_err());
+
+        updates_tx
+            .send(TranslationUpdate::Partial {
+                token: token1,
+                source: "hello".into(),
+                result: result(token1 as i64, "halo"),
+            })
+            .unwrap();
+        assert!(!coord.drain(&mut captions, None, &HashMap::new()));
+        assert_eq!(captions.snapshot().partial_translation, None);
+        assert_eq!(coord.last_preview, None);
+        assert!(coord.in_flight_partial.is_none());
+    }
+
+    #[test]
+    fn failed_final_clears_translated_text_so_ui_falls_back_to_source() {
+        let (queue, updates_tx, jobs_rx) = TranslationQueue::test_channel();
+        let mut coord = TranslationCoordinator::new(queue, pair(), false);
+        let mut captions = captions();
+
+        let (id, seg) = add_final(&mut captions, "hello world", 0, 1000);
+        coord.on_final(id, &seg.text, &mut captions, None, None);
+        assert!(matches!(
+            jobs_rx.try_recv(),
+            Ok(TranslationJob::Final { .. })
+        ));
+        // Seed a prior translation to confirm failure explicitly clears it to None (not Some("")).
+        captions.set_translation(id, "stale".into(), TranslationStatus::Pending);
+
+        updates_tx
+            .send(TranslationUpdate::Failed {
+                segment_id: Some(id as i64),
+                message: "timeout".into(),
+            })
+            .unwrap();
+        assert!(coord.drain(&mut captions, None, &HashMap::new()));
+
+        let line = &captions.snapshot().finals[0];
+        assert_eq!(line.translated_text, None);
+        assert_eq!(line.translation_status, TranslationStatus::Failed);
     }
 
     #[test]
