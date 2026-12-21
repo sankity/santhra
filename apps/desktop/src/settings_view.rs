@@ -95,36 +95,35 @@ pub(crate) fn recognition_body(
         .unwrap_or_else(|| santhra_models::default_for(Language::English));
     let installed = shared.is_model_installed(target);
     let download = { shared.download.lock().unwrap().clone() };
-    let (badge, variant, status, progress) = match &download {
-        DownloadStatus::Running {
-            id, done, total, ..
-        } if id == target.id => {
-            let ratio = if *total == 0 {
-                0.0
-            } else {
-                *done as f32 / *total as f32
-            };
-            (
-                "DOWNLOADING",
-                BadgeVariant::Subtle,
-                if *total == 0 {
-                    crate::i18n::t!("downloading_open").into()
-                } else {
-                    crate::i18n::tf!(
-                        "download_percent",
-                        &[("percent", &((ratio * 100.0) as u32))]
-                    )
-                },
-                Some(ratio),
-            )
-        }
-        DownloadStatus::Done(id) if id == target.id => (
+    let target_view = model_download_view(&download, target.id);
+    let downloading_this = matches!(
+        target_view,
+        ModelDownloadView::Connecting | ModelDownloadView::Progress { .. }
+    );
+    let any_downloading = matches!(&download, DownloadStatus::Running { .. });
+    let (badge, variant, status, progress) = match &target_view {
+        ModelDownloadView::Connecting => (
+            "DOWNLOADING",
+            BadgeVariant::Subtle,
+            crate::i18n::t!("downloading_open").into(),
+            None,
+        ),
+        ModelDownloadView::Progress { ratio, .. } => (
+            "DOWNLOADING",
+            BadgeVariant::Subtle,
+            crate::i18n::tf!(
+                "download_percent",
+                &[("percent", &((ratio * 100.0) as u32))]
+            ),
+            Some(*ratio),
+        ),
+        ModelDownloadView::Failed(err) => ("ERROR", BadgeVariant::Neutral, (*err).to_owned(), None),
+        _ if matches!(&download, DownloadStatus::Done(id) if id == target.id) => (
             crate::i18n::t!("ready_upper"),
             BadgeVariant::Accent,
             crate::i18n::t!("download_verified").into(),
             None,
         ),
-        DownloadStatus::Failed(err) => ("ERROR", BadgeVariant::Neutral, err.clone(), None),
         _ if installed => (
             crate::i18n::t!("ready_upper"),
             BadgeVariant::Accent,
@@ -138,27 +137,10 @@ pub(crate) fn recognition_body(
             None,
         ),
     };
-    let progress_text = match &download {
-        DownloadStatus::Running {
-            id,
-            file,
-            done,
-            total,
-        } if id == target.id && *total > 0 => {
-            let suffix = if file.is_empty() {
-                String::new()
-            } else {
-                format!(" · {file}")
-            };
-            Some(crate::i18n::tf!(
-                "download_progress",
-                &[
-                    ("done", &format!("{:.1}", *done as f64 / 1_000_000.0)),
-                    ("total", &format!("{:.1}", *total as f64 / 1_000_000.0)),
-                    ("suffix", &suffix),
-                ],
-            ))
-        }
+    let progress_text = match &target_view {
+        ModelDownloadView::Progress {
+            file, done, total, ..
+        } => Some(download_progress_text(file, *done, *total)),
         _ => None,
     };
     let active_label = active
@@ -171,17 +153,18 @@ pub(crate) fn recognition_body(
     let too_heavy = santhra_models::fit(target, &device) == santhra_models::Fit::TooHeavy;
 
     let mut actions_vec = Vec::new();
-    if !installed {
+    if !installed && !downloading_this {
         actions_vec.push(
             Button::new(crate::i18n::t!("download"))
                 .icon(&icons::DOWNLOAD)
                 .variant(ButtonVariant::Contrast)
                 .control_size(ControlSize::Small)
+                .disabled(any_downloading)
                 .on_press(download_selected)
                 .build(kit),
         );
     }
-    if matches!(download, DownloadStatus::Running { .. }) {
+    if downloading_this {
         actions_vec.push(
             Button::new(crate::i18n::t!("cancel"))
                 .variant(ButtonVariant::Ghost)
@@ -263,11 +246,7 @@ pub(crate) fn recognition_body(
             .color(kit.c.text_muted),
         );
     }
-    let downloading_unknown = matches!(
-        &download,
-        DownloadStatus::Running { id, total: 0, .. } if id == target.id
-    );
-    if downloading_unknown {
+    if matches!(target_view, ModelDownloadView::Connecting) {
         summary_content = summary_content.child(
             Progress::new(None)
                 .label(crate::i18n::t!("downloading"))
@@ -520,15 +499,13 @@ pub(crate) fn recognition_body(
                 .font(kit.ty.small)
                 .color(kit.c.text_muted),
             )
-            .child(
-                Button::new(crate::i18n::tf!(
-                    "download_model_named",
-                    &[("model", &model.label)]
-                ))
-                .icon(&icons::DOWNLOAD)
-                .on_press(download_preset_model)
-                .build(kit),
-            );
+            .child(secondary_download_control(
+                &download,
+                model.id,
+                crate::i18n::tf!("download_model_named", &[("model", &model.label)]),
+                download_preset_model,
+                kit,
+            ));
     }
     if too_heavy {
         choose_content = choose_content.child(
@@ -589,12 +566,13 @@ pub(crate) fn recognition_body(
                         .description(crate::i18n::t!("lid_desc"))
                         .build(kit),
                 )
-                .child(
-                    Button::new(crate::i18n::t!("download_whisper_tiny"))
-                        .icon(&icons::DOWNLOAD)
-                        .on_press(download_lid)
-                        .build(kit),
-                ),
+                .child(secondary_download_control(
+                    &download,
+                    "whisper-tiny-multilingual",
+                    crate::i18n::t!("download_whisper_tiny"),
+                    download_lid,
+                    kit,
+                )),
         };
     }
     choose_content = choose_content
@@ -693,12 +671,13 @@ pub(crate) fn recognition_body(
                         .description(crate::i18n::t!("vad_needs_desc"))
                         .build(kit),
                 )
-                .child(
-                    Button::new(crate::i18n::t!("download_silero"))
-                        .icon(&icons::DOWNLOAD)
-                        .on_press(download_vad)
-                        .build(kit),
-                );
+                .child(secondary_download_control(
+                    &download,
+                    santhra_models::VAD_MODEL_ID,
+                    crate::i18n::t!("download_silero"),
+                    download_vad,
+                    kit,
+                ));
         }
     }
     let vad_card = theme::surface_card(
@@ -760,16 +739,16 @@ pub(crate) fn recognition_body(
     .on_choose(|s, id, _| set_target_language(s, id))
     .build(kit, overlays);
 
-    let translation_download = match &download {
-        DownloadStatus::Running {
-            id,
+    let translation_download = match model_download_view(&download, translation_entry.id) {
+        ModelDownloadView::Connecting => Some((None, None, String::new())),
+        ModelDownloadView::Progress {
+            ratio,
+            file,
             done,
             total,
-            file,
-        } if id == translation_entry.id => {
-            let ratio = (*total > 0).then(|| *done as f32 / *total as f32);
-            let percent = (*total > 0).then(|| done.saturating_mul(100) / total);
-            Some((ratio, percent, file.clone()))
+        } => {
+            let percent = (total > 0).then(|| done.saturating_mul(100) / total);
+            Some((Some(ratio), percent, file.to_owned()))
         }
         _ => None,
     };
@@ -779,6 +758,7 @@ pub(crate) fn recognition_body(
             Button::new(crate::i18n::t!("download"))
                 .icon(&icons::DOWNLOAD)
                 .control_size(ControlSize::Small)
+                .disabled(any_downloading)
                 .on_press(download_translation)
                 .build(kit),
         );
@@ -808,6 +788,16 @@ pub(crate) fn recognition_body(
         Some((_, None, _)) => crate::i18n::t!("downloading_open").into(),
         None if matches!(&download, DownloadStatus::Done(id) if id == translation_entry.id) => {
             crate::i18n::t!("download_verified").into()
+        }
+        None if matches!(
+            model_download_view(&download, translation_entry.id),
+            ModelDownloadView::Failed(_)
+        ) =>
+        {
+            match model_download_view(&download, translation_entry.id) {
+                ModelDownloadView::Failed(error) => error.to_owned(),
+                _ => unreachable!(),
+            }
         }
         None if translation_installed => crate::i18n::t!("installed_verified").into(),
         None => crate::i18n::t!("download_to_use_translation").into(),
@@ -2152,7 +2142,10 @@ fn uninstall_translation(s: &mut State) {
     let id = translation_model(s).id;
     let shared = Shared::get();
     if let Err(err) = santhra_models::uninstall_model(id) {
-        *shared.download.lock().unwrap() = DownloadStatus::Failed(format!("{err:#}"));
+        *shared.download.lock().unwrap() = DownloadStatus::Failed {
+            id: id.to_owned(),
+            error: format!("{err:#}"),
+        };
     }
     shared.invalidate_model_presence();
     shared.publish();
@@ -2410,5 +2403,213 @@ pub(crate) fn set_source(s: &mut State, name: Option<String>) {
     shared.save_settings();
     if s.session.is_some() {
         crate::app::restart_session(s);
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum ModelDownloadView<'a> {
+    Idle,
+    OtherRunning,
+    Connecting,
+    Progress {
+        ratio: f32,
+        file: &'a str,
+        done: u64,
+        total: u64,
+    },
+    Failed(&'a str),
+}
+
+fn model_download_view<'a>(download: &'a DownloadStatus, model_id: &str) -> ModelDownloadView<'a> {
+    match download {
+        DownloadStatus::Running {
+            id,
+            file,
+            done,
+            total,
+        } if id == model_id => {
+            if *total == 0 || (file.is_empty() && *done == 0) {
+                ModelDownloadView::Connecting
+            } else {
+                ModelDownloadView::Progress {
+                    ratio: (*done as f32 / *total as f32).clamp(0.0, 1.0),
+                    file,
+                    done: *done,
+                    total: *total,
+                }
+            }
+        }
+        DownloadStatus::Running { .. } => ModelDownloadView::OtherRunning,
+        DownloadStatus::Failed { id, error } if id == model_id => ModelDownloadView::Failed(error),
+        _ => ModelDownloadView::Idle,
+    }
+}
+
+fn download_progress_text(file: &str, done: u64, total: u64) -> String {
+    let suffix = if file.is_empty() {
+        String::new()
+    } else {
+        format!(" · {file}")
+    };
+    crate::i18n::tf!(
+        "download_progress",
+        &[
+            ("done", &format!("{:.1}", done as f64 / 1_000_000.0)),
+            ("total", &format!("{:.1}", total as f64 / 1_000_000.0)),
+            ("suffix", &suffix),
+        ],
+    )
+}
+
+fn secondary_download_control(
+    download: &DownloadStatus,
+    model_id: &str,
+    label: impl Into<String>,
+    on_press: fn(&mut State),
+    kit: &Kit,
+) -> El {
+    let (progress_bar, status_text) = match model_download_view(download, model_id) {
+        ModelDownloadView::Connecting => (
+            Progress::new(None)
+                .label(crate::i18n::t!("downloading"))
+                .build(kit),
+            crate::i18n::t!("downloading_open").into(),
+        ),
+        ModelDownloadView::Progress {
+            ratio,
+            file,
+            done,
+            total,
+        } => (
+            Progress::new(Some(ratio))
+                .label(crate::i18n::t!("downloading"))
+                .show_value()
+                .value_text(download_progress_text(file, done, total))
+                .build(kit),
+            crate::i18n::tf!(
+                "download_percent",
+                &[("percent", &((ratio * 100.0) as u32))]
+            ),
+        ),
+        ModelDownloadView::Failed(error) => {
+            return col()
+                .w_full()
+                .min_w(0.0)
+                .gap(6.0)
+                .child(
+                    text(error)
+                        .wrap()
+                        .font(kit.ty.small)
+                        .color(kit.c.text_muted),
+                )
+                .child(
+                    Button::new(label)
+                        .icon(&icons::DOWNLOAD)
+                        .on_press(on_press)
+                        .build(kit),
+                );
+        }
+        ModelDownloadView::OtherRunning => {
+            return Button::new(label)
+                .icon(&icons::DOWNLOAD)
+                .disabled(true)
+                .on_press(on_press)
+                .build(kit);
+        }
+        ModelDownloadView::Idle => {
+            return Button::new(label)
+                .icon(&icons::DOWNLOAD)
+                .on_press(on_press)
+                .build(kit);
+        }
+    };
+    col()
+        .w_full()
+        .min_w(0.0)
+        .gap(6.0)
+        .child(progress_bar)
+        .child(
+            row()
+                .w_full()
+                .min_w(0.0)
+                .gap(8.0)
+                .center_y()
+                .justify_between()
+                .child(
+                    text(status_text)
+                        .wrap()
+                        .font(kit.ty.small)
+                        .color(kit.c.text_muted),
+                )
+                .child(
+                    Button::new(crate::i18n::t!("cancel"))
+                        .variant(ButtonVariant::Ghost)
+                        .control_size(ControlSize::Small)
+                        .on_press(cancel_download_clicked)
+                        .build(kit),
+                ),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn model_download_view_classifies_states() {
+        let connecting_empty = DownloadStatus::Running {
+            id: "lid".into(),
+            file: String::new(),
+            done: 0,
+            total: 75_000_000,
+        };
+        assert_eq!(
+            model_download_view(&connecting_empty, "lid"),
+            ModelDownloadView::Connecting
+        );
+        assert_eq!(
+            model_download_view(&connecting_empty, "other"),
+            ModelDownloadView::OtherRunning
+        );
+
+        let connecting_unknown = DownloadStatus::Running {
+            id: "lid".into(),
+            file: "model.bin".into(),
+            done: 10,
+            total: 0,
+        };
+        assert_eq!(
+            model_download_view(&connecting_unknown, "lid"),
+            ModelDownloadView::Connecting
+        );
+
+        let progress = DownloadStatus::Running {
+            id: "lid".into(),
+            file: "model.bin".into(),
+            done: 25,
+            total: 100,
+        };
+        assert_eq!(
+            model_download_view(&progress, "lid"),
+            ModelDownloadView::Progress {
+                ratio: 0.25,
+                file: "model.bin",
+                done: 25,
+                total: 100,
+            }
+        );
+
+        let failed = DownloadStatus::Failed {
+            id: "lid".into(),
+            error: "network error".into(),
+        };
+        assert_eq!(
+            model_download_view(&failed, "lid"),
+            ModelDownloadView::Failed("network error")
+        );
+        assert_eq!(
+            model_download_view(&failed, "other"),
+            ModelDownloadView::Idle
+        );
     }
 }

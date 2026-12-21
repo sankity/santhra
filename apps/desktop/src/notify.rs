@@ -57,7 +57,7 @@ impl Event {
 pub fn event_for_download(status: &DownloadStatus) -> Option<Event> {
     match status {
         DownloadStatus::Done(model) => Some(Event::DownloadDone(model.clone())),
-        DownloadStatus::Failed(reason) => Some(Event::DownloadFailed(reason.clone())),
+        DownloadStatus::Failed { error, .. } => Some(Event::DownloadFailed(error.clone())),
         _ => None,
     }
 }
@@ -115,7 +115,10 @@ mod tests {
             Some(Event::DownloadDone("m".into()))
         );
         assert_eq!(
-            event_for_download(&DownloadStatus::Failed("boom".into())),
+            event_for_download(&DownloadStatus::Failed {
+                id: "m".into(),
+                error: "boom".into(),
+            }),
             Some(Event::DownloadFailed("boom".into()))
         );
     }

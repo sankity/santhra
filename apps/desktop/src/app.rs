@@ -36,7 +36,10 @@ pub enum DownloadStatus {
         total: u64,
     },
     Done(String),
-    Failed(String),
+    Failed {
+        id: String,
+        error: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1351,20 +1354,31 @@ pub fn format_mmss(ms: u64) -> String {
     format!("{:02}:{:02}", seconds / 60, seconds % 60)
 }
 
+fn begin_download_status(slot: &mut DownloadStatus, id: &str, total: u64) -> bool {
+    if matches!(slot, DownloadStatus::Running { .. }) {
+        return false;
+    }
+    *slot = DownloadStatus::Running {
+        id: id.to_owned(),
+        file: String::new(),
+        done: 0,
+        total,
+    };
+    true
+}
+
 pub fn start_download(id: &str) {
     let shared = Shared::get();
     let Some(entry) = santhra_models::entry(id) else {
         return;
     };
-    shared.download_cancel.store(false, Ordering::Relaxed);
     {
-        *shared.download.lock().unwrap() = DownloadStatus::Running {
-            id: id.to_owned(),
-            file: String::new(),
-            done: 0,
-            total: entry.total_bytes(),
-        };
+        let mut guard = shared.download.lock().unwrap();
+        if !begin_download_status(&mut guard, id, entry.total_bytes()) {
+            return;
+        }
     }
+    shared.download_cancel.store(false, Ordering::Relaxed);
     shared.publish();
     let cancel = shared.download_cancel.clone();
     std::thread::spawn(move || {
@@ -1399,10 +1413,14 @@ pub fn start_download(id: &str) {
                 shared.model_ok.store(ok, Ordering::Relaxed);
                 DownloadStatus::Done(entry.id.into())
             }
-            Err(_err) if cancel.load(Ordering::Relaxed) => {
-                DownloadStatus::Failed("cancelled".into())
-            }
-            Err(err) => DownloadStatus::Failed(format!("{err:#}")),
+            Err(_err) if cancel.load(Ordering::Relaxed) => DownloadStatus::Failed {
+                id: entry.id.into(),
+                error: "cancelled".into(),
+            },
+            Err(err) => DownloadStatus::Failed {
+                id: entry.id.into(),
+                error: format!("{err:#}"),
+            },
         };
         let event = crate::notify::event_for_download(&status);
         *shared.download.lock().unwrap() = status;
@@ -1629,6 +1647,26 @@ mod tests {
         assert_eq!(format_mmss(59_999), "00:59");
         assert_eq!(format_mmss(83_000), "01:23");
         assert_eq!(format_mmss(3_600_000), "60:00");
+    }
+
+    #[test]
+    fn begin_download_status_rejects_concurrent_download() {
+        let mut slot = DownloadStatus::Idle;
+        assert!(begin_download_status(&mut slot, "a", 100));
+        assert!(!begin_download_status(&mut slot, "b", 200));
+        assert!(matches!(
+            slot,
+            DownloadStatus::Running { ref id, total: 100, .. } if id == "a"
+        ));
+
+        slot = DownloadStatus::Done("a".into());
+        assert!(begin_download_status(&mut slot, "b", 200));
+
+        slot = DownloadStatus::Failed {
+            id: "b".into(),
+            error: "boom".into(),
+        };
+        assert!(begin_download_status(&mut slot, "c", 300));
     }
 
     #[test]
