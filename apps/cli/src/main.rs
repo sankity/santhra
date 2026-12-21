@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -278,6 +278,10 @@ impl Common {
         self.language
             .as_deref()
             .and_then(whisper_language_code)
+            .or_else(|| {
+                let item = self.selected().ok().flatten()?;
+                whisper_language_code(item.language.as_str())
+            })
             .map(str::to_owned)
     }
 
@@ -409,15 +413,46 @@ fn transcribe_wav(wav: PathBuf, common: Common) -> Result<()> {
         .with_context(|| format!("cannot read WAV: {}", wav.display()))?;
     let mut captions = common.captions();
     let mut printer = Printer::default();
+    let mut translation = if common.translate {
+        match (common.whisper_language(), common.target_language.as_deref()) {
+            (Some(source), Some(target)) => {
+                santhra_runtime::session::open_translation_coordinator(&source, target, None, false)
+            }
+            (None, _) => {
+                eprintln!("translation disabled: ASR language is unknown");
+                None
+            }
+            (_, None) => {
+                eprintln!("translation disabled: target language is unset");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let segment_ids = HashMap::new();
     santhra_runtime::transcribe(&wave, &model, &common.options(), |events| {
         if let Some(partial) = &events.partial {
             captions.set_partial(partial);
         }
         for text in events.finals {
-            captions.add_final(&text);
+            if let Some(santhra_transcript::CaptionEvent::Final { id, segment }) =
+                captions.add_final(&text)
+                && let Some(coordinator) = translation.as_mut()
+            {
+                coordinator.on_final(id, &segment.text, &mut captions, None, None);
+            }
+        }
+        if let Some(coordinator) = translation.as_mut() {
+            coordinator.drain(&mut captions, None, &segment_ids);
         }
         printer.show(&captions.snapshot());
-    })
+    })?;
+    if let Some(coordinator) = translation.as_mut() {
+        coordinator.shutdown_and_drain(&mut captions, None, &segment_ids);
+        printer.show(&captions.snapshot());
+    }
+    Ok(())
 }
 
 fn millis(start: Instant) -> f64 {

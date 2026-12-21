@@ -14,12 +14,11 @@ use crate::translation::Ct2Provider;
 #[cfg(not(target_os = "android"))]
 use crate::translation::SidecarProvider;
 use crate::translation::{
-    LanguagePair, PARTIAL_DEBOUNCE_MS, PARTIAL_MAX_WORDS, TranslationJob, TranslationModelMetadata,
-    TranslationQueue, TranslationUpdate, normalize_translation,
+    LanguagePair, TranslationCoordinator, TranslationModelMetadata, TranslationQueue,
 };
 use crate::vad::{Vad, VadOptions};
 use anyhow::Result;
-use santhra_transcript::{CaptionConfig, CaptionSnapshot, Captions, Storage, TranslationStatus};
+use santhra_transcript::{CaptionConfig, CaptionSnapshot, Captions};
 
 /// Recovery attempts for a capture whose source disappeared mid-session.
 const RECONNECT_ATTEMPTS: u32 = 2;
@@ -102,24 +101,96 @@ pub struct Session {
     fell_back: bool,
 }
 
-fn build_translation(opts: &SessionOptions) -> Option<(TranslationQueue, LanguagePair)> {
+fn entry_matches_pair(entry: &santhra_models::ModelEntry, pair: &LanguagePair) -> bool {
+    entry.category == santhra_models::ModelCategory::Translation
+        && entry
+            .translation_source
+            .is_some_and(|value| value.eq_ignore_ascii_case(&pair.source))
+        && entry
+            .translation_target
+            .is_some_and(|value| value.eq_ignore_ascii_case(&pair.target))
+}
+
+fn resolve_translation_model(
+    pair: &LanguagePair,
+    preferred_id: Option<&str>,
+) -> Option<(&'static santhra_models::ModelEntry, PathBuf)> {
+    if let Some(id) = preferred_id {
+        if let Some(entry) = santhra_models::entry(id)
+            && entry_matches_pair(entry, pair)
+        {
+            let dir = match santhra_models::model_dir(id) {
+                Ok(dir) => dir,
+                Err(err) => {
+                    eprintln!("translation disabled: {err:#}");
+                    return None;
+                }
+            };
+            if !santhra_models::files_present(entry, &dir) {
+                eprintln!("translation disabled: model {id} is not downloaded");
+                return None;
+            }
+            return Some((entry, dir));
+        }
+        eprintln!(
+            "translation: {id} does not support {}→{}, searching installed models",
+            pair.source, pair.target
+        );
+    }
+
+    for entry in santhra_models::for_category(santhra_models::ModelCategory::Translation) {
+        if !entry_matches_pair(entry, pair) {
+            continue;
+        }
+        if let Ok(dir) = santhra_models::model_dir(entry.id)
+            && santhra_models::files_present(entry, &dir)
+        {
+            return Some((entry, dir));
+        }
+    }
+    eprintln!(
+        "translation disabled: no installed model supports {}→{}",
+        pair.source, pair.target
+    );
+    None
+}
+
+pub fn open_translation_coordinator(
+    source: &str,
+    target: &str,
+    model_id: Option<&str>,
+    partial_enabled: bool,
+) -> Option<TranslationCoordinator> {
+    let pair = LanguagePair::new(source, target);
+    let (entry, dir) = resolve_translation_model(&pair, model_id)?;
+    let metadata = TranslationModelMetadata {
+        id: entry.id.to_owned(),
+        pair: pair.clone(),
+        size_bytes: entry.total_bytes(),
+        license: entry.license.to_owned(),
+        local_path: dir.clone(),
+    };
+    #[cfg(target_os = "android")]
+    let created = Ct2Provider::new(metadata, &dir);
+    #[cfg(not(target_os = "android"))]
+    let created = SidecarProvider::new(metadata, &dir, &pair.source, &pair.target);
+    match created {
+        Ok(provider) => Some(TranslationCoordinator::new(
+            TranslationQueue::new(provider),
+            pair,
+            partial_enabled,
+        )),
+        Err(err) => {
+            eprintln!("translation disabled: cannot load {}: {err:#}", entry.id);
+            None
+        }
+    }
+}
+
+fn build_translation(opts: &SessionOptions) -> Option<TranslationCoordinator> {
     if !opts.translation_enabled {
         return None;
     }
-    let id = match opts.translation_model_id.as_deref() {
-        Some(id) => id,
-        None => {
-            eprintln!("translation disabled: no model selected");
-            return None;
-        }
-    };
-    let entry = match santhra_models::entry(id) {
-        Some(entry) if entry.category == santhra_models::ModelCategory::Translation => entry,
-        _ => {
-            eprintln!("translation disabled: unknown model {id}");
-            return None;
-        }
-    };
     let source = match opts.language.as_deref() {
         Some(source) => source,
         None => {
@@ -134,88 +205,12 @@ fn build_translation(opts: &SessionOptions) -> Option<(TranslationQueue, Languag
             return None;
         }
     };
-    let pair = LanguagePair::new(source, target);
-    let source_ok = entry
-        .translation_source
-        .is_some_and(|value| value.eq_ignore_ascii_case(&pair.source));
-    let target_ok = entry
-        .translation_target
-        .is_some_and(|value| value.eq_ignore_ascii_case(&pair.target));
-    if !source_ok || !target_ok {
-        eprintln!("translation disabled: {id} does not support {source}→{target}");
-        return None;
-    }
-    let dir = match santhra_models::model_dir(id) {
-        Ok(dir) => dir,
-        Err(err) => {
-            eprintln!("translation disabled: {err:#}");
-            return None;
-        }
-    };
-    if !santhra_models::files_present(entry, &dir) {
-        eprintln!("translation disabled: model {id} is not downloaded");
-        return None;
-    }
-    let metadata = TranslationModelMetadata {
-        id: entry.id.to_owned(),
-        pair: pair.clone(),
-        size_bytes: entry.total_bytes(),
-        license: entry.license.to_owned(),
-        local_path: dir.clone(),
-    };
-    #[cfg(target_os = "android")]
-    let created = Ct2Provider::new(metadata, &dir);
-    #[cfg(not(target_os = "android"))]
-    let created = SidecarProvider::new(metadata, &dir, &pair.source, &pair.target);
-    match created {
-        Ok(provider) => Some((TranslationQueue::new(provider), pair)),
-        Err(err) => {
-            eprintln!("translation disabled: cannot load {id}: {err:#}");
-            None
-        }
-    }
-}
-
-fn drain_translation(
-    queue: &TranslationQueue,
-    captions: &mut Captions,
-    pending_finals: &mut usize,
-    partial_in_flight: &mut bool,
-    storage: Option<&Storage>,
-    segment_ids: &HashMap<u64, i64>,
-) {
-    while let Ok(update) = queue.updates().try_recv() {
-        match update {
-            TranslationUpdate::Final { segment_id, result } => {
-                *pending_finals = pending_finals.saturating_sub(1);
-                let text = normalize_translation(&result.text);
-                captions.set_translation(
-                    segment_id as u64,
-                    text.clone(),
-                    TranslationStatus::Completed,
-                );
-                if let (Some(store), Some(db_id)) = (storage, segment_ids.get(&(segment_id as u64)))
-                    && let Err(err) = store.set_segment_translation(*db_id, &text)
-                {
-                    eprintln!("transcript translation write failed: {err:#}");
-                }
-            }
-            TranslationUpdate::Partial { source, result, .. } => {
-                *partial_in_flight = false;
-                captions.set_preview(source, normalize_translation(&result.text))
-            }
-            TranslationUpdate::Failed {
-                segment_id: Some(id),
-                ..
-            } => {
-                *pending_finals = pending_finals.saturating_sub(1);
-                captions.set_translation(id as u64, String::new(), TranslationStatus::Failed);
-            }
-            TranslationUpdate::Failed {
-                segment_id: None, ..
-            } => *partial_in_flight = false,
-        }
-    }
+    open_translation_coordinator(
+        source,
+        target,
+        opts.translation_model_id.as_deref(),
+        opts.partial_translation_enabled,
+    )
 }
 
 impl Session {
@@ -334,19 +329,13 @@ impl Session {
                 }
 
                 let mut translation = build_translation(&opts);
-                let mut partial_token = 0u64;
-                let mut pending_finals = 0usize;
-                let mut partial_in_flight = false;
-                let mut last_final_drop: Option<Instant> = None;
-                let mut last_partial_sent: Option<(Instant, String)> = None;
-
                 let mut segment_ids: HashMap<u64, i64> = HashMap::new();
                 let mut feed = |events: crate::asr::Events| {
-                    let mut changed_partial = None;
                     if let Some(partial) = &events.partial
                         && captions.set_partial(partial).is_some()
+                        && let Some(coordinator) = translation.as_mut()
                     {
-                        changed_partial = Some(partial.trim().to_owned());
+                        coordinator.on_partial(partial);
                     }
                     for segment in &events.finals {
                         if let Some(santhra_transcript::CaptionEvent::Final {
@@ -354,80 +343,31 @@ impl Session {
                             segment,
                         }) = captions.add_final(segment)
                         {
-                            if let Some(preview) = captions.translation_for(caption_id) {
-                                captions.set_translation(
-                                    caption_id,
-                                    preview,
-                                    TranslationStatus::Completed,
-                                );
-                            } else if let Some((queue, pair)) = translation.as_ref() {
-                                match queue.submit(TranslationJob::Final {
-                                    segment_id: caption_id as i64,
-                                    text: segment.text.clone(),
-                                    pair: pair.clone(),
-                                }) {
-                                    Ok(()) => pending_finals += 1,
-                                    Err(_) => {
-                                        if last_final_drop.is_none_or(|at| {
-                                            at.elapsed() >= Duration::from_secs(30)
-                                        }) {
-                                            eprintln!(
-                                                "translation queue full: final kept as source only"
-                                            );
-                                            last_final_drop = Some(Instant::now());
-                                        }
-                                    }
-                                }
-                            }
+                            let mut db_id = None;
                             if let (Some(store), Some(id)) = (storage.as_ref(), session_id) {
                                 match store.append_final(id, &segment) {
-                                    Ok(db_id) => {
-                                        segment_ids.insert(caption_id, db_id);
+                                    Ok(inserted) => {
+                                        segment_ids.insert(caption_id, inserted);
+                                        db_id = Some(inserted);
                                     }
                                     Err(err) => {
                                         eprintln!("transcript write failed: {err:#}");
                                     }
                                 }
                             }
-                        }
-                    }
-                    if opts.partial_translation_enabled
-                        && pending_finals == 0
-                        && !partial_in_flight
-                        && let Some(text) = changed_partial
-                        && text.split_whitespace().count() <= PARTIAL_MAX_WORDS
-                        && let Some((queue, pair)) = translation.as_ref()
-                    {
-                        let changed = last_partial_sent
-                            .as_ref()
-                            .is_none_or(|(_, previous)| previous != &text);
-                        let elapsed = last_partial_sent.as_ref().is_none_or(|(at, _)| {
-                            at.elapsed() >= Duration::from_millis(PARTIAL_DEBOUNCE_MS)
-                        });
-                        if changed && elapsed && !text.is_empty() {
-                            partial_token += 1;
-                            if queue
-                                .submit(TranslationJob::Partial {
-                                    token: partial_token,
-                                    text: text.clone(),
-                                    pair: pair.clone(),
-                                })
-                                .is_ok()
-                            {
-                                partial_in_flight = true;
-                                last_partial_sent = Some((Instant::now(), text));
+                            if let Some(coordinator) = translation.as_mut() {
+                                coordinator.on_final(
+                                    caption_id,
+                                    &segment.text,
+                                    &mut captions,
+                                    storage.as_ref(),
+                                    db_id,
+                                );
                             }
                         }
                     }
-                    if let Some((queue, _)) = translation.as_ref() {
-                        drain_translation(
-                            queue,
-                            &mut captions,
-                            &mut pending_finals,
-                            &mut partial_in_flight,
-                            storage.as_ref(),
-                            &segment_ids,
-                        );
+                    if let Some(coordinator) = translation.as_mut() {
+                        coordinator.drain(&mut captions, storage.as_ref(), &segment_ids);
                     }
                     let _ = tx.send(Message::Captions(captions.snapshot()));
                 };
@@ -513,18 +453,8 @@ impl Session {
                     events = Events::default();
                 }
                 feed(events);
-                if let Some((queue, _)) = translation.as_mut() {
-                    queue.shutdown();
-                }
-                if let Some((queue, _)) = translation.as_ref() {
-                    drain_translation(
-                        queue,
-                        &mut captions,
-                        &mut pending_finals,
-                        &mut partial_in_flight,
-                        storage.as_ref(),
-                        &segment_ids,
-                    );
+                if let Some(coordinator) = translation.as_mut() {
+                    coordinator.shutdown_and_drain(&mut captions, storage.as_ref(), &segment_ids);
                     let _ = tx.send(Message::Captions(captions.snapshot()));
                 }
                 if let (Some(store), Some(id)) = (storage.as_ref(), session_id)
@@ -870,62 +800,54 @@ mod tests {
             }
         }
 
-        let mut queue = TranslationQueue::new(Echo);
-        let pair = LanguagePair::new("en", "id");
-        queue
-            .submit(TranslationJob::Final {
-                segment_id: 1,
-                text: "hello world".into(),
-                pair: pair.clone(),
-            })
-            .unwrap();
-        queue
-            .submit(TranslationJob::Partial {
-                token: 2,
-                text: "hello".into(),
-                pair,
-            })
-            .unwrap();
-
+        let mut coordinator = TranslationCoordinator::new(
+            TranslationQueue::new(Echo),
+            LanguagePair::new("en", "id"),
+            true,
+        );
         let mut captions = Captions::new(CaptionConfig {
             max_lines: 2,
             show_partial: true,
         });
-        captions.add_final(&santhra_transcript::Segment {
-            text: "hello world".into(),
-            start_ms: 0,
-            end_ms: Some(1000),
-            status: santhra_transcript::SegmentStatus::Final,
-            confidence: None,
-        });
-        let mut pending_finals = 1;
-        let mut partial_in_flight = true;
+        let Some(santhra_transcript::CaptionEvent::Final { id, segment }) =
+            captions.add_final(&santhra_transcript::Segment {
+                text: "hello world".into(),
+                start_ms: 0,
+                end_ms: Some(1000),
+                status: santhra_transcript::SegmentStatus::Final,
+                confidence: None,
+            })
+        else {
+            panic!("expected final caption");
+        };
+        coordinator.on_final(id, &segment.text, &mut captions, None, None);
+
         for _ in 0..50 {
-            drain_translation(
-                &queue,
-                &mut captions,
-                &mut pending_finals,
-                &mut partial_in_flight,
-                None,
-                &HashMap::new(),
-            );
-            if pending_finals == 0
-                && !partial_in_flight
-                && captions.snapshot().partial_translation.is_some()
-            {
+            coordinator.drain(&mut captions, None, &HashMap::new());
+            if coordinator.pending_finals() == 0 {
                 break;
             }
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            std::thread::sleep(Duration::from_millis(10));
         }
+
+        captions.set_partial("hello");
+        coordinator.on_partial("hello");
+        for _ in 0..50 {
+            coordinator.drain(&mut captions, None, &HashMap::new());
+            if captions.snapshot().partial_translation.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
         let snapshot = captions.snapshot();
-        assert_eq!(pending_finals, 0);
-        assert!(!partial_in_flight);
+        assert_eq!(coordinator.pending_finals(), 0);
         assert_eq!(
             snapshot.finals[0].translated_text.as_deref(),
             Some("halo, dunia")
         );
         assert_eq!(snapshot.partial_translation.as_deref(), Some("halo, dunia"));
-        queue.shutdown();
+        coordinator.shutdown_and_drain(&mut captions, None, &HashMap::new());
     }
 
     #[test]

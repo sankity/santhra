@@ -1,3 +1,4 @@
+pub mod coordinator;
 #[cfg(target_os = "android")]
 pub mod ct2;
 pub mod segmenter;
@@ -8,6 +9,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::thread::{self, JoinHandle};
 
+pub use coordinator::{PARTIAL_DEBOUNCE_MAX_MS, TranslationCoordinator};
 #[cfg(target_os = "android")]
 pub use ct2::Ct2Provider;
 pub use segmenter::{
@@ -295,10 +297,26 @@ impl TranslationQueue {
     }
 
     pub fn shutdown(&mut self) {
-        let _ = self.jobs.send(TranslationJob::Shutdown);
         if let Some(worker) = self.worker.take() {
+            let _ = self.jobs.send(TranslationJob::Shutdown);
             let _ = worker.join();
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_channel() -> (
+        Self,
+        mpsc::Sender<TranslationUpdate>,
+        Receiver<TranslationJob>,
+    ) {
+        let (jobs_tx, jobs_rx) = mpsc::sync_channel(TRANSLATION_QUEUE_CAPACITY);
+        let (updates_tx, updates_rx) = mpsc::channel();
+        let queue = Self {
+            jobs: jobs_tx,
+            updates: updates_rx,
+            worker: None,
+        };
+        (queue, updates_tx, jobs_rx)
     }
 }
 
