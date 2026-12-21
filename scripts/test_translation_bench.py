@@ -33,6 +33,7 @@ bench = load_module("santhra_bench_translation", "bench_translation.py")
 
 MOCK_SIDECAR = """#!/usr/bin/env python3
 import json
+import os
 import sys
 import time
 
@@ -40,18 +41,23 @@ args = sys.argv[1:]
 threads = None
 if "--threads" in args:
     threads = int(args[args.index("--threads") + 1])
+req_log = os.environ.get("MOCK_REQUEST_LOG")
 
 # Optional delay to keep init_ms measurable.
 time.sleep(0.02)
 sys.stderr.write(f"santhra-translate ready: mock (threads={threads})\\n")
 sys.stderr.flush()
 
-def translate_text(text, beam_size=None):
+def translate_text(text, beam_size=None, no_repeat_ngram_size=None, repetition_penalty=None):
     # Echo back with a slight delay and testable duplicate punctuation / spacing.
     time.sleep(0.01)
     prefix = f"[b{beam_size}] " if beam_size is not None else ""
     if threads is not None:
         prefix += f"[t{threads}] "
+    if no_repeat_ngram_size is not None:
+        prefix += f"[n{no_repeat_ngram_size}] "
+    if repetition_penalty is not None:
+        prefix += f"[r{repetition_penalty}] "
     return f"  {prefix}{text},,  "
 
 for raw in sys.stdin:
@@ -59,12 +65,17 @@ for raw in sys.stdin:
     if not line:
         continue
     req = json.loads(line)
+    if req_log:
+        with open(req_log, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(req) + "\\n")
     beam = req.get("beam_size")
+    nrn = req.get("no_repeat_ngram_size")
+    rp = req.get("repetition_penalty")
     if "texts" in req:
-        out = [translate_text(t, beam) for t in req["texts"]]
+        out = [translate_text(t, beam, nrn, rp) for t in req["texts"]]
         resp = {"id": req["id"], "texts": out, "error": None}
     else:
-        resp = {"id": req["id"], "text": translate_text(req["text"], beam), "error": None}
+        resp = {"id": req["id"], "text": translate_text(req["text"], beam, nrn, rp), "error": None}
     sys.stdout.write(json.dumps(resp) + "\\n")
     sys.stdout.flush()
 """
@@ -136,6 +147,142 @@ class ParityHelpersTest(unittest.TestCase):
         self.assertEqual(bench.normalize_translation("selesai..."), "selesai...")
         self.assertEqual(bench.normalize_translation("a\t\nb"), "a b")
         self.assertEqual(bench.normalize_translation("halo , , dunia"), "halo , dunia")
+
+    def test_segmenter_normalize_preserves_acronyms_and_lowercases_all_caps(self):
+        for acronym in ("API", "CPU", "HTTP/2", "SQL", "TCP/UDP"):
+            self.assertEqual(bench.normalize_source_for_mt_v2(acronym), acronym)
+        self.assertEqual(
+            bench.normalize_source_for_mt_v2("The Yellow Lamps"),
+            "The Yellow Lamps",
+        )
+        self.assertEqual(
+            bench.normalize_source_for_mt_v2("THE YELLOW LAMPS WOULD LIGHT UP"),
+            "the yellow lamps would light up",
+        )
+        # Single long all-caps word stays untouched because word_count < 2.
+        self.assertEqual(bench.normalize_source_for_mt_v2("SUPERLONGWORD"), "SUPERLONGWORD")
+        # prepare_chunks uses v2 for segmenter and keeps v1 for fixed20.
+        self.assertEqual(bench.prepare_chunks("API", "segmenter"), ["API"])
+        self.assertEqual(bench.prepare_chunks("API", "fixed20"), ["api"])
+
+    def test_segmenter_splits_id_en_conv_01_and_wrapping_punct(self):
+        conv_01 = (
+            "Eh, nanti sore jadi makan bareng nggak? "
+            "Kalau hujan, kita cari tempat yang dekat stasiun aja biar nggak basah kuyup."
+        )
+        self.assertEqual(
+            bench.prepare_chunks(conv_01, "segmenter"),
+            [
+                "Eh, nanti sore jadi makan bareng nggak?",
+                "Kalau hujan, kita cari tempat yang dekat stasiun aja biar nggak basah kuyup.",
+            ],
+        )
+        self.assertEqual(
+            bench.split_segmenter('He said "Stop!" Then he left.'),
+            ['He said "Stop!"', "Then he left."],
+        )
+        self.assertEqual(
+            bench.split_segmenter("(Wait.) Okay then."),
+            ["(Wait.)", "Okay then."],
+        )
+
+    def test_segmenter_preserves_abbreviations_times_versions_and_ellipsis(self):
+        single = "Dr. Smith arrived at 14.00 with v1.0.0."
+        self.assertEqual(bench.split_segmenter(single), [single])
+
+        abbrevs = (
+            "Mr. and Mrs. Lee vs. Prof. Tan, e.g. at 9 a.m. or 5 p.m. "
+            "for Rp. 10.000, No. 3, etc. are here."
+        )
+        self.assertEqual(bench.split_segmenter(abbrevs), [abbrevs])
+
+        tech = "We use HTTP/2 over TLS 1.3 and pi is 3.14 today."
+        self.assertEqual(bench.split_segmenter(tech), [tech])
+
+        self.assertEqual(
+            bench.split_segmenter("Wait... and then we left."),
+            ["Wait... and then we left."],
+        )
+        self.assertEqual(
+            bench.split_segmenter("Wait... Then we left."),
+            ["Wait...", "Then we left."],
+        )
+        self.assertEqual(
+            bench.split_segmenter("Satu\u2026 dua tiga."),
+            ["Satu\u2026 dua tiga."],
+        )
+        self.assertEqual(
+            bench.split_segmenter("Satu\u2026 Dua tiga."),
+            ["Satu\u2026", "Dua tiga."],
+        )
+
+    def test_segmenter_splits_long_clauses_without_orphan_tail(self):
+        short_26 = (
+            "When the deployment finished after midnight on Friday morning, the engineers "
+            "carefully checked every dashboard and log stream to verify latency remained "
+            "stable across all regions."
+        )
+        self.assertEqual(len(bench.split_segmenter(short_26)), 1)
+
+        longer = (
+            "When the deployment finally finished after midnight on Friday morning following "
+            "a long rollback review, the engineers carefully checked every dashboard and log "
+            "stream to verify latency remained stable across all production regions worldwide."
+        )
+        chunks = bench.split_segmenter(longer)
+        self.assertEqual(len(chunks), 2)
+        self.assertTrue(chunks[0].endswith(","))
+        for chunk in chunks:
+            count = len(chunk.split())
+            self.assertGreaterEqual(count, 5)
+            self.assertLessEqual(count, 28)
+        self.assertEqual(" ".join(chunks), longer)
+
+        # 30 words total with comma only at word 28 (would leave 2-word orphan tail).
+        late_comma = (
+            "one two three four five six seven eight nine ten eleven twelve thirteen "
+            "fourteen fifteen sixteen seventeen eighteen nineteen twenty twentyone "
+            "twentytwo twentythree twentyfour twentyfive twentysix twentyseven "
+            "twentyeight, twentynine thirty"
+        )
+        late_chunks = bench.split_segmenter(late_comma, 28)
+        self.assertEqual([len(c.split()) for c in late_chunks], [15, 15])
+
+    def test_segmenter_conjunctions_balanced_and_edge_cases(self):
+        en = (
+            "we walked through the crowded market looking for fresh vegetables and warm "
+            "bread because the guests were arriving early in the evening and we had "
+            "nothing ready to serve on the table tonight"
+        )
+        en_chunks = bench.split_segmenter(en, 20)
+        self.assertEqual(len(en_chunks), 2)
+        self.assertTrue(en_chunks[1].startswith("because "))
+        self.assertEqual(" ".join(en_chunks), en)
+
+        id_text = (
+            "kami tadi sudah menunggu cukup lama di depan stasiun sambil minum kopi hangat "
+            "karena kereta dari arah timur mengalami keterlambatan yang cukup parah akibat "
+            "gangguan sinyal di jalur utama"
+        )
+        id_chunks = bench.split_segmenter(id_text, 20)
+        self.assertEqual(len(id_chunks), 2)
+        self.assertTrue(id_chunks[1].startswith("karena "))
+        self.assertEqual(" ".join(id_chunks), id_text)
+
+        for total in (21, 29, 36, 42, 57, 70):
+            text = " ".join(f"w{n}" for n in range(1, total + 1))
+            for max_words in (20, 28, 30):
+                chunks = bench.split_segmenter(text, max_words)
+                self.assertEqual(" ".join(chunks), text)
+                for chunk in chunks:
+                    count = len(chunk.split())
+                    self.assertLessEqual(count, max_words)
+                    if total > max_words:
+                        self.assertGreaterEqual(count, 5)
+
+        self.assertEqual(bench.split_segmenter("   \t\n ", 28), [])
+        self.assertEqual(bench.split_segmenter("  one two  ", 0), ["one two"])
+        self.assertEqual(bench.prepare_chunks("  one two  ", "segmenter", 0), ["one two"])
 
 
 class EndToEndHarnessTest(unittest.TestCase):
@@ -278,6 +425,93 @@ class EndToEndHarnessTest(unittest.TestCase):
         self.assertEqual(samples_by_cat["long"]["hypothesis"].count(","), 1)
         # Second segment arrived at 5ms while first took ~10ms, so queue_wait_p95 > 0.
         self.assertGreater(en_id["latency"]["queue_wait_p95_ms"], 0.0)
+
+    def test_segmenter_and_decode_flags_forwarded_to_sidecar(self):
+        dataset = self.root / "seg_dataset.jsonl"
+        conv_01 = (
+            "Eh, nanti sore jadi makan bareng nggak? "
+            "Kalau hujan, kita cari tempat yang dekat stasiun aja biar nggak basah kuyup."
+        )
+        dataset.write_text(
+            json.dumps(
+                {
+                    "id": "id-en-conv-01",
+                    "direction": "id-en",
+                    "category": "everyday_conversation",
+                    "source": conv_01,
+                    "reference": conv_01,
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+        old_log = os.environ.get("MOCK_REQUEST_LOG")
+        for batch_size, label in ((1, "seg-b1"), (2, "seg-b2")):
+            req_log = self.root / f"{label}.jsonl"
+            os.environ["MOCK_REQUEST_LOG"] = str(req_log)
+            try:
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = bench.main(
+                        [
+                            "--dataset",
+                            str(dataset),
+                            "--bin",
+                            str(self.sidecar),
+                            "--models-dir",
+                            str(self.models_dir),
+                            "--direction",
+                            "id-en",
+                            "--output-dir",
+                            str(self.out_dir),
+                            "--label",
+                            label,
+                            "--chunk-mode",
+                            "segmenter",
+                            "--batch-size",
+                            str(batch_size),
+                            "--beam-size",
+                            "2",
+                            "--no-repeat-ngram",
+                            "3",
+                            "--repetition-penalty",
+                            "1.05",
+                        ]
+                    )
+            finally:
+                if old_log is None:
+                    os.environ.pop("MOCK_REQUEST_LOG", None)
+                else:
+                    os.environ["MOCK_REQUEST_LOG"] = old_log
+
+            self.assertEqual(rc, 0)
+            run_dir = next(self.out_dir.glob(f"translation-*-{label}"))
+            report = json.loads((run_dir / "report.json").read_text(encoding="utf-8"))
+            report_md = (run_dir / "report.md").read_text(encoding="utf-8")
+
+            opts = report["environment"]["cli_options"]
+            self.assertEqual(opts["chunk_mode"], "segmenter")
+            self.assertEqual(opts["chunk_words"], 28)
+            self.assertEqual(opts["no_repeat_ngram"], 3)
+            self.assertEqual(opts["repetition_penalty"], 1.05)
+            self.assertIn("no_repeat_ngram=`3`", report_md)
+            self.assertIn("repetition_penalty=`1.05`", report_md)
+
+            reqs = [json.loads(line) for line in req_log.read_text(encoding="utf-8").splitlines()]
+            if batch_size == 1:
+                self.assertEqual(len(reqs), 2)
+                self.assertTrue(all("text" in r and "texts" not in r for r in reqs))
+            else:
+                self.assertEqual(len(reqs), 1)
+                self.assertEqual(len(reqs[0]["texts"]), 2)
+            for req in reqs:
+                self.assertEqual(req["beam_size"], 2)
+                self.assertEqual(req["no_repeat_ngram_size"], 3)
+                self.assertEqual(req["repetition_penalty"], 1.05)
+
+            sample = report["directions"]["id-en"]["human_eval_samples"][0]
+            self.assertIn("[b2] [n3] [r1.05]", sample["hypothesis"])
 
 
 if __name__ == "__main__":

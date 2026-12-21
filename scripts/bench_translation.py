@@ -37,8 +37,72 @@ _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
 _LABEL_SAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _HAS_SACREBLEU = importlib.util.find_spec("sacrebleu") is not None
 
+SEGMENTER_CHUNK_WORDS = 28
+_OPENING_WRAP = "\"'\u201c\u2018("
+_CLOSING_WRAP = "\"'\u201d\u2019)"
+_CLAUSE_TRIM_END = ",.;:!?\u2014\u2013\"'\u201d\u2019)"
+_CLAUSE_PUNCT = frozenset(",;:\u2014\u2013")
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+_ABBREVIATIONS = frozenset(
+    {
+        "dr.",
+        "mr.",
+        "mrs.",
+        "ms.",
+        "prof.",
+        "sr.",
+        "jr.",
+        "st.",
+        "vs.",
+        "etc.",
+        "e.g.",
+        "i.e.",
+        "no.",
+        "rp.",
+        "a.m.",
+        "p.m.",
+    }
+)
+_CONJUNCTIONS = frozenset(
+    {
+        "and",
+        "but",
+        "or",
+        "so",
+        "because",
+        "although",
+        "though",
+        "while",
+        "when",
+        "where",
+        "if",
+        "unless",
+        "otherwise",
+        "however",
+        "then",
+        "that",
+        "which",
+        "dan",
+        "tetapi",
+        "tapi",
+        "atau",
+        "karena",
+        "soalnya",
+        "meskipun",
+        "walaupun",
+        "ketika",
+        "saat",
+        "sementara",
+        "kalau",
+        "jika",
+        "sehingga",
+        "lalu",
+        "kemudian",
+    }
+)
 
-# --- Production parity helpers (crates/santhra-runtime/src/translation.rs) ---
+
+# --- Production parity helpers (crates/santhra-runtime/src/translation.rs, segmenter.rs) ---
 
 
 def normalize_source_for_mt(text: str) -> str:
@@ -47,6 +111,118 @@ def normalize_source_for_mt(text: str) -> str:
     if letters and sum(ch.isupper() for ch in letters) * 10 >= len(letters) * 6:
         return text.lower()
     return text
+
+
+def normalize_source_for_mt_v2(text: str) -> str:
+    """Lowercase all-caps multi-word text while preserving short acronyms (segmenter.rs)."""
+    word_count = len(text.split())
+    letters = 0
+    uppercase = 0
+    for ch in text:
+        if ch.isalpha():
+            letters += 1
+            if ch.isupper():
+                uppercase += 1
+    if word_count >= 2 and letters >= 8 and uppercase * 10 >= letters * 6:
+        return text.lower()
+    return text
+
+
+def _starts_sentence(word: str) -> bool:
+    trimmed = word.lstrip(_OPENING_WRAP)
+    return bool(trimmed) and trimmed[0].isupper()
+
+
+def _is_sentence_boundary(word: str, next_word: str) -> bool:
+    stripped = word.rstrip(_CLOSING_WRAP)
+    if not stripped:
+        return False
+    last = stripped[-1]
+    if last in ("?", "!"):
+        return True
+    if last == "\u2026":
+        return _starts_sentence(next_word)
+    if last == ".":
+        if stripped.endswith(".."):
+            return _starts_sentence(next_word)
+        core = stripped.lstrip(_OPENING_WRAP).translate(_ASCII_LOWER)
+        return core not in _ABBREVIATIONS
+    return False
+
+
+def _ends_with_clause_punct(word: str) -> bool:
+    stripped = word.rstrip(_CLOSING_WRAP)
+    return bool(stripped) and stripped[-1] in _CLAUSE_PUNCT
+
+
+def _is_conjunction(word: str) -> bool:
+    core = word.lstrip(_OPENING_WRAP).rstrip(_CLAUSE_TRIM_END).translate(_ASCII_LOWER)
+    return core in _CONJUNCTIONS
+
+
+def _best_split(lo: int, hi: int, target: int, predicate: Any) -> int | None:
+    if lo > hi:
+        return None
+    candidates = [i for i in range(lo, hi + 1) if predicate(i)]
+    if not candidates:
+        return None
+    return min(candidates, key=lambda i: (abs(i - target), -i))
+
+
+def _choose_split(words: list[str], max_words: int) -> int:
+    length = len(words)
+    n_chunks = (length + max_words - 1) // max_words
+    balanced = (length + n_chunks - 1) // n_chunks
+    min_side = max(1, min(5, max_words // 2))
+    min_for_count = max(0, length - (n_chunks - 1) * max_words)
+    hi = min(max_words, max(0, length - min_side))
+    target = balanced if n_chunks == 2 else max((max_words * 3) // 4, balanced)
+
+    punct_lo = max(max_words // 3, min_side, min_for_count)
+    idx = _best_split(punct_lo, hi, target, lambda i: _ends_with_clause_punct(words[i - 1]))
+    if idx is not None:
+        return idx
+
+    conj_lo = max(max_words // 2, min_side, min_for_count)
+    idx = _best_split(conj_lo, hi, target, lambda i: _is_conjunction(words[i]))
+    if idx is not None:
+        return idx
+
+    return balanced
+
+
+def _split_long_sentence(words: list[str], max_words: int, out: list[str]) -> None:
+    while len(words) > max_words:
+        split_at = _choose_split(words, max_words)
+        out.append(" ".join(words[:split_at]))
+        words = words[split_at:]
+    if words:
+        out.append(" ".join(words))
+
+
+def split_segmenter(text: str, max_words: int = SEGMENTER_CHUNK_WORDS) -> list[str]:
+    """Split text on sentence and clause boundaries mirroring segmenter.rs."""
+    trimmed = text.strip()
+    if not trimmed:
+        return []
+    if max_words == 0:
+        return [trimmed]
+    if max_words < 0:
+        raise ValueError("max_words must be non-negative")
+
+    words = trimmed.split()
+    out: list[str] = []
+    start = 0
+    for idx in range(len(words)):
+        if idx + 1 < len(words) and _is_sentence_boundary(words[idx], words[idx + 1]):
+            _split_long_sentence(words[start : idx + 1], max_words, out)
+            start = idx + 1
+    _split_long_sentence(words[start:], max_words, out)
+    return out
+
+
+def default_chunk_words(chunk_mode: str) -> int:
+    return SEGMENTER_CHUNK_WORDS if chunk_mode == "segmenter" else 20
 
 
 def split_for_translation(text: str, max_words: int = 20) -> list[str]:
@@ -68,11 +244,15 @@ def split_sentences(text: str) -> list[str]:
     return parts or [trimmed]
 
 
-def prepare_chunks(text: str, chunk_mode: str, chunk_words: int = 20) -> list[str]:
+def prepare_chunks(text: str, chunk_mode: str, chunk_words: int | None = None) -> list[str]:
     """Apply source normalization and chunking according to `chunk_mode`."""
+    resolved_words = default_chunk_words(chunk_mode) if chunk_words is None else chunk_words
+    if chunk_mode == "segmenter":
+        normalized = normalize_source_for_mt_v2(text)
+        return split_segmenter(normalized, resolved_words)
     normalized = normalize_source_for_mt(text)
     if chunk_mode == "fixed20":
-        return split_for_translation(normalized, chunk_words)
+        return split_for_translation(normalized, resolved_words)
     if chunk_mode == "sentence":
         return split_sentences(normalized)
     if chunk_mode == "none":
@@ -442,13 +622,32 @@ class _SidecarRunner:
     def cpu_time_s(self) -> float | None:
         return _cpu_time_s(self._ps)
 
-    def translate_one(self, text: str, beam_size: int | None = None) -> str:
+    @staticmethod
+    def _apply_decode_options(
+        payload: dict[str, Any],
+        beam_size: int | None,
+        no_repeat_ngram_size: int | None,
+        repetition_penalty: float | None,
+    ) -> None:
+        if beam_size is not None:
+            payload["beam_size"] = beam_size
+        if no_repeat_ngram_size is not None:
+            payload["no_repeat_ngram_size"] = no_repeat_ngram_size
+        if repetition_penalty is not None:
+            payload["repetition_penalty"] = repetition_penalty
+
+    def translate_one(
+        self,
+        text: str,
+        beam_size: int | None = None,
+        no_repeat_ngram_size: int | None = None,
+        repetition_penalty: float | None = None,
+    ) -> str:
         assert self.proc.stdin is not None and self.proc.stdout is not None
         self._next_id += 1
         req_id = self._next_id
         payload: dict[str, Any] = {"id": req_id, "text": text}
-        if beam_size is not None:
-            payload["beam_size"] = beam_size
+        self._apply_decode_options(payload, beam_size, no_repeat_ngram_size, repetition_penalty)
         self.proc.stdin.write(json.dumps(payload) + "\n")
         self.proc.stdin.flush()
         raw = self.proc.stdout.readline()
@@ -464,13 +663,18 @@ class _SidecarRunner:
             raise RuntimeError(f"sidecar response missing text: {resp}")
         return result
 
-    def translate_batch(self, texts: list[str], beam_size: int | None = None) -> list[str]:
+    def translate_batch(
+        self,
+        texts: list[str],
+        beam_size: int | None = None,
+        no_repeat_ngram_size: int | None = None,
+        repetition_penalty: float | None = None,
+    ) -> list[str]:
         assert self.proc.stdin is not None and self.proc.stdout is not None
         self._next_id += 1
         req_id = self._next_id
         payload: dict[str, Any] = {"id": req_id, "texts": texts}
-        if beam_size is not None:
-            payload["beam_size"] = beam_size
+        self._apply_decode_options(payload, beam_size, no_repeat_ngram_size, repetition_penalty)
         self.proc.stdin.write(json.dumps(payload) + "\n")
         self.proc.stdin.flush()
         raw = self.proc.stdout.readline()
@@ -540,8 +744,10 @@ def benchmark_direction(
     threads: int | None = None,
     batch_size: int = 1,
     beam_size: int | None = None,
+    no_repeat_ngram: int | None = None,
+    repetition_penalty: float | None = None,
     chunk_mode: str = "fixed20",
-    chunk_words: int = 20,
+    chunk_words: int | None = None,
     simulate_burst_ms: float | None = None,
 ) -> dict[str, Any]:
     if direction not in DEFAULT_MODELS:
@@ -617,9 +823,21 @@ def benchmark_direction(
             texts = [entry[2] for entry in batch]
             t_req_start = time.monotonic()
             if batch_size == 1:
-                outputs = [runner.translate_one(texts[0], beam_size=beam_size)]
+                outputs = [
+                    runner.translate_one(
+                        texts[0],
+                        beam_size=beam_size,
+                        no_repeat_ngram_size=no_repeat_ngram,
+                        repetition_penalty=repetition_penalty,
+                    )
+                ]
             else:
-                outputs = runner.translate_batch(texts, beam_size=beam_size)
+                outputs = runner.translate_batch(
+                    texts,
+                    beam_size=beam_size,
+                    no_repeat_ngram_size=no_repeat_ngram,
+                    repetition_penalty=repetition_penalty,
+                )
             t_req_end = time.monotonic()
 
             elapsed_ms = (t_req_end - t_req_start) * 1000.0
@@ -733,7 +951,9 @@ def render_markdown(report: dict[str, Any]) -> str:
         f"- **Git**: `{env['git_branch'] or 'unknown'}` @ `{env['git_commit'] or 'unknown'}`",
         f"- **Options**: chunk_mode=`{opts.get('chunk_mode')}`, chunk_words=`{opts.get('chunk_words')}`, "
         f"batch_size=`{opts.get('batch_size')}`, threads=`{opts.get('threads')}`, "
-        f"beam_size=`{opts.get('beam_size')}`, simulate_burst_ms=`{opts.get('simulate_burst_ms')}`",
+        f"beam_size=`{opts.get('beam_size')}`, no_repeat_ngram=`{opts.get('no_repeat_ngram')}`, "
+        f"repetition_penalty=`{opts.get('repetition_penalty')}`, "
+        f"simulate_burst_ms=`{opts.get('simulate_burst_ms')}`",
         "",
         "## Summary",
         "",
@@ -830,8 +1050,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--threads", type=int, default=None)
     parser.add_argument("--batch-size", type=int, default=1)
     parser.add_argument("--beam-size", type=int, default=None)
-    parser.add_argument("--chunk-mode", choices=("fixed20", "none", "sentence"), default="fixed20")
-    parser.add_argument("--chunk-words", type=int, default=20)
+    parser.add_argument("--no-repeat-ngram", type=int, default=None)
+    parser.add_argument("--repetition-penalty", type=float, default=None)
+    parser.add_argument(
+        "--chunk-mode",
+        choices=("fixed20", "segmenter", "none", "sentence"),
+        default="fixed20",
+    )
+    parser.add_argument("--chunk-words", type=int, default=None)
     parser.add_argument("--simulate-burst-ms", type=float, default=None)
     return parser.parse_args(argv)
 
@@ -845,6 +1071,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"sidecar binary not found: {args.bin_path}", file=sys.stderr)
         return 1
 
+    chunk_words = default_chunk_words(args.chunk_mode) if args.chunk_words is None else args.chunk_words
     grouped = load_dataset(args.dataset, args.direction)
     directions_report: dict[str, Any] = {}
     for direction, items in grouped.items():
@@ -859,8 +1086,10 @@ def main(argv: list[str] | None = None) -> int:
             threads=args.threads,
             batch_size=args.batch_size,
             beam_size=args.beam_size,
+            no_repeat_ngram=args.no_repeat_ngram,
+            repetition_penalty=args.repetition_penalty,
             chunk_mode=args.chunk_mode,
-            chunk_words=args.chunk_words,
+            chunk_words=chunk_words,
             simulate_burst_ms=args.simulate_burst_ms,
         )
 
@@ -871,6 +1100,7 @@ def main(argv: list[str] | None = None) -> int:
     cli_options = {
         k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()
     }
+    cli_options["chunk_words"] = chunk_words
     report = {
         "environment": collect_environment(cli_options),
         "directions": directions_report,
