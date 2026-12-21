@@ -910,7 +910,10 @@ fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
                 changed = true;
                 s.push_toast(&label, None, false);
             }
-            santhra_runtime::Message::TranslationUnavailable(_) => {}
+            santhra_runtime::Message::TranslationUnavailable(reason) => {
+                changed = true;
+                s.push_toast(&reason, None, true);
+            }
         }
     }
 

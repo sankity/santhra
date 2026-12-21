@@ -93,6 +93,8 @@ impl Captions {
         }
         self.partial.clear();
         if text.is_empty() {
+            self.partial_translation = None;
+            self.partial_translation_source = None;
             return Some(CaptionEvent::Partial(String::new()));
         }
         self.partial.push_str(text);
@@ -346,6 +348,26 @@ mod tests {
         let line = &c.snapshot().finals[1];
         assert_eq!(line.translated_text.as_deref(), Some("terjemahan final"));
         assert_eq!(line.translation_status, TranslationStatus::Pending);
+    }
+
+    #[test]
+    fn clearing_partial_also_clears_partial_translation() {
+        let mut c = captions(2);
+        c.set_partial("hello");
+        c.set_preview("hello".into(), "halo".into());
+        assert_eq!(c.snapshot().partial, "hello");
+        assert_eq!(c.snapshot().partial_translation.as_deref(), Some("halo"));
+
+        assert_eq!(
+            c.set_partial(""),
+            Some(CaptionEvent::Partial(String::new()))
+        );
+        let snap = c.snapshot();
+        assert!(snap.partial.is_empty());
+        assert!(snap.partial_translation.is_none());
+
+        c.add_final(&segment("hello", 0, 1));
+        assert!(c.snapshot().finals[0].translated_text.is_none());
     }
 
     #[test]

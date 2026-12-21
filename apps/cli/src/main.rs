@@ -312,9 +312,13 @@ impl Common {
         }
     }
 
-    fn captions(&self) -> Captions {
+    fn captions_for_wav(&self) -> Captions {
         Captions::new(CaptionConfig {
-            max_lines: self.max_lines,
+            max_lines: if self.translate {
+                usize::MAX
+            } else {
+                self.max_lines
+            },
             show_partial: !self.no_partial,
         })
     }
@@ -411,7 +415,7 @@ fn transcribe_wav(wav: PathBuf, common: Common) -> Result<()> {
     let model = ModelFiles::load_kind(&common.model_dir()?, common.model_kind())?;
     let wave = Wave::read(&wav.display().to_string())
         .with_context(|| format!("cannot read WAV: {}", wav.display()))?;
-    let mut captions = common.captions();
+    let mut captions = common.captions_for_wav();
     let mut printer = Printer::default();
     let mut translation = if common.translate {
         match (common.whisper_language(), common.target_language.as_deref()) {
@@ -1008,5 +1012,58 @@ fn main() {
     if let Err(err) = run(Cli::parse()) {
         eprintln!("error: {err:#}");
         std::process::exit(2);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use santhra_transcript::{CaptionEvent, Segment, TranslationStatus};
+
+    #[test]
+    fn captions_for_wav_keeps_all_finals_for_delayed_translations() {
+        let common = Common {
+            model_dir: None,
+            preset: "balanced".into(),
+            chunk_ms: None,
+            threads: None,
+            provider: "cpu".into(),
+            language: None,
+            model: None,
+            buffer_ms: None,
+            max_lines: 2,
+            no_partial: false,
+            translate: true,
+            target_language: Some("id".into()),
+        };
+        let mut captions = common.captions_for_wav();
+        let mut ids = Vec::new();
+        for i in 0..6 {
+            let segment = Segment {
+                text: format!("line {i}"),
+                start_ms: i * 1000,
+                end_ms: Some((i + 1) * 1000),
+                status: SegmentStatus::Final,
+                confidence: None,
+            };
+            let Some(CaptionEvent::Final { id, .. }) = captions.add_final(&segment) else {
+                panic!("expected final caption event for segment {i}");
+            };
+            ids.push(id);
+        }
+
+        for (i, id) in ids.iter().enumerate() {
+            captions.set_translation(*id, format!("baris {i}"), TranslationStatus::Completed);
+        }
+
+        let finals = captions.snapshot().finals;
+        assert_eq!(finals.len(), 6);
+        for (i, line) in finals.iter().enumerate() {
+            assert_eq!(line.id, ids[i]);
+            assert_eq!(
+                line.translated_text.as_deref(),
+                Some(format!("baris {i}").as_str())
+            );
+        }
     }
 }

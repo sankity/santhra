@@ -842,6 +842,10 @@ pub fn start_session(s: &mut State) {
     if let Err(err) = settings.save() {
         s.status = crate::i18n::tf!("cannot_save_status", &[("err", &format!("{err:#}"))]);
     }
+    s.translation_error = None;
+    Shared::get()
+        .translation_unavailable
+        .store(false, Ordering::Relaxed);
     match Session::start(settings.session_options()) {
         Ok(session) => {
             let label = session.source_label().to_owned();
@@ -870,12 +874,8 @@ pub fn start_session(s: &mut State) {
                 ]
             );
             s.detected_language = None;
-            s.translation_error = None;
             s.session = Some(session);
             s.session_started_at = Some(Instant::now());
-            Shared::get()
-                .translation_unavailable
-                .store(false, Ordering::Relaxed);
             Shared::get().running.store(true, Ordering::Relaxed);
             crate::tray::refresh();
         }
