@@ -19,6 +19,30 @@ const SUBORDINATORS: &[&str] = &[
     "sebelum", "setelah", "selama", "kecuali",
 ];
 
+const WHEN_AUXILIARIES: &[&str] = &[
+    "did", "do", "does", "is", "are", "was", "were", "will", "would", "can", "could", "should",
+    "shall", "has", "have", "had",
+];
+
+const CONTINUATION_REJECT_OPENERS: &[&str] = &[
+    "what",
+    "who",
+    "where",
+    "why",
+    "how",
+    "apa",
+    "siapa",
+    "dimana",
+    "mengapa",
+    "kenapa",
+    "bagaimana",
+    "because",
+    "although",
+    "karena",
+    "meskipun",
+    "walaupun",
+];
+
 const ABBREVIATIONS: &[&str] = &[
     "dr.", "mr.", "mrs.", "ms.", "prof.", "sr.", "jr.", "st.", "vs.", "etc.", "e.g.", "i.e.",
     "no.", "rp.", "a.m.", "p.m.",
@@ -151,10 +175,32 @@ pub fn is_incomplete_clause(text: &str) -> bool {
     }
     let first = normalize_word(words[0]);
     if SUBORDINATORS.contains(&first.as_str()) {
-        return true;
+        let non_clause_opener = words.get(1).is_some_and(|w| {
+            let second = normalize_word(w);
+            is_when_question(&first, &second) || is_discourse_opener(&first, &second)
+        });
+        if !non_clause_opener {
+            return true;
+        }
     }
     let last = words[words.len() - 1];
     last.trim_end_matches(CLOSING_WRAP).ends_with([',', ';'])
+}
+
+pub fn is_contextual_continuation_candidate(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || has_internal_clause_punct(trimmed) {
+        return false;
+    }
+    if trimmed.trim_end_matches(CLOSING_WRAP).ends_with('?') {
+        return false;
+    }
+    let words: Vec<&str> = trimmed.split_whitespace().collect();
+    if words.len() < 2 {
+        return false;
+    }
+    let first = normalize_word(words[0]);
+    !CONTINUATION_REJECT_OPENERS.contains(&first.as_str())
 }
 
 pub fn join_incomplete_clause(first: &str, second: &str) -> String {
@@ -206,7 +252,11 @@ pub fn split_contextual_translation(
         return None;
     }
     let idx = all_boundaries[0];
-    if idx < 2 || words.len() - idx < 2 {
+    if idx < 2
+        || words.len() - idx < 2
+        || !has_at_least_two_alnum_words(&words[..idx])
+        || !has_at_least_two_alnum_words(&words[idx..])
+    {
         return None;
     }
     let target_word_ratio = first_words as f32 / (first_words + second_words) as f32;
@@ -223,6 +273,35 @@ pub fn split_contextual_translation(
         return None;
     }
     Some((left_text, right_text))
+}
+
+fn is_when_question(first: &str, second: &str) -> bool {
+    first == "when" && WHEN_AUXILIARIES.contains(&second)
+}
+
+fn is_discourse_opener(first: &str, second: &str) -> bool {
+    matches!(
+        (first, second),
+        ("after", "all" | "that")
+            | ("before", "that")
+            | ("since", "then")
+            | ("if", "so")
+            | ("even", "so")
+            | ("karena", "itu")
+            | ("kalau", "begitu")
+            | ("setelah", "itu")
+            | ("sebelum", "itu")
+            | ("meskipun", "begitu" | "demikian")
+            | ("walaupun", "begitu" | "demikian")
+    )
+}
+
+fn has_at_least_two_alnum_words(words: &[&str]) -> bool {
+    words
+        .iter()
+        .filter(|w| w.chars().any(char::is_alphanumeric))
+        .count()
+        >= 2
 }
 
 fn normalize_word(word: &str) -> String {
@@ -762,5 +841,243 @@ mod tests {
             "menyalakan ".repeat(12)
         );
         assert_eq!(split_contextual_translation(&bloated, first, second), None);
+    }
+
+    #[test]
+    fn adversarial_dangling_conjunctions_and_prepositions_en_and_id() {
+        for phrase in [
+            // Dangling EN conjunctions
+            "We prepared the release and",
+            "The build passed locally but",
+            "We can restart now or",
+            "We stopped the job because",
+            // Dangling ID conjunctions
+            "Kami menyiapkan rilis dan",
+            "Proses berhasil berjalan tetapi",
+            "Kami menghentikan layanan karena",
+            "Ini adalah berkas yang",
+            // Preposition tails (EN & ID)
+            "She forwarded the report to",
+            "We tested the service with",
+            "The patch was written for",
+            "Kami menguji layanan di",
+            "Dia mengirim data ke",
+            "Kami menyiapkan ini untuk",
+        ] {
+            assert!(
+                !is_incomplete_clause(phrase),
+                "expected dangling tail not to trigger incomplete clause: {phrase:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn interrogative_when_questions_do_not_trigger_incomplete_clause() {
+        for question in [
+            "When did the meeting start",
+            "When do we ship this",
+            "When does the timer reset",
+            "When is the release",
+            "When are the tests running",
+            "When was it deployed",
+            "When were the logs rotated",
+            "When will the server restart",
+            "When would it finish",
+            "When can we deploy",
+            "When could you review this",
+            "When should we roll back",
+            "When shall we begin",
+            "When has it happened",
+            "When have they arrived",
+            "When had the backup completed",
+            "\"When did the meeting start",
+        ] {
+            assert!(
+                !is_incomplete_clause(question),
+                "expected interrogative when-question not to trigger incomplete clause: {question:?}"
+            );
+        }
+
+        // Genuine subordinate clauses starting with "when" still trigger.
+        assert!(is_incomplete_clause("When we arrived early"));
+        assert!(is_incomplete_clause("When the server restarts"));
+    }
+
+    #[test]
+    fn standalone_discourse_openers_do_not_trigger_incomplete_clause() {
+        for phrase in [
+            // EN
+            "After all we tried yesterday",
+            "After that we restarted everything",
+            "Before that it worked fine",
+            "Since then everything works fine",
+            "If so we can stop now",
+            "Even so it works fine",
+            // ID
+            "Karena itu kita lanjut saja",
+            "Kalau begitu kita mulai sekarang",
+            "Setelah itu kami langsung pulang",
+            "Sebelum itu dia menunggu lama",
+            "Meskipun begitu tetap berjalan baik",
+            "Meskipun demikian hasilnya tetap baik",
+            "Walaupun begitu kita lanjut saja",
+            "Walaupun demikian layanan aman saja",
+        ] {
+            assert!(
+                !is_incomplete_clause(phrase),
+                "expected standalone discourse opener not to trigger incomplete clause: {phrase:?}"
+            );
+        }
+
+        // Explicit trailing comma/semicolon still signals continuation.
+        assert!(is_incomplete_clause("Karena itu kita lanjut,"));
+        assert!(is_incomplete_clause("After all we tried;"));
+    }
+
+    #[test]
+    fn abbreviations_and_decimals_in_incomplete_and_segmented_clauses() {
+        assert!(!is_incomplete_clause("Because Dr. Smith arrived at 14.00."));
+        assert!(is_incomplete_clause("Because Dr. Smith arrived at 14.00"));
+        assert_eq!(
+            segment_for_translation("Because Dr. Smith arrived at 14.00"),
+            vec!["Because Dr. Smith arrived at 14.00"]
+        );
+    }
+
+    #[test]
+    fn contextual_continuation_candidate_filters_questions_and_new_clauses() {
+        // Normal continuations
+        assert!(is_contextual_continuation_candidate(
+            "we had to restart the capture pipeline immediately."
+        ));
+        assert!(is_contextual_continuation_candidate(
+            "kami harus segera memulai ulang layanan perekaman."
+        ));
+        assert!(is_contextual_continuation_candidate(
+            "the new settings will not take effect until a restart."
+        ));
+        assert!(is_contextual_continuation_candidate(
+            "we checked the logs,"
+        ));
+
+        // Empty, whitespace, short, internal punctuation, questions, and subordinator openers
+        for rejected in [
+            "",
+            "   \t\n ",
+            "restart",
+            "is it ready?",
+            "he asked \"is it ready?\"",
+            "What happened next",
+            "Who broke the build",
+            "Where did it go",
+            "Why did it stop",
+            "How does this work",
+            "Apa yang terjadi selanjutnya",
+            "Siapa yang mengubah konfigurasi",
+            "Dimana berkas itu disimpan",
+            "Mengapa layanan ini berhenti",
+            "Kenapa build ini gagal",
+            "Bagaimana cara memperbaiki ini",
+            "Because we had already left",
+            "Although the server recovered",
+            "Karena hujan turun deras",
+            "Meskipun sudah diperbaiki",
+            "Walaupun hasilnya baik",
+            "we restarted, then verified",
+            "first step; second step",
+        ] {
+            assert!(
+                !is_contextual_continuation_candidate(rejected),
+                "expected continuation candidate to be rejected: {rejected:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn split_contextual_translation_rejects_adversarial_inputs() {
+        let first = "Because the server crashed";
+        let second = "we restarted the service";
+
+        // Empty and whitespace-only outputs
+        assert_eq!(split_contextual_translation("", first, second), None);
+        assert_eq!(
+            split_contextual_translation("   \t\n  ", first, second),
+            None
+        );
+
+        // Punctuation-only or single-alnum halves
+        assert_eq!(
+            split_contextual_translation(
+                "-- --, kami menyalakan ulang layanan",
+                "alpha bravo",
+                "we restarted the service"
+            ),
+            None
+        );
+        assert_eq!(
+            split_contextual_translation(
+                "satu --, kami menyalakan ulang",
+                "one two",
+                "we restarted now"
+            ),
+            None
+        );
+        assert_eq!(
+            split_contextual_translation(
+                "karena server mati, -- --",
+                "because server crashed",
+                "two three"
+            ),
+            None
+        );
+        assert_eq!(
+            split_contextual_translation(
+                "karena server mati, — ok",
+                "because server crashed",
+                "two three"
+            ),
+            None
+        );
+
+        // Extreme short and extreme long outputs
+        assert_eq!(split_contextual_translation("a b, c d", first, second), None);
+        let very_long = format!("{} mati, {} layanan", "sangat ".repeat(20), "ulang ".repeat(20));
+        assert_eq!(split_contextual_translation(&very_long, first, second), None);
+
+        // Sentence reordering causing word/char ratio failure
+        assert_eq!(
+            split_contextual_translation(
+                "kami segera menyalakan kembali seluruh layanan produksi, mati",
+                "Because the server crashed abruptly yesterday",
+                "it died"
+            ),
+            None
+        );
+
+        // EN↔ID punctuation differences: single semicolon works; missing or mixed comma+semicolon -> None
+        assert_eq!(
+            split_contextual_translation(
+                "Karena server mati; kami ulang layanan",
+                first,
+                second
+            ),
+            Some(("Karena server mati;".into(), "kami ulang layanan".into()))
+        );
+        assert_eq!(
+            split_contextual_translation(
+                "Karena server mati kami ulang layanan",
+                first,
+                second
+            ),
+            None
+        );
+        assert_eq!(
+            split_contextual_translation(
+                "Karena server mati, kami; ulang layanan",
+                first,
+                second
+            ),
+            None
+        );
     }
 }
