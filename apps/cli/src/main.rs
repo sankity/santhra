@@ -781,6 +781,7 @@ fn live(
                 }
             }
             Message::Failed(err) => bail!(err),
+            Message::TranslationUnavailable(err) => eprintln!("translation unavailable: {err}"),
         }
     }
     Ok(())

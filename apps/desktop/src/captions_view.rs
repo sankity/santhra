@@ -2,9 +2,9 @@ use std::sync::atomic::Ordering;
 
 use rune::{Cx, El, GrowthSpec, OverlaySupport, ScrollSpec, col, el, icon, row, spacer, text};
 use rune_kit::{
-    Badge, BadgeVariant, Button, ButtonVariant, Combobox, ComboboxOption, ControlSize, CopyButton,
-    DescriptionList, Divider, Field, IconButton, IconButtonVariant, Kit, ListRow, Loader,
-    Placement, Popover, RollingText, ScrollBar, SegmentedControl, Slider,
+    Badge, BadgeVariant, Button, ButtonVariant, Callout, Combobox, ComboboxOption, ControlSize,
+    CopyButton, DescriptionList, Divider, Field, IconButton, IconButtonVariant, Kit, ListRow,
+    Loader, Placement, Popover, RollingText, ScrollBar, SegmentedControl, Slider,
 };
 use santhra_models::{entry, speech_language};
 use santhra_runtime::RecognitionPreset;
@@ -128,13 +128,23 @@ pub fn captions_body(
         dark,
     );
 
-    col()
+    let mut workspace = col()
         .key("captions-workspace")
         .grow(1.0)
         .w_full()
-        .min_h(0.0)
-        .child(stage)
-        .child(dock)
+        .min_h(0.0);
+    if let Some(err) = &s.translation_error {
+        workspace = workspace.child(
+            row().w_full().justify_center().px(pad_x).pt(16.0).child(
+                col().w_full().max_w(780.0).child(
+                    Callout::warning()
+                        .description(format!("Translation unavailable: {err}"))
+                        .build(kit),
+                ),
+            ),
+        );
+    }
+    workspace.child(stage).child(dock)
 }
 
 fn empty_stage(
@@ -815,7 +825,9 @@ fn build_partial_caption(_: &State, cx: &mut Cx<State>) -> El {
     let narrow = cx.layout_with("split", |r| r[2] < 760.0).unwrap_or(false);
     let partial_status = if snapshot.partial_translation.is_some() {
         TranslationStatus::Completed
-    } else if settings.effective_partial_translation_enabled() {
+    } else if settings.effective_partial_translation_enabled()
+        && !shared.translation_unavailable.load(Ordering::Relaxed)
+    {
         TranslationStatus::Pending
     } else {
         TranslationStatus::NotRequested

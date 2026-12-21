@@ -306,15 +306,25 @@ fn resolve_sidecar_binary_from(
     current_exe: Option<PathBuf>,
     system_dirs: &[&Path],
     bin_name: &str,
+    allow_release_fallback: bool,
 ) -> PathBuf {
     if let Some(path) = env_override.filter(|p| !p.as_os_str().is_empty()) {
         return path;
     }
-    if let Some(candidate) = current_exe
-        .and_then(|path| path.parent().map(|parent| parent.join(bin_name)))
-        .filter(|candidate| candidate.is_file())
-    {
-        return candidate;
+    if let Some(parent) = current_exe.as_deref().and_then(Path::parent) {
+        let sibling = parent.join(bin_name);
+        if sibling.is_file() {
+            return sibling;
+        }
+        if allow_release_fallback
+            && parent.file_name() == Some(std::ffi::OsStr::new("debug"))
+            && let Some(target_dir) = parent.parent()
+        {
+            let release = target_dir.join("release").join(bin_name);
+            if release.is_file() {
+                return release;
+            }
+        }
     }
     for dir in system_dirs {
         let candidate = dir.join(bin_name);
@@ -339,6 +349,7 @@ fn resolve_sidecar_binary(bin_name: &str) -> PathBuf {
         env::current_exe().ok(),
         system_dirs,
         bin_name,
+        cfg!(debug_assertions),
     )
 }
 
@@ -381,6 +392,7 @@ mod tests {
                 Some(fake_exe.clone()),
                 &system_dirs,
                 "santhra-translate",
+                false,
             ),
             override_path
         );
@@ -392,6 +404,7 @@ mod tests {
                 Some(fake_exe.clone()),
                 &system_dirs,
                 "santhra-translate",
+                false,
             ),
             lib_sidecar
         );
@@ -405,6 +418,7 @@ mod tests {
                 Some(fake_exe.clone()),
                 &system_dirs,
                 "santhra-translate",
+                false,
             ),
             libexec_sidecar
         );
@@ -413,14 +427,78 @@ mod tests {
         let sibling_sidecar = bin_dir.join("santhra-translate");
         fs::write(&sibling_sidecar, b"").unwrap();
         assert_eq!(
-            resolve_sidecar_binary_from(None, Some(fake_exe), &system_dirs, "santhra-translate",),
+            resolve_sidecar_binary_from(
+                None,
+                Some(fake_exe),
+                &system_dirs,
+                "santhra-translate",
+                false,
+            ),
             sibling_sidecar
         );
 
         // When nothing exists locally, falls back to bare binary name on PATH.
         assert_eq!(
-            resolve_sidecar_binary_from(None, None, &[], "santhra-translate"),
+            resolve_sidecar_binary_from(None, None, &[], "santhra-translate", false),
             PathBuf::from("santhra-translate")
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn debug_build_falls_back_to_release_sibling_when_enabled() {
+        let root = make_temp_dir("release-fallback");
+        let debug_dir = root.join("target").join("debug");
+        let release_dir = root.join("target").join("release");
+        let system_dir = root.join("libexec");
+        fs::create_dir_all(&debug_dir).unwrap();
+        fs::create_dir_all(&release_dir).unwrap();
+        fs::create_dir_all(&system_dir).unwrap();
+
+        let fake_exe = debug_dir.join("santhra-desktop");
+        let release_sidecar = release_dir.join("santhra-translate");
+        let system_sidecar = system_dir.join("santhra-translate");
+        fs::write(&release_sidecar, b"").unwrap();
+        fs::write(&system_sidecar, b"").unwrap();
+        let system_dirs = [system_dir.as_path()];
+
+        // Fallback disabled skips target/release/santhra-translate.
+        assert_eq!(
+            resolve_sidecar_binary_from(
+                None,
+                Some(fake_exe.clone()),
+                &system_dirs,
+                "santhra-translate",
+                false,
+            ),
+            system_sidecar
+        );
+
+        // Fallback enabled uses target/release/santhra-translate before system dirs.
+        assert_eq!(
+            resolve_sidecar_binary_from(
+                None,
+                Some(fake_exe.clone()),
+                &system_dirs,
+                "santhra-translate",
+                true,
+            ),
+            release_sidecar
+        );
+
+        // Sibling target/debug/santhra-translate still wins when present.
+        let debug_sidecar = debug_dir.join("santhra-translate");
+        fs::write(&debug_sidecar, b"").unwrap();
+        assert_eq!(
+            resolve_sidecar_binary_from(
+                None,
+                Some(fake_exe),
+                &system_dirs,
+                "santhra-translate",
+                true,
+            ),
+            debug_sidecar
         );
 
         let _ = fs::remove_dir_all(&root);

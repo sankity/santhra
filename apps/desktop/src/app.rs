@@ -83,6 +83,7 @@ pub struct Shared {
     pub tray_available: AtomicBool,
     pub shortcut_error: Mutex<Option<String>>,
     pub model_ok: AtomicBool,
+    pub translation_unavailable: AtomicBool,
     pub running: AtomicBool,
     pub dark: AtomicBool,
     pub font: Mutex<FontChoice>,
@@ -129,6 +130,7 @@ impl Shared {
                 tray_available: AtomicBool::new(false),
                 shortcut_error: Mutex::new(None),
                 model_ok: AtomicBool::new(model_ok),
+                translation_unavailable: AtomicBool::new(false),
                 running: AtomicBool::new(false),
                 dark: AtomicBool::new(true),
                 repaint_until: Mutex::new(None),
@@ -433,6 +435,7 @@ pub struct State {
     pub session_started_at: Option<Instant>,
     pub status: String,
     pub detected_language: Option<String>,
+    pub translation_error: Option<String>,
     pub sidebar_pane: PaneState,
     pub inspector_pane: PaneState,
     pub auto_sidebar: bool,
@@ -512,6 +515,7 @@ impl State {
             session_started_at: None,
             status: crate::i18n::t!("idle").into(),
             detected_language: None,
+            translation_error: None,
             sidebar_pane: PaneState::new(settings.sidebar_width.unwrap_or(244.0))
                 .range(196.0, 340.0),
             inspector_pane,
@@ -717,6 +721,14 @@ pub fn poll_main(s: &mut State, _: f64, tx: &mut rune::Tx) -> bool {
                     crate::notify::post(crate::notify::Event::SourceLost(label.clone()));
                     s.status = crate::i18n::tf!("fallback_status", &[("label", &label)]);
                 }
+                Message::TranslationUnavailable(err) => {
+                    message_changed = true;
+                    only_partial_caption = false;
+                    s.translation_error = Some(err);
+                    shared
+                        .translation_unavailable
+                        .store(true, Ordering::Relaxed);
+                }
                 Message::Stopped { dropped } => {
                     message_changed = true;
                     only_partial_caption = false;
@@ -726,10 +738,14 @@ pub fn poll_main(s: &mut State, _: f64, tx: &mut rune::Tx) -> bool {
                         crate::i18n::t!("idle").into()
                     };
                     s.detected_language = None;
+                    s.translation_error = None;
                     s.session = None;
                     s.session_started_at = None;
                     s.history.dirty = true;
                     s.recent_dirty = true;
+                    shared
+                        .translation_unavailable
+                        .store(false, Ordering::Relaxed);
                     Shared::get().running.store(false, Ordering::Relaxed);
                     crate::tray::refresh();
                 }
@@ -739,8 +755,12 @@ pub fn poll_main(s: &mut State, _: f64, tx: &mut rune::Tx) -> bool {
                     crate::notify::post(crate::notify::Event::CaptureFailed(err.clone()));
                     s.status = crate::i18n::tf!("error_status", &[("err", &err)]);
                     s.detected_language = None;
+                    s.translation_error = None;
                     s.session = None;
                     s.session_started_at = None;
+                    shared
+                        .translation_unavailable
+                        .store(false, Ordering::Relaxed);
                     Shared::get().running.store(false, Ordering::Relaxed);
                     crate::tray::refresh();
                 }
@@ -850,8 +870,12 @@ pub fn start_session(s: &mut State) {
                 ]
             );
             s.detected_language = None;
+            s.translation_error = None;
             s.session = Some(session);
             s.session_started_at = Some(Instant::now());
+            Shared::get()
+                .translation_unavailable
+                .store(false, Ordering::Relaxed);
             Shared::get().running.store(true, Ordering::Relaxed);
             crate::tray::refresh();
         }

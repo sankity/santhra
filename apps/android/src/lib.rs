@@ -122,6 +122,7 @@ impl LiveSession {
                             | santhra_runtime::Message::Failed(_) => {
                                 ended = true;
                             }
+                            santhra_runtime::Message::TranslationUnavailable(_) => {}
                             _ => {}
                         }
                         {
@@ -909,6 +910,7 @@ fn poll(s: &mut State, now: f64, tx: &mut rune::Tx) -> bool {
                 changed = true;
                 s.push_toast(&label, None, false);
             }
+            santhra_runtime::Message::TranslationUnavailable(_) => {}
         }
     }
 

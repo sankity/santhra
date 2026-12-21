@@ -92,6 +92,8 @@ pub enum Message {
     Fallback {
         label: String,
     },
+    /// Translation was requested but could not start; carries the reason.
+    TranslationUnavailable(String),
 }
 
 pub struct Session {
@@ -115,23 +117,16 @@ fn entry_matches_pair(entry: &santhra_models::ModelEntry, pair: &LanguagePair) -
 fn resolve_translation_model(
     pair: &LanguagePair,
     preferred_id: Option<&str>,
-) -> Option<(&'static santhra_models::ModelEntry, PathBuf)> {
+) -> Result<(&'static santhra_models::ModelEntry, PathBuf), String> {
     if let Some(id) = preferred_id {
         if let Some(entry) = santhra_models::entry(id)
             && entry_matches_pair(entry, pair)
         {
-            let dir = match santhra_models::model_dir(id) {
-                Ok(dir) => dir,
-                Err(err) => {
-                    eprintln!("translation disabled: {err:#}");
-                    return None;
-                }
-            };
+            let dir = santhra_models::model_dir(id).map_err(|err| format!("{err:#}"))?;
             if !santhra_models::files_present(entry, &dir) {
-                eprintln!("translation disabled: model {id} is not downloaded");
-                return None;
+                return Err(format!("model {id} is not downloaded"));
             }
-            return Some((entry, dir));
+            return Ok((entry, dir));
         }
         eprintln!(
             "translation: {id} does not support {}→{}, searching installed models",
@@ -146,14 +141,13 @@ fn resolve_translation_model(
         if let Ok(dir) = santhra_models::model_dir(entry.id)
             && santhra_models::files_present(entry, &dir)
         {
-            return Some((entry, dir));
+            return Ok((entry, dir));
         }
     }
-    eprintln!(
-        "translation disabled: no installed model supports {}→{}",
+    Err(format!(
+        "no installed model supports {}→{}",
         pair.source, pair.target
-    );
-    None
+    ))
 }
 
 pub fn open_translation_coordinator(
@@ -171,13 +165,13 @@ pub fn open_translation_coordinator(
     )
 }
 
-pub fn open_translation_coordinator_with_profile(
+fn try_open_translation_coordinator(
     source: &str,
     target: &str,
     model_id: Option<&str>,
     partial_enabled: bool,
     profile: TranslationResourceProfile,
-) -> Option<TranslationCoordinator> {
+) -> Result<TranslationCoordinator, String> {
     let pair = LanguagePair::new(source, target);
     let (entry, dir) = resolve_translation_model(&pair, model_id)?;
     let metadata = TranslationModelMetadata {
@@ -193,44 +187,49 @@ pub fn open_translation_coordinator_with_profile(
     #[cfg(not(target_os = "android"))]
     let created =
         SidecarProvider::new_with_threads(metadata, &dir, &pair.source, &pair.target, threads);
-    match created {
-        Ok(provider) => Some(TranslationCoordinator::new(
-            TranslationQueue::new(provider),
-            pair,
-            partial_enabled,
-        )),
-        Err(err) => {
-            eprintln!("translation disabled: cannot load {}: {err:#}", entry.id);
+    created
+        .map(|provider| {
+            TranslationCoordinator::new(TranslationQueue::new(provider), pair, partial_enabled)
+        })
+        .map_err(|err| format!("cannot load {}: {err:#}", entry.id))
+}
+
+pub fn open_translation_coordinator_with_profile(
+    source: &str,
+    target: &str,
+    model_id: Option<&str>,
+    partial_enabled: bool,
+    profile: TranslationResourceProfile,
+) -> Option<TranslationCoordinator> {
+    match try_open_translation_coordinator(source, target, model_id, partial_enabled, profile) {
+        Ok(coordinator) => Some(coordinator),
+        Err(reason) => {
+            eprintln!("translation disabled: {reason}");
             None
         }
     }
 }
 
-fn build_translation(opts: &SessionOptions) -> Option<TranslationCoordinator> {
+fn build_translation(opts: &SessionOptions) -> Result<Option<TranslationCoordinator>, String> {
     if !opts.translation_enabled {
-        return None;
+        return Ok(None);
     }
-    let source = match opts.language.as_deref() {
-        Some(source) => source,
-        None => {
-            eprintln!("translation disabled: ASR language is unknown");
-            return None;
-        }
-    };
-    let target = match opts.target_language.as_deref() {
-        Some(target) => target,
-        None => {
-            eprintln!("translation disabled: target language is unset");
-            return None;
-        }
-    };
-    open_translation_coordinator_with_profile(
+    let source = opts
+        .language
+        .as_deref()
+        .ok_or_else(|| "ASR language is unknown".to_owned())?;
+    let target = opts
+        .target_language
+        .as_deref()
+        .ok_or_else(|| "target language is unset".to_owned())?;
+    try_open_translation_coordinator(
         source,
         target,
         opts.translation_model_id.as_deref(),
         opts.partial_translation_enabled,
         TranslationResourceProfile::from_preset(opts.preset),
     )
+    .map(Some)
 }
 
 impl Session {
@@ -348,7 +347,14 @@ impl Session {
                     }
                 }
 
-                let mut translation = build_translation(&opts);
+                let mut translation = match build_translation(&opts) {
+                    Ok(coordinator) => coordinator,
+                    Err(reason) => {
+                        eprintln!("translation disabled: {reason}");
+                        let _ = tx.send(Message::TranslationUnavailable(reason));
+                        None
+                    }
+                };
                 let mut segment_ids: HashMap<u64, i64> = HashMap::new();
                 let mut feed = |events: crate::asr::Events| {
                     if let Some(partial) = &events.partial
