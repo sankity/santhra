@@ -373,7 +373,7 @@ impl Session {
                             if let (Some(store), Some(id)) = (storage.as_ref(), session_id) {
                                 match store.append_final(id, &segment) {
                                     Ok(inserted) => {
-                                        segment_ids.insert(caption_id, inserted);
+                                        record_segment_id(&mut segment_ids, caption_id, inserted);
                                         db_id = Some(inserted);
                                     }
                                     Err(err) => {
@@ -702,6 +702,15 @@ fn process_chunk(
     out
 }
 
+const MAX_TRACKED_SEGMENT_IDS: u64 = 128;
+
+fn record_segment_id(segment_ids: &mut HashMap<u64, i64>, caption_id: u64, db_id: i64) {
+    segment_ids.insert(caption_id, db_id);
+    if segment_ids.len() > MAX_TRACKED_SEGMENT_IDS as usize {
+        segment_ids.retain(|id, _| caption_id.saturating_sub(*id) < MAX_TRACKED_SEGMENT_IDS);
+    }
+}
+
 fn asr_options(opts: &SessionOptions, vad_active: bool) -> AsrOptions {
     let caption_translation = opts.translation_enabled;
     AsrOptions {
@@ -941,5 +950,25 @@ mod tests {
             Some(Reconnect::Same)
         );
         assert_eq!(next_attempt(&Target::App(7), true, 2), None);
+    }
+
+    #[test]
+    fn record_segment_id_keeps_map_bounded_to_recent_window() {
+        let mut segment_ids = HashMap::new();
+        for caption_id in 0..300u64 {
+            record_segment_id(&mut segment_ids, caption_id, caption_id as i64 + 1000);
+        }
+        assert!(segment_ids.len() <= MAX_TRACKED_SEGMENT_IDS as usize);
+        assert_eq!(segment_ids.len(), MAX_TRACKED_SEGMENT_IDS as usize);
+        let cutoff = 300u64 - MAX_TRACKED_SEGMENT_IDS;
+        for id in 0..cutoff {
+            assert!(
+                !segment_ids.contains_key(&id),
+                "old id {id} should be pruned"
+            );
+        }
+        for id in cutoff..300u64 {
+            assert_eq!(segment_ids.get(&id), Some(&(id as i64 + 1000)));
+        }
     }
 }

@@ -275,13 +275,27 @@ pub struct TranslationQueue {
     metrics: Arc<TranslationMetrics>,
 }
 
+fn send_final_update(
+    updates: &SyncSender<TranslationUpdate>,
+    update: TranslationUpdate,
+    non_blocking: bool,
+) -> bool {
+    if non_blocking {
+        updates.try_send(update).is_ok()
+    } else {
+        updates.send(update).is_ok()
+    }
+}
+
 fn execute_final_chunk(
     provider: &mut impl TranslationProvider,
     chunk: Vec<QueuedJob>,
     options: TranslationDecodeOptions,
     updates: &SyncSender<TranslationUpdate>,
     metrics: &TranslationMetrics,
-) {
+    non_blocking_updates: bool,
+    shutdown_flag: &AtomicBool,
+) -> bool {
     let mut requests = Vec::with_capacity(chunk.len());
     let mut enqueued_times = Vec::with_capacity(chunk.len());
     let mut wait_samples = Vec::with_capacity(chunk.len());
@@ -305,7 +319,7 @@ fn execute_final_chunk(
         }
     }
     if requests.is_empty() {
-        return;
+        return true;
     }
 
     metrics
@@ -340,27 +354,50 @@ fn execute_final_chunk(
     let mut results = results.into_iter();
     for request in requests {
         let segment_id = request.segment_id;
+        let non_blocking = non_blocking_updates || shutdown_flag.load(Ordering::Acquire);
         match results.next() {
             Some(Ok(result)) => {
+                if !send_final_update(
+                    updates,
+                    TranslationUpdate::Final { segment_id, result },
+                    non_blocking,
+                ) && non_blocking
+                {
+                    return false;
+                }
                 metrics.completed_finals.fetch_add(1, Ordering::Relaxed);
-                let _ = updates.send(TranslationUpdate::Final { segment_id, result });
             }
             Some(Err(err)) => {
+                if !send_final_update(
+                    updates,
+                    TranslationUpdate::Failed {
+                        segment_id: Some(segment_id),
+                        message: err.to_string(),
+                    },
+                    non_blocking,
+                ) && non_blocking
+                {
+                    return false;
+                }
                 metrics.failed_finals.fetch_add(1, Ordering::Relaxed);
-                let _ = updates.send(TranslationUpdate::Failed {
-                    segment_id: Some(segment_id),
-                    message: err.to_string(),
-                });
             }
             None => {
+                if !send_final_update(
+                    updates,
+                    TranslationUpdate::Failed {
+                        segment_id: Some(segment_id),
+                        message: "translation backend returned no result".into(),
+                    },
+                    non_blocking,
+                ) && non_blocking
+                {
+                    return false;
+                }
                 metrics.failed_finals.fetch_add(1, Ordering::Relaxed);
-                let _ = updates.send(TranslationUpdate::Failed {
-                    segment_id: Some(segment_id),
-                    message: "translation backend returned no result".into(),
-                });
             }
         }
     }
+    true
 }
 
 fn execute_partial(
@@ -509,27 +546,38 @@ impl TranslationQueue {
                 }
 
                 let had_finals = !batch.finals.is_empty();
+                let mut updates_blocked = false;
                 let mut finals = batch.finals.into_iter();
                 loop {
                     let chunk: Vec<QueuedJob> = finals.by_ref().take(max_batch_size).collect();
                     if chunk.is_empty() {
                         break;
                     }
-                    execute_final_chunk(
+                    if !execute_final_chunk(
                         &mut provider,
                         chunk,
                         config.final_options,
                         &updates_tx,
                         &worker_metrics,
-                    );
+                        batch.shutdown,
+                        &worker_shutdown,
+                    ) {
+                        updates_blocked = true;
+                        break;
+                    }
                 }
 
-                if !batch.shutdown
+                if !updates_blocked
+                    && !batch.shutdown
                     && !worker_shutdown.load(Ordering::Acquire)
                     && let Some(partial) = batch.partial
                 {
                     let mut preempted = false;
                     if had_finals {
+                        let old_token = match &partial.job {
+                            TranslationJob::Partial { token, .. } => *token,
+                            _ => 0,
+                        };
                         for queued in incoming.try_iter() {
                             worker_queued_jobs.fetch_sub(1, Ordering::Relaxed);
                             pending_next.push_back(queued);
@@ -538,6 +586,9 @@ impl TranslationQueue {
                             matches!(
                                 queued.job,
                                 TranslationJob::Final { .. } | TranslationJob::Shutdown
+                            ) || matches!(
+                                queued.job,
+                                TranslationJob::Partial { token, .. } if token > old_token
                             )
                         }) {
                             worker_metrics
@@ -565,26 +616,32 @@ impl TranslationQueue {
                 }
 
                 if batch.shutdown || worker_shutdown.load(Ordering::Acquire) {
-                    // Drain any already-queued finals before exiting; skip partials and shutdown sentinels.
-                    let mut remaining = pending_next
-                        .drain(..)
-                        .chain(incoming.try_iter().inspect(|_| {
-                            worker_queued_jobs.fetch_sub(1, Ordering::Relaxed);
-                        }))
-                        .filter(|queued| matches!(queued.job, TranslationJob::Final { .. }));
-                    loop {
-                        let chunk: Vec<QueuedJob> =
-                            remaining.by_ref().take(max_batch_size).collect();
-                        if chunk.is_empty() {
-                            break;
+                    if !updates_blocked {
+                        // Drain any already-queued finals before exiting; skip partials and shutdown sentinels.
+                        let mut remaining = pending_next
+                            .drain(..)
+                            .chain(incoming.try_iter().inspect(|_| {
+                                worker_queued_jobs.fetch_sub(1, Ordering::Relaxed);
+                            }))
+                            .filter(|queued| matches!(queued.job, TranslationJob::Final { .. }));
+                        loop {
+                            let chunk: Vec<QueuedJob> =
+                                remaining.by_ref().take(max_batch_size).collect();
+                            if chunk.is_empty() {
+                                break;
+                            }
+                            if !execute_final_chunk(
+                                &mut provider,
+                                chunk,
+                                config.final_options,
+                                &updates_tx,
+                                &worker_metrics,
+                                true,
+                                &worker_shutdown,
+                            ) {
+                                break;
+                            }
                         }
-                        execute_final_chunk(
-                            &mut provider,
-                            chunk,
-                            config.final_options,
-                            &updates_tx,
-                            &worker_metrics,
-                        );
                     }
                     break;
                 }
@@ -1661,5 +1718,274 @@ mod tests {
         assert!(metrics.e2e_p95_ms >= metrics.e2e_p50_ms);
         assert!(metrics.inference_p50_ms >= 5);
         assert!(metrics.e2e_p95_ms >= metrics.inference_p50_ms);
+    }
+
+    #[test]
+    fn newer_partial_preempts_stale_partial_after_final_batch() {
+        struct TwoGateProvider {
+            metadata: TranslationModelMetadata,
+            calls: Arc<Mutex<Vec<String>>>,
+            started0_tx: Option<mpsc::Sender<()>>,
+            gate0: Arc<(Mutex<bool>, Condvar)>,
+            started1_tx: Option<mpsc::Sender<()>>,
+            gate1: Arc<(Mutex<bool>, Condvar)>,
+        }
+
+        impl TranslationProvider for TwoGateProvider {
+            fn metadata(&self) -> &TranslationModelMetadata {
+                &self.metadata
+            }
+
+            fn translate(
+                &mut self,
+                request: &TranslationRequest,
+            ) -> Result<TranslationResult, TranslationError> {
+                self.calls.lock().unwrap().push(request.text.clone());
+                if request.text == "final-0"
+                    && let Some(tx) = self.started0_tx.take()
+                {
+                    let _ = tx.send(());
+                    let (lock, cvar) = &*self.gate0;
+                    let mut open = lock.lock().unwrap();
+                    while !*open {
+                        open = cvar.wait(open).unwrap();
+                    }
+                } else if request.text == "final-1"
+                    && let Some(tx) = self.started1_tx.take()
+                {
+                    let _ = tx.send(());
+                    let (lock, cvar) = &*self.gate1;
+                    let mut open = lock.lock().unwrap();
+                    while !*open {
+                        open = cvar.wait(open).unwrap();
+                    }
+                }
+                Ok(TranslationResult {
+                    segment_id: request.segment_id,
+                    pair: request.pair.clone(),
+                    text: format!("id:{}", request.text),
+                    model_id: self.metadata.id.clone(),
+                    confidence: None,
+                })
+            }
+        }
+
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let (started0_tx, started0_rx) = mpsc::channel();
+        let (started1_tx, started1_rx) = mpsc::channel();
+        let gate0 = Arc::new((Mutex::new(false), Condvar::new()));
+        let gate1 = Arc::new((Mutex::new(false), Condvar::new()));
+        let provider = TwoGateProvider {
+            metadata: test_metadata(),
+            calls: calls.clone(),
+            started0_tx: Some(started0_tx),
+            gate0: gate0.clone(),
+            started1_tx: Some(started1_tx),
+            gate1: gate1.clone(),
+        };
+        let config = TranslationSchedulerConfig {
+            max_batch_size: 2,
+            max_batch_wait_ms: 0,
+            ..TranslationSchedulerConfig::default()
+        };
+        let mut queue = TranslationQueue::new_with_config(provider, config);
+        let pair = LanguagePair::new("en", "id");
+
+        queue
+            .submit(TranslationJob::Final {
+                segment_id: 0,
+                text: "final-0".into(),
+                pair: pair.clone(),
+            })
+            .unwrap();
+        started0_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+
+        // Queue Final(1) and Partial(1) together so the next batch holds both.
+        queue
+            .submit(TranslationJob::Final {
+                segment_id: 1,
+                text: "final-1".into(),
+                pair: pair.clone(),
+            })
+            .unwrap();
+        queue
+            .submit(TranslationJob::Partial {
+                token: 1,
+                text: "partial-1".into(),
+                pair: pair.clone(),
+            })
+            .unwrap();
+
+        {
+            let (lock, cvar) = &*gate0;
+            *lock.lock().unwrap() = true;
+            cvar.notify_all();
+        }
+        started1_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+
+        // While Final(1) executes, enqueue a newer Partial(2) with no Final(2).
+        queue
+            .submit(TranslationJob::Partial {
+                token: 2,
+                text: "partial-2".into(),
+                pair,
+            })
+            .unwrap();
+        {
+            let (lock, cvar) = &*gate1;
+            *lock.lock().unwrap() = true;
+            cvar.notify_all();
+        }
+
+        let mut got_finals = Vec::new();
+        let mut got_partials = Vec::new();
+        for _ in 0..3 {
+            match queue
+                .updates()
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap()
+            {
+                TranslationUpdate::Final { segment_id, result } => {
+                    got_finals.push((segment_id, result.text));
+                }
+                TranslationUpdate::Partial { token, result, .. } => {
+                    got_partials.push((token, result.text));
+                }
+                other => panic!("unexpected update: {other:?}"),
+            }
+        }
+        queue.shutdown();
+
+        assert_eq!(
+            got_finals,
+            vec![(0, "id:final-0".to_owned()), (1, "id:final-1".to_owned())]
+        );
+        assert_eq!(got_partials, vec![(2, "id:partial-2".to_owned())]);
+
+        let recorded = calls.lock().unwrap();
+        assert_eq!(recorded.as_slice(), &["final-0", "final-1", "partial-2"]);
+        drop(recorded);
+
+        assert!(queue.metrics().dropped_stale_partials >= 1);
+    }
+
+    #[test]
+    fn shutdown_does_not_deadlock_when_updates_channel_is_saturated() {
+        struct GatedFinalProvider {
+            metadata: TranslationModelMetadata,
+            gate_on: i64,
+            started_tx: Option<mpsc::Sender<()>>,
+            gate: Arc<(Mutex<bool>, Condvar)>,
+        }
+
+        impl TranslationProvider for GatedFinalProvider {
+            fn metadata(&self) -> &TranslationModelMetadata {
+                &self.metadata
+            }
+
+            fn translate(
+                &mut self,
+                request: &TranslationRequest,
+            ) -> Result<TranslationResult, TranslationError> {
+                if request.segment_id == self.gate_on
+                    && let Some(tx) = self.started_tx.take()
+                {
+                    let _ = tx.send(());
+                    let (lock, cvar) = &*self.gate;
+                    let mut open = lock.lock().unwrap();
+                    while !*open {
+                        open = cvar.wait(open).unwrap();
+                    }
+                }
+                Ok(TranslationResult {
+                    segment_id: request.segment_id,
+                    pair: request.pair.clone(),
+                    text: format!("id:{}", request.text),
+                    model_id: self.metadata.id.clone(),
+                    confidence: None,
+                })
+            }
+        }
+
+        let (started_tx, started_rx) = mpsc::channel();
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let provider = GatedFinalProvider {
+            metadata: test_metadata(),
+            gate_on: TRANSLATION_UPDATES_CAPACITY as i64,
+            started_tx: Some(started_tx),
+            gate: gate.clone(),
+        };
+        let config = TranslationSchedulerConfig {
+            max_batch_size: 2,
+            max_batch_wait_ms: 0,
+            ..TranslationSchedulerConfig::default()
+        };
+        let mut queue = TranslationQueue::new_with_config(provider, config);
+        let pair = LanguagePair::new("en", "id");
+
+        // Saturate the entire bounded updates channel without draining it.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        for i in 0..TRANSLATION_UPDATES_CAPACITY as i64 {
+            let mut job = TranslationJob::Final {
+                segment_id: i,
+                text: format!("fill-{i}"),
+                pair: pair.clone(),
+            };
+            while let Err(TrySendError::Full(returned)) = queue.submit(job) {
+                assert!(Instant::now() < deadline, "timed out submitting fill-{i}");
+                std::thread::yield_now();
+                job = returned;
+            }
+        }
+        while queue.metrics().completed_finals < TRANSLATION_UPDATES_CAPACITY as u64 {
+            assert!(Instant::now() < deadline, "timed out filling updates");
+            std::thread::yield_now();
+        }
+
+        // Hold the next final in the provider while queueing 4 more finals behind it.
+        let base = TRANSLATION_UPDATES_CAPACITY as i64;
+        queue
+            .submit(TranslationJob::Final {
+                segment_id: base,
+                text: format!("overflow-{base}"),
+                pair: pair.clone(),
+            })
+            .unwrap();
+        started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        for i in 1..=4 {
+            queue
+                .submit(TranslationJob::Final {
+                    segment_id: base + i,
+                    text: format!("overflow-{}", base + i),
+                    pair: pair.clone(),
+                })
+                .unwrap();
+        }
+
+        let shutdown_flag = queue.shutdown_flag.clone();
+        let opener = std::thread::spawn(move || {
+            while !shutdown_flag.load(Ordering::Acquire) {
+                std::thread::yield_now();
+            }
+            let (lock, cvar) = &*gate;
+            *lock.lock().unwrap() = true;
+            cvar.notify_all();
+        });
+
+        let (done_tx, done_rx) = mpsc::channel();
+        let shutdown_thread = std::thread::spawn(move || {
+            queue.shutdown();
+            let _ = done_tx.send(queue.metrics());
+        });
+
+        let metrics = done_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("queue.shutdown() deadlocked when updates channel was saturated");
+        opener.join().unwrap();
+        shutdown_thread.join().unwrap();
+        assert_eq!(
+            metrics.completed_finals,
+            TRANSLATION_UPDATES_CAPACITY as u64
+        );
     }
 }

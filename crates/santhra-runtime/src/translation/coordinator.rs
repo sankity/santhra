@@ -232,6 +232,18 @@ impl TranslationCoordinator {
                                     &child_tr,
                                 );
                                 changed = true;
+                            } else if let Some(cached) = self.cache_lookup(&pending.cache_key) {
+                                captions.set_translation(
+                                    id,
+                                    cached.clone(),
+                                    TranslationStatus::Completed,
+                                );
+                                persist_translation(
+                                    storage,
+                                    segment_ids.get(&id).copied(),
+                                    &cached,
+                                );
+                                changed = true;
                             } else {
                                 // Resubmit child standalone so S2 completes cleanly without duplicating S1.
                                 let prev_dropped = self.queue.metrics().dropped_finals;
@@ -339,6 +351,13 @@ impl TranslationCoordinator {
         }
         self.queue.shutdown();
         self.drain(captions, storage, segment_ids);
+        if !self.deferred_finals.is_empty() {
+            while let Some(deferred) = self.deferred_finals.pop_front() {
+                captions.clear_translation(deferred.caption_id, TranslationStatus::Failed);
+                self.queue.record_dropped_final();
+            }
+            self.queue.set_deferred_depth(0);
+        }
     }
 
     fn enqueue_or_defer_final(
@@ -2085,5 +2104,115 @@ mod tests {
             done_metrics.deferred_enqueued_finals,
             (MAX_DEFERRED_FINALS + overflow) as u64
         );
+    }
+
+    #[test]
+    fn contextual_fallback_uses_final_cache_without_resubmitting() {
+        let (_tmp, storage) = TempDb::open();
+        let session = storage
+            .create_session("ctx-cache", "mock-asr", "default", Some("en".into()))
+            .unwrap();
+        let (queue, updates_tx, jobs_rx) = TranslationQueue::test_channel();
+        let mut coord = TranslationCoordinator::new(queue, pair(), false);
+        let mut captions = captions();
+        let mut segment_ids = HashMap::new();
+
+        let (id1, seg1) = add_final(&mut captions, "Because the server crashed", 0, 1000);
+        let db1 = storage.append_final(session.id, &seg1).unwrap();
+        segment_ids.insert(id1, db1);
+        coord.on_final(id1, &seg1.text, &mut captions, Some(&storage), Some(db1));
+        assert!(matches!(
+            jobs_rx.try_recv(),
+            Ok(TranslationJob::Final { segment_id, .. }) if segment_id == id1 as i64
+        ));
+
+        let (id2, seg2) = add_final(&mut captions, "we restarted the service.", 1000, 2000);
+        let db2 = storage.append_final(session.id, &seg2).unwrap();
+        segment_ids.insert(id2, db2);
+        coord.on_final(id2, &seg2.text, &mut captions, Some(&storage), Some(db2));
+        assert!(matches!(
+            jobs_rx.try_recv(),
+            Ok(TranslationJob::Final { segment_id, .. }) if segment_id == id2 as i64
+        ));
+
+        // Seed cache for child after the contextual join was already dispatched.
+        coord.cache_insert(
+            final_cache_key(&pair(), &seg2.text),
+            "kami memulai ulang layanan.".into(),
+        );
+        // Send an unsplittable combined translation to trigger standalone fallback.
+        updates_tx
+            .send(TranslationUpdate::Final {
+                segment_id: id2 as i64,
+                result: result(id2 as i64, "tanpa tanda baca pemisah"),
+            })
+            .unwrap();
+
+        assert!(coord.drain(&mut captions, Some(&storage), &segment_ids));
+        assert!(
+            jobs_rx.try_recv().is_err(),
+            "cache hit on contextual fallback must not resubmit a job"
+        );
+        // Only the standalone parent remains pending; child completed from cache.
+        assert!(!coord.pending_finals.contains_key(&id2));
+        assert_eq!(coord.pending_finals(), 1);
+
+        let line = captions
+            .snapshot()
+            .finals
+            .into_iter()
+            .find(|l| l.id == id2)
+            .expect("child caption present");
+        assert_eq!(line.translation_status, TranslationStatus::Completed);
+        assert_eq!(
+            line.translated_text.as_deref(),
+            Some("kami memulai ulang layanan.")
+        );
+
+        let rows = storage.segments(session.id).unwrap();
+        assert_eq!(
+            rows.iter()
+                .find(|r| r.id == db2)
+                .and_then(|r| r.translated_text.as_deref()),
+            Some("kami memulai ulang layanan.")
+        );
+    }
+
+    #[test]
+    fn shutdown_and_drain_marks_unflushed_deferred_finals_failed() {
+        use crate::translation::TRANSLATION_QUEUE_CAPACITY;
+
+        let (queue, _updates_tx, _jobs_rx) = TranslationQueue::test_channel();
+        let mut coord = TranslationCoordinator::new(queue, pair(), false);
+        let overflow = 3usize;
+        let total = TRANSLATION_QUEUE_CAPACITY + overflow;
+        let mut captions = Captions::new(CaptionConfig {
+            max_lines: total + 4,
+            show_partial: false,
+        });
+
+        let mut deferred_ids = Vec::new();
+        for i in 0..total {
+            let text = format!("Shutdown deferred item {i}.");
+            let (id, seg) = add_final(&mut captions, &text, (i as u64) * 100, (i as u64 + 1) * 100);
+            coord.on_final(id, &seg.text, &mut captions, None, None);
+            if i >= TRANSLATION_QUEUE_CAPACITY {
+                deferred_ids.push(id);
+            }
+        }
+        assert_eq!(coord.metrics().deferred_queue_depth, overflow as u64);
+
+        coord.shutdown_and_drain(&mut captions, None, &HashMap::new());
+
+        let metrics = coord.metrics();
+        assert_eq!(metrics.deferred_queue_depth, 0);
+        assert_eq!(metrics.dropped_finals, overflow as u64);
+
+        let finals = captions.snapshot().finals;
+        for id in deferred_ids {
+            let line = finals.iter().find(|l| l.id == id).expect("caption present");
+            assert_eq!(line.translation_status, TranslationStatus::Failed);
+            assert_eq!(line.translated_text, None);
+        }
     }
 }

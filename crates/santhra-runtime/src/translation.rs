@@ -8,7 +8,7 @@ pub mod sidecar;
 use std::fmt;
 use std::path::PathBuf;
 
-pub use coordinator::{PARTIAL_DEBOUNCE_MAX_MS, TranslationCoordinator};
+pub use coordinator::{MAX_DEFERRED_FINALS, PARTIAL_DEBOUNCE_MAX_MS, TranslationCoordinator};
 #[cfg(target_os = "android")]
 pub use ct2::Ct2Provider;
 pub use scheduler::{
