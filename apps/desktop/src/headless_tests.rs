@@ -18,10 +18,15 @@ static UI_TEST_LOCK: Mutex<()> = Mutex::new(());
 static TMP_SEQ: AtomicUsize = AtomicUsize::new(0);
 
 const FRAME_DT: f64 = 1.0 / 60.0;
+const CONFIG_ENV: &str = if cfg!(windows) {
+    "APPDATA"
+} else {
+    "XDG_CONFIG_HOME"
+};
 
 struct TestGuard<'a> {
     tmp_dir: PathBuf,
-    prev_xdg_config: Option<OsString>,
+    prev_config_env: Option<OsString>,
     // Kept last so cleanup and env restoration finish before releasing UI_TEST_LOCK.
     _lock: MutexGuard<'a, ()>,
 }
@@ -39,13 +44,13 @@ impl Drop for TestGuard<'_> {
         *shared.download.lock().unwrap() = DownloadStatus::Idle;
         *shared.overlay_area.lock().unwrap() = None;
 
-        // shortcut: restores XDG_CONFIG_HOME under UI_TEST_LOCK because Settings::save() has no
+        // shortcut: restores CONFIG_ENV under UI_TEST_LOCK because Settings::save() has no
         // injectable path; replace with a Shared config-path override if tests race with env reads.
         // SAFETY: serialized with other headless UI tests by UI_TEST_LOCK.
         unsafe {
-            match &self.prev_xdg_config {
-                Some(val) => std::env::set_var("XDG_CONFIG_HOME", val),
-                None => std::env::remove_var("XDG_CONFIG_HOME"),
+            match &self.prev_config_env {
+                Some(val) => std::env::set_var(CONFIG_ENV, val),
+                None => std::env::remove_var(CONFIG_ENV),
             }
         }
         let _ = std::fs::remove_dir_all(&self.tmp_dir);
@@ -63,12 +68,12 @@ fn reset_shared_for_test() -> TestGuard<'static> {
     let config_dir = tmp_dir.join("config");
     std::fs::create_dir_all(&config_dir).expect("create temp config dir");
 
-    let prev_xdg_config = std::env::var_os("XDG_CONFIG_HOME");
-    // shortcut: redirects XDG_CONFIG_HOME under UI_TEST_LOCK before Shared::get() so clicks that
-    // call save_settings() never touch ~/.config/santhra/config.toml.
+    let prev_config_env = std::env::var_os(CONFIG_ENV);
+    // shortcut: redirects CONFIG_ENV under UI_TEST_LOCK before Shared::get() so clicks that
+    // call save_settings() never touch the user's real config.toml.
     // SAFETY: serialized with other headless UI tests by UI_TEST_LOCK.
     unsafe {
-        std::env::set_var("XDG_CONFIG_HOME", &config_dir);
+        std::env::set_var(CONFIG_ENV, &config_dir);
     }
 
     let settings = Settings {
@@ -98,7 +103,7 @@ fn reset_shared_for_test() -> TestGuard<'static> {
 
     TestGuard {
         tmp_dir,
-        prev_xdg_config,
+        prev_config_env,
         _lock: lock,
     }
 }

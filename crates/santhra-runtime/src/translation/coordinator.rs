@@ -2473,8 +2473,11 @@ mod tests {
     fn shutdown_during_batch_inference_with_pending_and_deferred_reaches_terminal_states() {
         use crate::translation::TranslationSchedulerConfig;
 
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+
         struct SlowBatchProvider {
             metadata: TranslationModelMetadata,
+            release_rx: Option<std::sync::mpsc::Receiver<()>>,
         }
 
         impl TranslationProvider for SlowBatchProvider {
@@ -2500,7 +2503,10 @@ mod tests {
                 requests: &[TranslationRequest],
                 _options: crate::translation::TranslationDecodeOptions,
             ) -> Vec<Result<TranslationResult, TranslationError>> {
-                std::thread::sleep(Duration::from_millis(15));
+                if let Some(rx) = self.release_rx.take() {
+                    let _ = rx.recv();
+                }
+                std::thread::sleep(Duration::from_millis(5));
                 requests.iter().map(|r| self.translate(r)).collect()
             }
         }
@@ -2515,6 +2521,7 @@ mod tests {
                     license: "MIT".into(),
                     local_path: PathBuf::from("/tmp/mock-slow"),
                 },
+                release_rx: Some(release_rx),
             },
             TranslationSchedulerConfig {
                 max_batch_size: 4,
@@ -2540,6 +2547,7 @@ mod tests {
         assert!(!coord.pending_finals.is_empty());
         assert!(!coord.deferred_finals.is_empty());
 
+        drop(release_tx);
         coord.shutdown_and_drain(&mut captions, None, &segment_ids);
 
         assert_eq!(coord.pending_finals(), 0);

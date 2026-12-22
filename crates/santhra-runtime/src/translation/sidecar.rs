@@ -254,7 +254,7 @@ impl SidecarProvider {
         )
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn new_with_binary(
         binary: PathBuf,
         metadata: TranslationModelMetadata,
@@ -288,7 +288,7 @@ impl SidecarProvider {
         )
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     #[allow(clippy::too_many_arguments)]
     fn new_with_binary_timeouts(
         binary: PathBuf,
