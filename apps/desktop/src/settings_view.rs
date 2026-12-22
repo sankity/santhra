@@ -923,6 +923,95 @@ pub(crate) fn recognition_body(
             } else {
                 for model in missing {
                     let model_id = model.id;
+                    let (action, extra) = match model_download_view(&download, model_id) {
+                        ModelDownloadView::Connecting => (
+                            Button::new(crate::i18n::t!("cancel"))
+                                .control_size(ControlSize::Small)
+                                .on_press(cancel_download_clicked)
+                                .build(kit),
+                            Some(
+                                col()
+                                    .w_full()
+                                    .min_w(0.0)
+                                    .gap(4.0)
+                                    .child(
+                                        Progress::new(None)
+                                            .label(crate::i18n::t!("downloading"))
+                                            .build(kit),
+                                    )
+                                    .child(
+                                        text(crate::i18n::t!("downloading_open"))
+                                            .wrap()
+                                            .font(kit.ty.small)
+                                            .color(kit.c.text_muted),
+                                    ),
+                            ),
+                        ),
+                        ModelDownloadView::Progress {
+                            ratio,
+                            file,
+                            done,
+                            total,
+                        } => {
+                            let status = if let Some(percent) =
+                                done.saturating_mul(100).checked_div(total)
+                            {
+                                crate::i18n::tf!(
+                                    "translation_downloading_percent",
+                                    &[("percent", &percent), ("file", &file)]
+                                )
+                            } else {
+                                crate::i18n::t!("downloading_open").into()
+                            };
+                            (
+                                Button::new(crate::i18n::t!("cancel"))
+                                    .control_size(ControlSize::Small)
+                                    .on_press(cancel_download_clicked)
+                                    .build(kit),
+                                Some(
+                                    col()
+                                        .w_full()
+                                        .min_w(0.0)
+                                        .gap(4.0)
+                                        .child(
+                                            Progress::new(Some(ratio))
+                                                .label(crate::i18n::t!("downloading"))
+                                                .show_value()
+                                                .value_text(download_progress_text(
+                                                    file, done, total,
+                                                ))
+                                                .build(kit),
+                                        )
+                                        .child(
+                                            text(status)
+                                                .wrap()
+                                                .font(kit.ty.small)
+                                                .color(kit.c.text_muted),
+                                        ),
+                                ),
+                            )
+                        }
+                        ModelDownloadView::Failed(err) => (
+                            Button::new(crate::i18n::t!("download"))
+                                .icon(&icons::DOWNLOAD)
+                                .control_size(ControlSize::Small)
+                                .disabled(any_downloading)
+                                .on_press(move |_s: &mut State| start_download(model_id))
+                                .build(kit),
+                            Some(col().w_full().min_w(0.0).child(
+                                text(err).wrap().font(kit.ty.small).color(kit.c.text_muted),
+                            )),
+                        ),
+                        ModelDownloadView::Idle | ModelDownloadView::OtherRunning => (
+                            Button::new(crate::i18n::t!("download"))
+                                .icon(&icons::DOWNLOAD)
+                                .control_size(ControlSize::Small)
+                                .disabled(any_downloading)
+                                .on_press(move |_s: &mut State| start_download(model_id))
+                                .build(kit),
+                            None,
+                        ),
+                    };
                     exp_inner = exp_inner.child(
                         row()
                             .w_full()
@@ -939,15 +1028,11 @@ pub(crate) fn recognition_body(
                                 .font(kit.ty.small)
                                 .color(kit.c.text_muted),
                             )
-                            .child(
-                                Button::new(crate::i18n::t!("download"))
-                                    .icon(&icons::DOWNLOAD)
-                                    .control_size(ControlSize::Small)
-                                    .disabled(any_downloading)
-                                    .on_press(move |_s: &mut State| start_download(model_id))
-                                    .build(kit),
-                            ),
+                            .child(action),
                     );
+                    if let Some(extra) = extra {
+                        exp_inner = exp_inner.child(extra);
+                    }
                 }
             }
         }
@@ -981,14 +1066,14 @@ pub(crate) fn recognition_body(
                     .font(kit.ty.small)
                     .color(kit.c.text_muted),
             );
-        }
-        if let Some((ratio, _, _)) = translation_download {
-            exp_inner = exp_inner.child(
-                Progress::new(ratio)
-                    .label(crate::i18n::t!("downloading"))
-                    .show_value()
-                    .build(kit),
-            );
+            if let Some((ratio, _, _)) = translation_download {
+                exp_inner = exp_inner.child(
+                    Progress::new(ratio)
+                        .label(crate::i18n::t!("downloading"))
+                        .show_value()
+                        .build(kit),
+                );
+            }
         }
     }
 
@@ -2183,7 +2268,13 @@ fn download_selected(s: &mut State) {
 
 fn set_translation_enabled(s: &mut State, enabled: bool) {
     let shared = Shared::get();
-    shared.settings.lock().unwrap().translation_enabled = enabled;
+    {
+        let mut settings = shared.settings.lock().unwrap();
+        settings.translation_enabled = enabled;
+        if enabled && settings.caption_mode == crate::settings::CaptionMode::Original {
+            settings.caption_mode = crate::settings::CaptionMode::Both;
+        }
+    }
     shared.save_settings();
     restart_if_listening(s);
 }

@@ -107,7 +107,7 @@
   "download_silero": "Unduh Silero VAD",
   "experimental": "Eksperimental",
   "live_translation": "Terjemahan langsung",
-  "experimental_desc": "Belum selesai. Menambah proses sidecar dan memperpendek segmen.",
+  "experimental_desc": "Terjemahan lokal offline memakai proses sidecar di latar belakang.",
   "translation_model": "Model terjemahan",
   "target_language": "Bahasa tujuan",
   "enable_translation": "Aktifkan terjemahan",

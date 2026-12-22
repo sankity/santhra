@@ -558,7 +558,9 @@ def verify_sqlite(db_path: Path) -> dict[str, Any]:
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     try:
         cur = conn.cursor()
-        session_count = cur.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
+        sessions = cur.execute("SELECT id, target_language FROM sessions ORDER BY id ASC").fetchall()
+        session_count = len(sessions)
+        session_targets = [r[1] for r in sessions]
         rows = cur.execute(
             "SELECT session_id, source_text, translated_text, source_language, target_language "
             "FROM transcript_segments ORDER BY id ASC"
@@ -579,6 +581,10 @@ def verify_sqlite(db_path: Path) -> dict[str, Any]:
         ]
         if session_count < 1:
             raise RuntimeError(f"Expected >= 1 session in {db_path}, found {session_count}")
+        if "id" not in session_targets:
+            raise RuntimeError(
+                f"Expected session target_language='id' in {db_path}, found {session_targets!r}"
+            )
         if not both_non_empty:
             raise RuntimeError(
                 f"Expected >= 1 segment with non-empty source_text and translated_text in {db_path}; "

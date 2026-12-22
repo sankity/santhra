@@ -107,7 +107,7 @@
   "download_silero": "Download Silero VAD",
   "experimental": "Experimental",
   "live_translation": "Live translation",
-  "experimental_desc": "Unfinished. Adds a sidecar process and shortens segments.",
+  "experimental_desc": "Offline local translation using a background sidecar process.",
   "translation_model": "Translation model",
   "target_language": "Target language",
   "enable_translation": "Enable translation",

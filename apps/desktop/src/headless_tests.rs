@@ -260,6 +260,7 @@ fn recognition_live_translation_pivot_and_same_language_notes() {
     let settings = Shared::get().settings();
     assert!(settings.effective_translation_enabled());
     assert!(settings.effective_partial_translation_enabled());
+    assert_eq!(settings.caption_mode, CaptionMode::Both);
 
     rt.click("toggle-partial-translation");
     rt.frame(FRAME_DT);
@@ -299,17 +300,35 @@ fn captions_live_translation_mode_switch_and_unavailable_banner() {
 
     let [x, y, w, h] = rect_of(&rt, "caption-mode-switch");
     let cy = y + h * 0.5;
+    let snap = Shared::get().snapshot();
     click_at(&mut rt, x + w * (1.0 / 6.0), cy);
     assert_eq!(Shared::get().settings().caption_mode, CaptionMode::Original);
+    let original_copy =
+        crate::captions_view::cached_transcript_text(&rt.state, Shared::get(), &snap);
+    assert!(original_copy.contains("Welcome to Santhra offline live captions."));
+    assert!(!original_copy.contains("Selamat datang"));
+    assert!(original_copy.contains("another caption line arriving live"));
 
     click_at(&mut rt, x + w * 0.5, cy);
     assert_eq!(
         Shared::get().settings().caption_mode,
         CaptionMode::Translated
     );
+    let translated_copy =
+        crate::captions_view::cached_transcript_text(&rt.state, Shared::get(), &snap);
+    assert!(translated_copy.contains("Selamat datang di Santhra caption langsung offline."));
+    assert!(!translated_copy.contains("Welcome to Santhra"));
+    assert!(translated_copy.contains("baris caption lain masuk secara langsung"));
 
     click_at(&mut rt, x + w * (5.0 / 6.0), cy);
     assert_eq!(Shared::get().settings().caption_mode, CaptionMode::Both);
+    let both_copy = crate::captions_view::cached_transcript_text(&rt.state, Shared::get(), &snap);
+    assert!(both_copy.contains(
+        "[00:00] Welcome to Santhra offline live captions.\n        Selamat datang di Santhra caption langsung offline."
+    ));
+    assert!(both_copy.contains(
+        "another caption line arriving live\n        baris caption lain masuk secara langsung"
+    ));
 
     rt.state.translation_error = Some("model opus-mt-en-id-ct2-int8 is not downloaded".into());
     rt.invalidate();

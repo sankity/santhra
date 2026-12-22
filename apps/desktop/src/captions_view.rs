@@ -773,26 +773,57 @@ fn translation_status_key(status: TranslationStatus) -> u8 {
     }
 }
 
-fn cached_transcript_text(
+pub(crate) fn cached_transcript_text(
     s: &State,
     shared: &Shared,
     snapshot: &santhra_transcript::CaptionSnapshot,
 ) -> String {
+    let settings = shared.settings();
+    let effective_tr = settings.effective_translation_enabled();
+    let mode = if effective_tr {
+        settings.caption_mode
+    } else {
+        CaptionMode::Original
+    };
     let rev = shared.snapshot_revision();
+    let cache_key =
+        rev.wrapping_mul(8) ^ (caption_mode_index(mode) << 1) ^ usize::from(effective_tr);
     let mut cache = s.captions_text_cache.lock().unwrap();
-    if cache.0 == rev {
+    if cache.0 == cache_key {
         return cache.1.clone();
     }
     let mut lines: Vec<String> = snapshot
         .finals
         .iter()
-        .map(|l| format!("[{}] {}", format_mmss(l.start_ms), l.text))
+        .map(|l| {
+            let stamp = format_mmss(l.start_ms);
+            let translated = l
+                .translated_text
+                .as_deref()
+                .map(str::trim)
+                .filter(|t| !t.is_empty());
+            match (mode, translated) {
+                (CaptionMode::Translated, Some(tr)) => format!("[{stamp}] {tr}"),
+                (CaptionMode::Both, Some(tr)) => format!("[{stamp}] {}\n        {tr}", l.text),
+                _ => format!("[{stamp}] {}", l.text),
+            }
+        })
         .collect();
     if !snapshot.partial.is_empty() {
-        lines.push(snapshot.partial.clone());
+        let partial_tr = snapshot
+            .partial_translation
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty());
+        let partial_line = match (mode, partial_tr) {
+            (CaptionMode::Translated, Some(tr)) => tr.to_owned(),
+            (CaptionMode::Both, Some(tr)) => format!("{}\n        {tr}", snapshot.partial),
+            _ => snapshot.partial.clone(),
+        };
+        lines.push(partial_line);
     }
     let joined = lines.join("\n");
-    *cache = (rev, joined.clone());
+    *cache = (cache_key, joined.clone());
     joined
 }
 

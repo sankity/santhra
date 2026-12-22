@@ -170,13 +170,21 @@ fn clear_notice(s: &mut State) {
     s.history.notice = None;
 }
 
+fn segment_matches_query(seg: &TranscriptSegment, query_lower: &str) -> bool {
+    seg.source_text.to_lowercase().contains(query_lower)
+        || seg
+            .translated_text
+            .as_deref()
+            .is_some_and(|tr| tr.to_lowercase().contains(query_lower))
+}
+
 fn matching<'a>(
     segments: &'a [TranscriptSegment],
     filter: Option<&str>,
 ) -> Vec<&'a TranscriptSegment> {
     segments
         .iter()
-        .filter(|seg| filter.is_none_or(|q| seg.source_text.to_lowercase().contains(q)))
+        .filter(|seg| filter.is_none_or(|q| segment_matches_query(seg, q)))
         .collect()
 }
 
@@ -187,7 +195,7 @@ fn find_matches(open: &OpenTranscript, query: &str) -> Vec<i64> {
     }
     open.visible
         .iter()
-        .filter(|seg| seg.source_text.to_lowercase().contains(&needle))
+        .filter(|seg| segment_matches_query(seg, &needle))
         .map(|seg| seg.id)
         .collect()
 }
@@ -373,11 +381,7 @@ fn apply_filter(s: &mut State) {
     open.visible = open
         .segments
         .iter()
-        .filter(|seg| {
-            query
-                .as_ref()
-                .is_none_or(|q| seg.source_text.to_lowercase().contains(q))
-        })
+        .filter(|seg| query.as_ref().is_none_or(|q| segment_matches_query(seg, q)))
         .filter(|seg| !bookmarks_only || bookmarks.contains(&seg.id))
         .cloned()
         .collect();
@@ -1374,8 +1378,8 @@ fn transcript_body(s: &State, kit: &Kit, overlays: &mut Vec<El>, narrow: bool) -
                     .editing
                     .as_ref()
                     .is_some_and(|(edit_id, _)| *edit_id == id);
-                let is_find_match = !find_needle.is_empty()
-                    && seg.source_text.to_lowercase().contains(&*find_needle);
+                let is_find_match =
+                    !find_needle.is_empty() && segment_matches_query(seg, &find_needle);
                 let dark = Shared::get().dark.load(Ordering::Relaxed);
                 let kit = theme::kit(dark);
 
@@ -1427,7 +1431,19 @@ fn transcript_body(s: &State, kit: &Kit, overlays: &mut Vec<El>, narrow: bool) -
                             .open
                             .as_ref()
                             .and_then(|o| o.visible.iter().find(|seg| seg.id == id))
-                            .map(|seg| seg.source_text.clone())
+                            .map(|seg| {
+                                match seg
+                                    .translated_text
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .filter(|t| !t.is_empty())
+                                {
+                                    Some(translated) => {
+                                        format!("{}\n{translated}", seg.source_text)
+                                    }
+                                    None => seg.source_text.clone(),
+                                }
+                            })
                         {
                             tx.copy(text);
                         }
@@ -1698,5 +1714,28 @@ mod tests {
         let refreshed = open.plain_text();
         assert!(refreshed.contains("updated line"));
         assert!(!refreshed.contains("hello world"));
+    }
+
+    #[test]
+    fn segment_matches_query_checks_source_and_translated_text() {
+        let seg = TranscriptSegment {
+            id: 1,
+            session_id: 1,
+            source_text: "Good morning".into(),
+            translated_text: Some("Selamat pagi".into()),
+            source_language: Some("en".into()),
+            target_language: Some("id".into()),
+            start_ms: 0,
+            end_ms: Some(1000),
+            speaker_id: None,
+            status: SegmentStatus::Final,
+            confidence: None,
+            translation_status: TranslationStatus::Completed,
+            updated_at_ms: 1000,
+            revision: 1,
+        };
+        assert!(segment_matches_query(&seg, "morning"));
+        assert!(segment_matches_query(&seg, "selamat"));
+        assert!(!segment_matches_query(&seg, "malam"));
     }
 }
