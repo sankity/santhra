@@ -6,6 +6,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Changed
+- **Local offline translation**: Promoted on-device translation from experimental to stable, powered by quantized Opus-MT CTranslate2 models with support for all 10 languages and English pivot routing, plus Original / Translated / Both display modes.
+
 ## [1.0.0] - 2026-12-17
 
 Initial stable release of **Santhra** — offline, privacy-first live captions for system audio across Linux, Windows, and Android.

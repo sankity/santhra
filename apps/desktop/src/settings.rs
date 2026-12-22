@@ -121,7 +121,9 @@ pub struct Settings {
     pub vad_min_silence_ms: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub translation_model_id: Option<String>,
-    pub experimental_translation: bool,
+    /// Legacy field kept for one-time migration of pre-stable configs.
+    #[serde(default, skip_serializing)]
+    pub experimental_translation: Option<bool>,
     pub translation_enabled: bool,
     pub partial_translation_enabled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -191,7 +193,7 @@ impl Default for Settings {
             vad_threshold: 0.5,
             vad_min_silence_ms: 800,
             translation_model_id: None,
-            experimental_translation: false,
+            experimental_translation: None,
             translation_enabled: false,
             partial_translation_enabled: true,
             target_language: None,
@@ -352,6 +354,10 @@ impl Settings {
         if let Some(split) = self.history_split {
             self.history_split = split.is_finite().then_some(split.clamp(0.15, 0.85));
         }
+        if self.experimental_translation == Some(false) {
+            self.translation_enabled = false;
+        }
+        self.experimental_translation = None;
         if self.translation_enabled && self.target_language.is_none() {
             self.translation_enabled = false;
         }
@@ -454,7 +460,7 @@ impl Settings {
     }
 
     pub fn effective_translation_enabled(&self) -> bool {
-        self.experimental_translation && self.translation_enabled
+        self.translation_enabled
     }
 
     pub fn effective_partial_translation_enabled(&self) -> bool {
@@ -744,47 +750,79 @@ model_id = "zipformer-en-20m"
     }
 
     #[test]
-    fn experimental_translation_gates_translation() {
+    fn translation_enabled_without_experimental_flag_and_migrates_legacy_config() {
         let settings = Settings::default();
-        assert!(!settings.experimental_translation);
+        assert!(!settings.translation_enabled);
+        assert!(!settings.effective_translation_enabled());
+        assert_eq!(settings.experimental_translation, None);
 
-        let mut settings = Settings {
+        let settings = Settings {
             translation_enabled: true,
             partial_translation_enabled: true,
+            target_language: Some("id".into()),
             ..Default::default()
         };
-        let options = settings.session_options();
-        assert!(!options.translation_enabled);
-        assert!(!options.partial_translation_enabled);
-
-        settings.experimental_translation = true;
+        assert!(settings.effective_translation_enabled());
         let options = settings.session_options();
         assert!(options.translation_enabled);
         assert!(options.partial_translation_enabled);
+
+        let serialized = toml::to_string_pretty(&settings).expect("serialize settings");
+        assert!(!serialized.contains("experimental_translation"));
+
+        let dir = std::env::temp_dir().join(format!(
+            "santhra-legacy-translation-migration-{}",
+            std::process::id()
+        ));
+        let path = dir.join("config.toml");
+        fs::create_dir_all(&dir).expect("dir");
+
+        fs::write(
+            &path,
+            r#"experimental_translation = false
+translation_enabled = true
+target_language = "id"
+"#,
+        )
+        .expect("write legacy disabled config");
+        let migrated_off = Settings::load_from(&path);
+        assert!(!migrated_off.translation_enabled);
+        assert_eq!(migrated_off.experimental_translation, None);
+
+        fs::write(
+            &path,
+            r#"experimental_translation = true
+translation_enabled = true
+target_language = "id"
+"#,
+        )
+        .expect("write legacy enabled config");
+        let migrated_on = Settings::load_from(&path);
+        assert!(migrated_on.translation_enabled);
+        assert_eq!(migrated_on.experimental_translation, None);
+
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
     fn effective_translation_flags_respect_all_gates() {
-        for exp in [false, true] {
-            for tr in [false, true] {
-                for partial in [false, true] {
-                    let settings = Settings {
-                        experimental_translation: exp,
-                        translation_enabled: tr,
-                        partial_translation_enabled: partial,
-                        ..Default::default()
-                    };
-                    let want_tr = exp && tr;
-                    let want_partial = exp && tr && partial;
-                    assert_eq!(settings.effective_translation_enabled(), want_tr);
-                    assert_eq!(
-                        settings.effective_partial_translation_enabled(),
-                        want_partial
-                    );
-                    let options = settings.session_options();
-                    assert_eq!(options.translation_enabled, want_tr);
-                    assert_eq!(options.partial_translation_enabled, want_partial);
-                }
+        for tr in [false, true] {
+            for partial in [false, true] {
+                let settings = Settings {
+                    translation_enabled: tr,
+                    partial_translation_enabled: partial,
+                    ..Default::default()
+                };
+                let want_tr = tr;
+                let want_partial = tr && partial;
+                assert_eq!(settings.effective_translation_enabled(), want_tr);
+                assert_eq!(
+                    settings.effective_partial_translation_enabled(),
+                    want_partial
+                );
+                let options = settings.session_options();
+                assert_eq!(options.translation_enabled, want_tr);
+                assert_eq!(options.partial_translation_enabled, want_partial);
             }
         }
     }

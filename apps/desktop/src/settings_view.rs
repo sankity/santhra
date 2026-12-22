@@ -812,243 +812,39 @@ pub(crate) fn recognition_body(
         None => crate::i18n::t!("download_to_use_translation").into(),
     };
 
-    let mut exp_inner = col()
-        .w_full()
-        .min_w(0.0)
-        .gap(12.0)
-        .pt(8.0)
-        .child(theme::toggle_row_keyed(
-            "toggle-live-translation",
-            crate::i18n::t!("live_translation"),
-            settings.experimental_translation,
-            false,
-            {
-                let value = settings.experimental_translation;
-                move |s: &mut State| set_experimental_translation(s, !value)
-            },
-            kit,
-        ))
-        .child(
-            Callout::warning()
-                .description(crate::i18n::t!("experimental_desc"))
-                .build(kit),
-        );
-
-    if settings.experimental_translation {
-        let model_header = match (same_language, active_pair, active_route) {
-            (
-                false,
-                Some((src, tgt)),
-                Some(santhra_models::TranslationRoute::Pivot { first, second }),
-            ) => row().w_full().min_w(0.0).gap(8.0).center_y().child(
-                text(format!(
-                    "{}→en→{} · {} MB · 2 models",
-                    src,
-                    tgt,
-                    (first.total_bytes() + second.total_bytes()) / 1_000_000,
-                ))
-                .wrap()
-                .shrink()
-                .grow(1.0)
-                .min_w(0.0)
-                .font(kit.ty.small)
-                .color(kit.c.text_muted),
-            ),
-            _ => row()
-                .w_full()
-                .min_w(0.0)
-                .gap(8.0)
-                .center_y()
-                .justify_between()
-                .child(
-                    text(format!(
-                        "{}→{} · {} MB · {}",
-                        translation_entry.translation_source.unwrap_or("?"),
-                        translation_entry.translation_target.unwrap_or("?"),
-                        translation_entry.total_bytes() / 1_000_000,
-                        translation_entry.license,
-                    ))
-                    .wrap()
-                    .shrink()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .font(kit.ty.small)
-                    .color(kit.c.text_muted),
+    fn lang_label(code: &str) -> &str {
+        santhra_models::speech_language_by_whisper_code(code)
+            .map(|lang| lang.label)
+            .unwrap_or(code)
+    }
+    let translation_subtitle = if !settings.translation_enabled {
+        crate::i18n::t!("live_translation_desc").into()
+    } else {
+        match (same_language, active_pair, active_route) {
+            (false, Some((src, tgt)), Some(santhra_models::TranslationRoute::Direct(_))) => {
+                crate::i18n::tf!(
+                    "translation_route_direct",
+                    &[("source", &lang_label(src)), ("target", &lang_label(tgt))]
                 )
-                .child(translation_actions.shrink()),
-        };
-        exp_inner = exp_inner
-            .child(Divider::horizontal().build(kit))
-            .child(model_header)
-            .child(
-                Field::new()
-                    .label(crate::i18n::t!("model"))
-                    .control(translation_picker)
-                    .build(kit),
-            )
-            .child(
-                Field::new()
-                    .label(crate::i18n::t!("target_language"))
-                    .control(target_picker)
-                    .build(kit),
-            );
-        if same_language {
-            exp_inner = exp_inner.child(
-                Callout::info()
-                    .description(crate::i18n::t!("translation_same_language"))
-                    .build(kit)
-                    .key("translation-same-language"),
-            );
-        } else if let (
-            Some((src, tgt)),
-            Some(santhra_models::TranslationRoute::Pivot { first, second }),
-        ) = (active_pair, active_route)
-        {
-            exp_inner = exp_inner.child(
-                Callout::info()
-                    .description(crate::i18n::tf!(
-                        "translation_pivot_note",
-                        &[
-                            ("source", &src.to_uppercase()),
-                            ("target", &tgt.to_uppercase()),
-                            ("first", &first.label),
-                            ("second", &second.label),
-                        ]
-                    ))
-                    .build(kit)
-                    .key("translation-pivot-note"),
-            );
-            let missing: Vec<_> = [first, second]
-                .into_iter()
-                .filter(|model| !shared.is_model_installed(model))
-                .collect();
-            if missing.is_empty() {
-                exp_inner = exp_inner.child(
-                    text(crate::i18n::t!("translation_pivot_ready"))
-                        .wrap()
-                        .font(kit.ty.small)
-                        .color(kit.c.text_muted),
-                );
-            } else {
-                for model in missing {
-                    let model_id = model.id;
-                    let (action, extra) = match model_download_view(&download, model_id) {
-                        ModelDownloadView::Connecting => (
-                            Button::new(crate::i18n::t!("cancel"))
-                                .control_size(ControlSize::Small)
-                                .on_press(cancel_download_clicked)
-                                .build(kit),
-                            Some(
-                                col()
-                                    .w_full()
-                                    .min_w(0.0)
-                                    .gap(4.0)
-                                    .child(
-                                        Progress::new(None)
-                                            .label(crate::i18n::t!("downloading"))
-                                            .build(kit),
-                                    )
-                                    .child(
-                                        text(crate::i18n::t!("downloading_open"))
-                                            .wrap()
-                                            .font(kit.ty.small)
-                                            .color(kit.c.text_muted),
-                                    ),
-                            ),
-                        ),
-                        ModelDownloadView::Progress {
-                            ratio,
-                            file,
-                            done,
-                            total,
-                        } => {
-                            let status = if let Some(percent) =
-                                done.saturating_mul(100).checked_div(total)
-                            {
-                                crate::i18n::tf!(
-                                    "translation_downloading_percent",
-                                    &[("percent", &percent), ("file", &file)]
-                                )
-                            } else {
-                                crate::i18n::t!("downloading_open").into()
-                            };
-                            (
-                                Button::new(crate::i18n::t!("cancel"))
-                                    .control_size(ControlSize::Small)
-                                    .on_press(cancel_download_clicked)
-                                    .build(kit),
-                                Some(
-                                    col()
-                                        .w_full()
-                                        .min_w(0.0)
-                                        .gap(4.0)
-                                        .child(
-                                            Progress::new(Some(ratio))
-                                                .label(crate::i18n::t!("downloading"))
-                                                .show_value()
-                                                .value_text(download_progress_text(
-                                                    file, done, total,
-                                                ))
-                                                .build(kit),
-                                        )
-                                        .child(
-                                            text(status)
-                                                .wrap()
-                                                .font(kit.ty.small)
-                                                .color(kit.c.text_muted),
-                                        ),
-                                ),
-                            )
-                        }
-                        ModelDownloadView::Failed(err) => (
-                            Button::new(crate::i18n::t!("download"))
-                                .icon(&icons::DOWNLOAD)
-                                .control_size(ControlSize::Small)
-                                .disabled(any_downloading)
-                                .on_press(move |_s: &mut State| start_download(model_id))
-                                .build(kit),
-                            Some(col().w_full().min_w(0.0).child(
-                                text(err).wrap().font(kit.ty.small).color(kit.c.text_muted),
-                            )),
-                        ),
-                        ModelDownloadView::Idle | ModelDownloadView::OtherRunning => (
-                            Button::new(crate::i18n::t!("download"))
-                                .icon(&icons::DOWNLOAD)
-                                .control_size(ControlSize::Small)
-                                .disabled(any_downloading)
-                                .on_press(move |_s: &mut State| start_download(model_id))
-                                .build(kit),
-                            None,
-                        ),
-                    };
-                    exp_inner = exp_inner.child(
-                        row()
-                            .w_full()
-                            .min_w(0.0)
-                            .gap(8.0)
-                            .center_y()
-                            .justify_between()
-                            .child(
-                                text(crate::i18n::tf!(
-                                    "translation_pivot_missing",
-                                    &[("model", &model.label)]
-                                ))
-                                .wrap()
-                                .font(kit.ty.small)
-                                .color(kit.c.text_muted),
-                            )
-                            .child(action),
-                    );
-                    if let Some(extra) = extra {
-                        exp_inner = exp_inner.child(extra);
-                    }
-                }
             }
+            (false, Some((src, tgt)), Some(santhra_models::TranslationRoute::Pivot { .. })) => {
+                crate::i18n::tf!(
+                    "translation_route_pivot",
+                    &[("source", &lang_label(src)), ("target", &lang_label(tgt))]
+                )
+            }
+            _ => crate::i18n::t!("live_translation_desc").into(),
         }
-        exp_inner = exp_inner
+    };
+
+    let mut live_translation_inner = col().w_full().min_w(0.0).gap(12.0).child(
+        col()
+            .w_full()
+            .min_w(0.0)
+            .gap(4.0)
             .child(theme::toggle_row_keyed(
                 "toggle-enable-translation",
-                crate::i18n::t!("enable_translation"),
+                crate::i18n::t!("live_translation"),
                 settings.translation_enabled,
                 false,
                 |s: &mut State| {
@@ -1057,53 +853,154 @@ pub(crate) fn recognition_body(
                 },
                 kit,
             ))
-            .child(theme::toggle_row_keyed(
-                "toggle-partial-translation",
-                crate::i18n::t!("translate_partial"),
-                settings.partial_translation_enabled,
-                false,
-                |s: &mut State| {
-                    let current = Shared::get().settings().partial_translation_enabled;
-                    set_partial_translation_enabled(s, !current);
-                },
+            .child(
+                text(translation_subtitle)
+                    .wrap()
+                    .font(kit.ty.small)
+                    .color(kit.c.text_muted),
+            ),
+    );
+
+    if settings.translation_enabled {
+        live_translation_inner = live_translation_inner
+            .child(Divider::horizontal().build(kit))
+            .child(
+                Field::new()
+                    .label(crate::i18n::t!("target_language"))
+                    .control(target_picker)
+                    .build(kit),
+            );
+        if same_language {
+            live_translation_inner = live_translation_inner.child(
+                Callout::info()
+                    .description(crate::i18n::t!("translation_same_language"))
+                    .build(kit)
+                    .key("translation-same-language"),
+            );
+        } else if let Some(santhra_models::TranslationRoute::Direct(model)) = active_route {
+            live_translation_inner = live_translation_inner.child(translation_model_row(
+                model,
+                shared,
+                &download,
+                any_downloading,
                 kit,
             ));
-        if !active_route.is_some_and(|route| route.is_pivot()) {
-            exp_inner = exp_inner.child(
+        } else if let (
+            Some((src, tgt)),
+            Some(santhra_models::TranslationRoute::Pivot { first, second }),
+        ) = (active_pair, active_route)
+        {
+            live_translation_inner = live_translation_inner
+                .child(
+                    Callout::info()
+                        .description(crate::i18n::tf!(
+                            "translation_pivot_note",
+                            &[
+                                ("source", &src.to_uppercase()),
+                                ("target", &tgt.to_uppercase()),
+                                ("first", &first.label),
+                                ("second", &second.label),
+                            ]
+                        ))
+                        .build(kit)
+                        .key("translation-pivot-note"),
+                )
+                .child(translation_model_row(
+                    first,
+                    shared,
+                    &download,
+                    any_downloading,
+                    kit,
+                ))
+                .child(translation_model_row(
+                    second,
+                    shared,
+                    &download,
+                    any_downloading,
+                    kit,
+                ));
+        }
+
+        live_translation_inner = live_translation_inner.child(theme::toggle_row_keyed(
+            "toggle-partial-translation",
+            crate::i18n::t!("translate_partial"),
+            settings.partial_translation_enabled,
+            false,
+            |s: &mut State| {
+                let current = Shared::get().settings().partial_translation_enabled;
+                set_partial_translation_enabled(s, !current);
+            },
+            kit,
+        ));
+
+        let mut models_inner = col()
+            .w_full()
+            .min_w(0.0)
+            .gap(12.0)
+            .pt(8.0)
+            .child(
+                Field::new()
+                    .label(crate::i18n::t!("model"))
+                    .control(translation_picker)
+                    .build(kit),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .min_w(0.0)
+                    .gap(8.0)
+                    .center_y()
+                    .justify_between()
+                    .child(
+                        text(format!(
+                            "{}→{} · {} MB · {}",
+                            translation_entry.translation_source.unwrap_or("?"),
+                            translation_entry.translation_target.unwrap_or("?"),
+                            translation_entry.total_bytes() / 1_000_000,
+                            translation_entry.license,
+                        ))
+                        .wrap()
+                        .shrink()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .font(kit.ty.small)
+                        .color(kit.c.text_muted),
+                    )
+                    .child(translation_actions.shrink()),
+            )
+            .child(
                 text(translation_status)
                     .wrap()
                     .font(kit.ty.small)
                     .color(kit.c.text_muted),
             );
-            if let Some((ratio, _, _)) = translation_download {
-                exp_inner = exp_inner.child(
-                    Progress::new(ratio)
-                        .label(crate::i18n::t!("downloading"))
-                        .show_value()
-                        .build(kit),
-                );
-            }
+        if let Some((ratio, _, _)) = translation_download {
+            models_inner = models_inner.child(
+                Progress::new(ratio)
+                    .label(crate::i18n::t!("downloading"))
+                    .show_value()
+                    .build(kit),
+            );
         }
-    }
 
-    let experimental_card = theme::surface_card(
-        None,
-        None,
-        None,
-        Collapsible::new(crate::i18n::t!("live_translation"), s.advanced.experimental)
-            .key("live-translation-collapsible")
+        live_translation_inner = live_translation_inner.child(
+            Collapsible::new(
+                crate::i18n::t!("manage_translation_models"),
+                s.advanced.translation_models,
+            )
+            .key("translation-models-collapsible")
             .arrow_always()
             .arrow_end()
-            .trailing(
-                Badge::new(crate::i18n::t!("experimental"))
-                    .variant(BadgeVariant::Subtle)
-                    .build(kit),
-            )
-            .on_toggle(|s: &mut State| s.advanced.experimental = !s.advanced.experimental)
-            .child(exp_inner)
+            .on_toggle(|s: &mut State| {
+                s.advanced.translation_models = !s.advanced.translation_models;
+            })
+            .child(models_inner)
             .build(kit),
-        kit,
-    );
+        );
+    }
+
+    let live_translation_card = theme::surface_card(None, None, None, live_translation_inner, kit)
+        .key("live-translation-card");
 
     let mut audio_content = col().w_full().min_w(0.0).gap(12.0).child(
         Field::new()
@@ -1219,7 +1116,7 @@ pub(crate) fn recognition_body(
     let secondary = column(narrow)
         .child(audio_card)
         .child(vad_card)
-        .child(experimental_card);
+        .child(live_translation_card);
 
     body(
         kit,
@@ -2280,19 +2177,197 @@ fn set_translation_enabled(s: &mut State, enabled: bool) {
     {
         let mut settings = shared.settings.lock().unwrap();
         settings.translation_enabled = enabled;
-        if enabled && settings.caption_mode == crate::settings::CaptionMode::Original {
-            settings.caption_mode = crate::settings::CaptionMode::Both;
+        if enabled {
+            if settings.target_language.is_none() {
+                let default_target =
+                    match santhra_models::whisper_language_code(effective_language(s, &settings)) {
+                        Some("en") => "id",
+                        _ => "en",
+                    };
+                settings.target_language = Some(default_target.to_owned());
+                sync_translation_route(s, &mut settings);
+            }
+            if settings.caption_mode == crate::settings::CaptionMode::Original {
+                settings.caption_mode = crate::settings::CaptionMode::Both;
+            }
         }
     }
     shared.save_settings();
     restart_if_listening(s);
 }
 
-fn set_experimental_translation(s: &mut State, enabled: bool) {
-    let shared = Shared::get();
-    shared.settings.lock().unwrap().experimental_translation = enabled;
-    shared.save_settings();
-    restart_if_listening(s);
+fn translation_model_row(
+    model: &'static santhra_models::ModelEntry,
+    shared: &Shared,
+    download: &DownloadStatus,
+    any_downloading: bool,
+    kit: &Kit,
+) -> El {
+    let model_id = model.id;
+    let installed = shared.is_model_installed(model);
+    let ready_actions = |kit: &Kit| {
+        row()
+            .gap(6.0)
+            .center_y()
+            .shrink()
+            .child(
+                Badge::new(crate::i18n::t!("model_ready"))
+                    .variant(BadgeVariant::Accent)
+                    .build(kit),
+            )
+            .child(
+                Button::new(crate::i18n::t!("uninstall"))
+                    .variant(ButtonVariant::Danger)
+                    .control_size(ControlSize::Small)
+                    .on_press(move |_s: &mut State| uninstall_model(model_id))
+                    .build(kit),
+            )
+    };
+    let (status_text, action, extra) = match model_download_view(download, model_id) {
+        ModelDownloadView::Connecting => (
+            crate::i18n::t!("downloading_open").into(),
+            Button::new(crate::i18n::t!("cancel"))
+                .control_size(ControlSize::Small)
+                .on_press(cancel_download_clicked)
+                .build(kit),
+            Some(
+                col()
+                    .w_full()
+                    .min_w(0.0)
+                    .gap(4.0)
+                    .child(
+                        Progress::new(None)
+                            .label(crate::i18n::t!("downloading"))
+                            .build(kit),
+                    )
+                    .child(
+                        text(crate::i18n::t!("downloading_open"))
+                            .wrap()
+                            .font(kit.ty.small)
+                            .color(kit.c.text_muted),
+                    ),
+            ),
+        ),
+        ModelDownloadView::Progress {
+            ratio,
+            file,
+            done,
+            total,
+        } => {
+            let status = if let Some(percent) = done.saturating_mul(100).checked_div(total) {
+                crate::i18n::tf!(
+                    "translation_downloading_percent",
+                    &[("percent", &percent), ("file", &file)]
+                )
+            } else {
+                crate::i18n::t!("downloading_open").into()
+            };
+            (
+                status.clone(),
+                Button::new(crate::i18n::t!("cancel"))
+                    .control_size(ControlSize::Small)
+                    .on_press(cancel_download_clicked)
+                    .build(kit),
+                Some(
+                    col()
+                        .w_full()
+                        .min_w(0.0)
+                        .gap(4.0)
+                        .child(
+                            Progress::new(Some(ratio))
+                                .label(crate::i18n::t!("downloading"))
+                                .show_value()
+                                .value_text(download_progress_text(file, done, total))
+                                .build(kit),
+                        )
+                        .child(
+                            text(status)
+                                .wrap()
+                                .font(kit.ty.small)
+                                .color(kit.c.text_muted),
+                        ),
+                ),
+            )
+        }
+        ModelDownloadView::Failed(err) => (
+            if installed {
+                crate::i18n::t!("installed_verified").into()
+            } else {
+                crate::i18n::t!("download_to_use_translation").into()
+            },
+            if installed {
+                ready_actions(kit)
+            } else {
+                Button::new(crate::i18n::t!("download"))
+                    .icon(&icons::DOWNLOAD)
+                    .control_size(ControlSize::Small)
+                    .disabled(any_downloading)
+                    .on_press(move |_s: &mut State| start_download(model_id))
+                    .build(kit)
+            },
+            Some(
+                col()
+                    .w_full()
+                    .min_w(0.0)
+                    .child(text(err).wrap().font(kit.ty.small).color(kit.c.text_muted)),
+            ),
+        ),
+        ModelDownloadView::Idle | ModelDownloadView::OtherRunning if installed => (
+            if matches!(download, DownloadStatus::Done(id) if id == model_id) {
+                crate::i18n::t!("download_verified").into()
+            } else {
+                crate::i18n::t!("installed_verified").into()
+            },
+            ready_actions(kit),
+            None,
+        ),
+        ModelDownloadView::Idle | ModelDownloadView::OtherRunning => (
+            crate::i18n::t!("download_to_use_translation").into(),
+            Button::new(crate::i18n::t!("download"))
+                .icon(&icons::DOWNLOAD)
+                .control_size(ControlSize::Small)
+                .disabled(any_downloading)
+                .on_press(move |_s: &mut State| start_download(model_id))
+                .build(kit),
+            None,
+        ),
+    };
+    let mut item = col().w_full().min_w(0.0).gap(6.0).child(
+        row()
+            .w_full()
+            .min_w(0.0)
+            .gap(8.0)
+            .center_y()
+            .justify_between()
+            .child(
+                col()
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .gap(2.0)
+                    .child(
+                        text(model.label)
+                            .wrap()
+                            .font(kit.ty.body_medium)
+                            .color(kit.c.text_base),
+                    )
+                    .child(
+                        text(format!(
+                            "{} MB · {}",
+                            model.total_bytes() / 1_000_000,
+                            status_text
+                        ))
+                        .wrap()
+                        .font(kit.ty.small)
+                        .color(kit.c.text_muted),
+                    ),
+            )
+            .child(action.shrink()),
+    );
+    if let Some(extra) = extra {
+        item = item.child(extra);
+    }
+    item
 }
 
 fn set_partial_translation_enabled(s: &mut State, enabled: bool) {
@@ -2360,8 +2435,7 @@ fn download_translation(s: &mut State) {
     start_download(id);
 }
 
-fn uninstall_translation(s: &mut State) {
-    let id = translation_model(s).id;
+fn uninstall_model(id: &'static str) {
     let shared = Shared::get();
     if let Err(err) = santhra_models::uninstall_model(id) {
         *shared.download.lock().unwrap() = DownloadStatus::Failed {
@@ -2371,6 +2445,10 @@ fn uninstall_translation(s: &mut State) {
     }
     shared.invalidate_model_presence();
     shared.publish();
+}
+
+fn uninstall_translation(s: &mut State) {
+    uninstall_model(translation_model(s).id);
 }
 
 fn cancel_download_clicked(_s: &mut State) {

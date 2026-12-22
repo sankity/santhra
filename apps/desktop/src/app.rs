@@ -47,7 +47,7 @@ pub struct AdvancedDisclosure {
     pub model_details: bool,
     pub vad: bool,
     pub performance: bool,
-    pub experimental: bool,
+    pub translation_models: bool,
     pub licences: bool,
 }
 
@@ -546,7 +546,6 @@ impl State {
             shortcut_recorder,
             advanced: AdvancedDisclosure {
                 vad: settings.vad_enabled,
-                experimental: settings.experimental_translation,
                 ..Default::default()
             },
             copy_captions_state: CopyButtonState::new(),
@@ -1565,7 +1564,6 @@ pub fn scene_captions_translated(s: &mut State) {
     let shared = Shared::get();
     {
         let mut settings = shared.settings.lock().unwrap();
-        settings.experimental_translation = true;
         settings.caption_mode = CaptionMode::Both;
         settings.translation_enabled = true;
     }

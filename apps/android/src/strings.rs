@@ -368,8 +368,8 @@ pub fn t(lang: Lang, key: &str) -> &'static str {
             Lang::Id => "Terjemahkan teks",
         },
         (_, "translation_desc") => match lang {
-            Lang::En => "Experimental on-device translation.",
-            Lang::Id => "Terjemahan lokal di perangkat (eksperimental).",
+            Lang::En => "Offline on-device translation.",
+            Lang::Id => "Terjemahan lokal offline di perangkat.",
         },
         (_, "target_language") => match lang {
             Lang::En => "Target language",

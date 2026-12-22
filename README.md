@@ -23,7 +23,7 @@ Santhra listens to your system audio locally — no virtual microphone, no cloud
 - **10 speech languages, fully offline**: English, Mandarin Chinese, Spanish, Hindi, Indonesian, French, German, Japanese, Portuguese, and Russian.
 - **Smart recognition controls**: Fast / Balanced / Accurate presets, optional Silero Voice Activity Detection (VAD) for cleaner segment boundaries, and optional start-of-session automatic language detection.
 - **Searchable transcript history & export**: Saved locally in a private SQLite database (`0600` on Unix) with full-text search (including CJK), inline editing, bookmarks, session notes, and export to **TXT**, **Markdown**, **JSON**, **SRT**, and **WebVTT**.
-- **Experimental local translation**: Optional on-device English ↔ Indonesian translation powered by quantized Opus-MT CTranslate2 models, with Original / Translated / Both display modes.
+- **Local offline translation**: On-device translation powered by quantized Opus-MT CTranslate2 models across all 10 supported languages with English pivot routing, and Original / Translated / Both display modes.
 - **Desktop & mobile polish**: English and Indonesian UI, light/dark/system themes, system tray with close-to-tray, global keyboard shortcuts, launch at login, and interactive Android notification controls.
 - **Privacy first**: Zero runtime network calls once your models are downloaded. Every model download is verified against its pinned Hugging Face commit SHA, exact file size, and SHA-256 checksum.
 
@@ -82,7 +82,7 @@ Launch **Santhra** from your app launcher (or run `santhra-desktop`):
 
 ### Android
 
-1. Open **Models** and download an ASR model (plus *Silero VAD* if you want speech-based endpointing, or an *Opus-MT* model for experimental translation).
+1. Open **Models** and download an ASR model (plus *Silero VAD* if you want speech-based endpointing, or an *Opus-MT* model for offline translation).
 2. Tap **Start**, grant `RECORD_AUDIO` permission, and approve the system screen-capture prompt.
 3. Optionally enable the **Floating Overlay** (requires "Display over other apps") and use the notification shade controls to start/stop, toggle the overlay, or lock touch-through while watching videos or listening in another app.
 
@@ -103,7 +103,7 @@ santhra-cli live --target app:<serial>              # single PipeWire app stream
 santhra-cli live --preset fast                      # fast | balanced | accurate
 santhra-cli live --vad                              # Silero VAD endpointing
 santhra-cli live --auto-language                    # auto-detect language at start
-santhra-cli live --translate --target-language id   # experimental EN -> ID translation
+santhra-cli live --translate --target-language id   # offline translation to Indonesian
 santhra-cli live --no-save                          # skip writing to SQLite history
 
 # Transcribe local WAV files (16 kHz mono)

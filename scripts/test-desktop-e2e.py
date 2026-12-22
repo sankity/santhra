@@ -729,8 +729,9 @@ def main() -> int:
 
         step("Step 2: Navigate to Recognition")
         client.tap_key("nav-recognition")
-        client.wait(key="live-translation-collapsible", timeout=10.0)
-        ok("Recognition view loaded (live-translation-collapsible visible)")
+        client.wait(key="live-translation-card", timeout=10.0)
+        client.wait(key="toggle-enable-translation", timeout=10.0)
+        ok("Recognition view loaded (live-translation-card visible)")
         summary["steps"].append("nav_recognition")
 
         step("Step 2b: Select virtual sink in Audio Source combobox")
@@ -743,24 +744,23 @@ def main() -> int:
         ok(f"Selected audio source option: {chosen_source!r}")
         summary["steps"].append("select_audio_source")
 
-        step("Step 3: Expand Live translation and enable experimental live translation")
-        trigger_used = tap_existing(
-            client,
-            ["live-translation-collapsible-trigger", "live-translation-collapsible"],
-        )
-        client.wait(key="toggle-live-translation", timeout=10.0)
+        step("Step 3: Enable Live translation")
         ensure_toggle_state(
             client,
             config_path,
-            "toggle-live-translation",
-            "experimental_translation",
+            "toggle-enable-translation",
+            "translation_enabled",
             False,
             True,
         )
-        client.wait(key="toggle-enable-translation", timeout=10.0)
         client.wait(key="target-language-value-trigger", timeout=10.0)
-        ok(f"Expanded via {trigger_used!r} and enabled experimental live translation")
-        summary["steps"].append("enable_experimental_translation")
+        tree = client.tree()
+        card_node = find_node_by_key(tree, "live-translation-card")
+        card_text = joined_text(tree, card_node) if card_node is not None else ""
+        if "experimental" in card_text.lower():
+            raise AssertionError(f"Expected no 'Experimental' label on live-translation-card, got {card_text!r}")
+        ok("Enabled live translation in 1 switch (no Experimental label)")
+        summary["steps"].append("enable_live_translation")
 
         step("Step 4: Verify JA → EN → ID pivot UI note")
         chosen_ja = open_combobox_and_choose(client, "language", ["japanese"], ["Japanese"])

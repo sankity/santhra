@@ -178,7 +178,8 @@ fn navigation_and_toolbar_toggles_work_headlessly() {
 
     click_center(&mut rt, "nav-recognition");
     assert_eq!(rt.state.section, Section::Recognition);
-    assert!(rt.find("live-translation-collapsible").is_some());
+    assert!(rt.find("live-translation-card").is_some());
+    assert!(rt.find("toggle-enable-translation").is_some());
 
     click_center(&mut rt, "nav-appearance");
     assert_eq!(rt.state.section, Section::Appearance);
@@ -210,19 +211,31 @@ fn recognition_live_translation_pivot_and_same_language_notes() {
 
     click_center(&mut rt, "nav-recognition");
     assert_eq!(rt.state.section, Section::Recognition);
+    assert!(rt.find("live-translation-card").is_some());
+    assert!(
+        !rt.elements()
+            .into_iter()
+            .filter_map(|el| el.text)
+            .any(|t| t.contains("Experimental")),
+        "Recognition view should not display Experimental label"
+    );
 
-    rt.click("live-translation-collapsible-trigger");
+    rt.click("toggle-enable-translation");
     rt.frame(FRAME_DT);
-    assert!(rt.state.advanced.experimental);
-
-    rt.click("toggle-live-translation");
-    rt.frame(FRAME_DT);
-    assert!(Shared::get().settings().experimental_translation);
-
-    assert!(rt.find("toggle-enable-translation").is_some());
-    assert!(rt.find("toggle-partial-translation").is_some());
-    assert!(rt.find("translation-model-trigger").is_some());
+    let settings = Shared::get().settings();
+    assert!(settings.translation_enabled);
+    assert!(settings.effective_translation_enabled());
+    assert_eq!(settings.caption_mode, CaptionMode::Both);
+    assert_eq!(settings.target_language.as_deref(), Some("id"));
     assert!(rt.find("target-language-trigger").is_some());
+    assert!(rt.find("toggle-partial-translation").is_some());
+    assert!(
+        !rt.elements()
+            .into_iter()
+            .filter_map(|el| el.text)
+            .any(|t| t.contains("Experimental")),
+        "Expanded live translation card should not display Experimental label"
+    );
 
     {
         let mut settings = Shared::get().settings.lock().unwrap();
@@ -249,19 +262,17 @@ fn recognition_live_translation_pivot_and_same_language_notes() {
     for _ in 0..4 {
         rt.frame(FRAME_DT);
     }
-    assert!(!Shared::get().settings().effective_translation_enabled());
+    assert!(rt.find("translation-model-trigger").is_none());
+    rt.click("translation-models-collapsible-trigger");
+    rt.frame(FRAME_DT);
+    assert!(rt.state.advanced.translation_models);
+    assert!(rt.find("translation-model-trigger").is_some());
+
     assert!(
-        !Shared::get()
+        Shared::get()
             .settings()
             .effective_partial_translation_enabled()
     );
-    rt.click("toggle-enable-translation");
-    rt.frame(FRAME_DT);
-    let settings = Shared::get().settings();
-    assert!(settings.effective_translation_enabled());
-    assert!(settings.effective_partial_translation_enabled());
-    assert_eq!(settings.caption_mode, CaptionMode::Both);
-
     rt.click("toggle-partial-translation");
     rt.frame(FRAME_DT);
     assert!(
@@ -283,7 +294,6 @@ fn captions_live_translation_mode_switch_and_unavailable_banner() {
     let _guard = reset_shared_for_test();
     {
         let mut settings = Shared::get().settings.lock().unwrap();
-        settings.experimental_translation = true;
         settings.translation_enabled = true;
         settings.partial_translation_enabled = true;
         settings.target_language = Some("id".into());
@@ -411,7 +421,6 @@ fn overlay_renders_original_translated_and_both_modes_headlessly() {
         {
             let mut settings = Shared::get().settings.lock().unwrap();
             settings.max_lines = 3;
-            settings.experimental_translation = true;
             settings.translation_enabled = true;
             settings.partial_translation_enabled = true;
             settings.caption_mode = mode;
@@ -473,7 +482,6 @@ fn both_mode_pending_final_keeps_two_tier_structure_without_badge() {
     let _guard = reset_shared_for_test();
     {
         let mut settings = Shared::get().settings.lock().unwrap();
-        settings.experimental_translation = true;
         settings.translation_enabled = true;
         settings.partial_translation_enabled = true;
         settings.target_language = Some("id".into());
@@ -561,7 +569,6 @@ fn split_screen_dock_fits_inside_viewport() {
     let _guard = reset_shared_for_test();
     {
         let mut settings = Shared::get().settings.lock().unwrap();
-        settings.experimental_translation = true;
         settings.translation_enabled = true;
         settings.partial_translation_enabled = true;
         settings.target_language = Some("id".into());
