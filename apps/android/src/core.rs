@@ -386,7 +386,7 @@ impl AndroidSettings {
         {
             return code;
         }
-        if self.language == "id" { "en" } else { "id" }
+        if self.language == "en" { "id" } else { "en" }
     }
 
     pub fn set_target_language(&mut self, code: &str) {
@@ -508,9 +508,7 @@ pub struct ModelRow {
 }
 
 pub fn model_rows(settings: &AndroidSettings) -> Vec<ModelRow> {
-    let language = santhra_models::Language::parse(settings.spoken_language())
-        .unwrap_or(santhra_models::Language::English);
-    let mut ids: Vec<&'static str> = santhra_models::for_language(language)
+    let mut ids: Vec<&'static str> = santhra_models::for_language_id(settings.spoken_language())
         .iter()
         .filter(|entry| entry.category == santhra_models::ModelCategory::Asr)
         .map(|entry| entry.id)
@@ -820,5 +818,34 @@ translation_enabled = true
         assert_eq!(loaded.target_language.as_deref(), Some("ja"));
         assert_eq!(loaded.target_code(), "ja");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn spoken_language_supports_all_10_languages_and_pivot_model_rows() {
+        let mut settings = AndroidSettings::default();
+        settings.set_language("ja");
+        assert_eq!(settings.spoken_language(), "japanese");
+        assert_eq!(settings.target_code(), "en");
+        assert_eq!(
+            settings.translation_route(),
+            Some(santhra_models::TranslationRoute::Direct(
+                santhra_models::entry("opus-mt-ja-en-ct2-int8").unwrap()
+            ))
+        );
+
+        settings.set_target_language("id");
+        assert_eq!(
+            settings.translation_route(),
+            Some(santhra_models::TranslationRoute::Pivot {
+                first: santhra_models::entry("opus-mt-ja-en-ct2-int8").unwrap(),
+                second: santhra_models::entry("opus-mt-en-id-ct2-int8").unwrap(),
+            })
+        );
+
+        let rows: Vec<&str> = model_rows(&settings).into_iter().map(|r| r.id).collect();
+        assert!(rows.contains(&"whisper-tiny-multilingual"), "{rows:?}");
+        assert!(rows.contains(&santhra_models::VAD_MODEL_ID), "{rows:?}");
+        assert!(rows.contains(&"opus-mt-ja-en-ct2-int8"), "{rows:?}");
+        assert!(rows.contains(&"opus-mt-en-id-ct2-int8"), "{rows:?}");
     }
 }

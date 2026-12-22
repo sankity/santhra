@@ -33,12 +33,17 @@ pub fn models_screen(s: &State, safe_area: [f32; 4], dark: bool, kit: &Kit) -> E
                     .icon(fg)
             })
             .on_press(|s: &mut State| {
-                let next = if s.settings.language == "id" {
-                    "en"
-                } else {
-                    "id"
-                };
-                s.set_language(next);
+                let codes: Vec<&'static str> = santhra_models::speech_languages()
+                    .iter()
+                    .filter_map(|lang| lang.whisper_code)
+                    .collect();
+                if !codes.is_empty() {
+                    let idx = codes
+                        .iter()
+                        .position(|code| code.eq_ignore_ascii_case(&s.settings.language))
+                        .map_or(0, |i| (i + 1) % codes.len());
+                    s.set_language(codes[idx]);
+                }
             })
             .build(kit)
             .key("models-lang-toggle")

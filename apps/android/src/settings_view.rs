@@ -418,18 +418,52 @@ pub fn settings_screen(s: &State, safe_area: [f32; 4], dark: bool, kit: &Kit) ->
     );
 
     // 3. Language & Recognition Card
-    let lang_index = if s.settings.language == "id" { 1 } else { 0 };
-    let lang_seg = theme::m3_segmented(
-        "set-language",
-        &[t(l, "lang_en"), t(l, "lang_id")],
-        lang_index,
-        |s: &mut State, idx: usize| {
-            let next = if idx == 1 { "id" } else { "en" };
-            s.set_language(next);
-        },
-        dark,
-        kit,
-    );
+    let mut lang_pills = row()
+        .key("set-language")
+        .w_full()
+        .gap(6.0)
+        .flex_wrap()
+        .center_y();
+    for lang_opt in santhra_models::speech_languages() {
+        let Some(code) = lang_opt.whisper_code else {
+            continue;
+        };
+        let selected = code.eq_ignore_ascii_case(&s.settings.language);
+        let fill = if selected {
+            theme::tonal_container(dark)
+        } else {
+            kit.c.layer_02
+        };
+        let fg = if selected {
+            theme::on_tonal_container(dark)
+        } else {
+            kit.c.text_muted
+        };
+        let border = if selected {
+            theme::brand_accent(dark)
+        } else {
+            kit.c.border_muted
+        };
+        let pill = Button::new(code.to_uppercase())
+            .variant(ButtonVariant::Neutral)
+            .control_size(ControlSize::Regular)
+            .skin_with(move |sk| {
+                sk.fill(fill)
+                    .sheen(None)
+                    .shadows(Vec::new())
+                    .ring(Some((if selected { 1.5 } else { 1.0 }, border)))
+                    .ink(fg)
+                    .icon(fg)
+            })
+            .on_press(move |s: &mut State| {
+                s.set_language(code);
+            })
+            .build(kit)
+            .key(format!("set-lang-{code}"))
+            .h(32.0)
+            .radius(999.0);
+        lang_pills = lang_pills.child(pill);
+    }
 
     let active_model_label = santhra_models::entry(&s.settings.model_id)
         .map(|entry| entry.label)
@@ -466,7 +500,7 @@ pub fn settings_screen(s: &State, safe_area: [f32; 4], dark: bool, kit: &Kit) ->
                         .font(kit.ty.small)
                         .color(kit.c.text_muted),
                 )
-                .child(lang_seg),
+                .child(lang_pills),
         )
         .child(el().w_full().h(1.0).fill(kit.c.border_muted))
         .child(active_model_row)
