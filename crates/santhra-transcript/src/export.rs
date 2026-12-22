@@ -77,6 +77,14 @@ fn end_ms(segment: &TranscriptSegment, next: Option<&TranscriptSegment>) -> u64 
     end.max(segment.start_ms.saturating_add(1))
 }
 
+fn trimmed_translation(segment: &TranscriptSegment) -> Option<&str> {
+    segment
+        .translated_text
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+}
+
 fn render_txt(segments: &[TranscriptSegment]) -> String {
     let mut out = String::new();
     for segment in segments {
@@ -85,6 +93,9 @@ fn render_txt(segments: &[TranscriptSegment]) -> String {
             clock(segment.start_ms),
             segment.source_text
         ));
+        if let Some(tr) = trimmed_translation(segment) {
+            out.push_str(&format!("        {tr}\n"));
+        }
     }
     out
 }
@@ -95,11 +106,18 @@ fn render_markdown(session: &TranscriptSession, segments: &[TranscriptSegment]) 
         .unwrap_or(session.updated_at_ms)
         .saturating_sub(session.created_at_ms)
         .max(0) as u64;
+    let target_line = session
+        .target_language
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .map(|tgt| format!("- Target language: {tgt}\n"))
+        .unwrap_or_default();
     let mut out = format!(
-        "# {}\n\n- Recorded: {} ms since epoch\n- Language: {}\n- Model: {}\n- Duration: {}\n\n",
+        "# {}\n\n- Recorded: {} ms since epoch\n- Language: {}\n{}- Model: {}\n- Duration: {}\n\n",
         session.title,
         session.created_at_ms,
         session.source_language.as_deref().unwrap_or("unknown"),
+        target_line,
         session.model_id,
         clock(duration / 1_000),
     );
@@ -109,6 +127,9 @@ fn render_markdown(session: &TranscriptSession, segments: &[TranscriptSegment]) 
             clock(segment.start_ms),
             segment.source_text
         ));
+        if let Some(tr) = trimmed_translation(segment) {
+            out.push_str(&format!("> {tr}\n\n"));
+        }
     }
     out
 }
@@ -117,12 +138,17 @@ fn render_srt(segments: &[TranscriptSegment]) -> String {
     let mut out = String::new();
     for (index, segment) in segments.iter().enumerate() {
         out.push_str(&format!(
-            "{}\n{} --> {}\n{}\n\n",
+            "{}\n{} --> {}\n{}",
             index + 1,
             stamp(segment.start_ms, ','),
             stamp(end_ms(segment, segments.get(index + 1)), ','),
             segment.source_text,
         ));
+        if let Some(tr) = trimmed_translation(segment) {
+            out.push('\n');
+            out.push_str(tr);
+        }
+        out.push_str("\n\n");
     }
     out
 }
@@ -131,11 +157,16 @@ fn render_vtt(segments: &[TranscriptSegment]) -> String {
     let mut out = String::from("WEBVTT\n\n");
     for (index, segment) in segments.iter().enumerate() {
         out.push_str(&format!(
-            "{} --> {}\n{}\n\n",
+            "{} --> {}\n{}",
             stamp(segment.start_ms, '.'),
             stamp(end_ms(segment, segments.get(index + 1)), '.'),
             segment.source_text,
         ));
+        if let Some(tr) = trimmed_translation(segment) {
+            out.push('\n');
+            out.push_str(tr);
+        }
+        out.push_str("\n\n");
     }
     out
 }
@@ -262,6 +293,45 @@ mod tests {
             &[segment(1, 500, None, "only")],
         );
         assert!(single.contains("00:00:00.500 --> 00:00:00.501\n"));
+    }
+
+    #[test]
+    fn bilingual_exports_include_trimmed_translation_and_omit_blank() {
+        let mut s = session();
+        s.target_language = Some("id".into());
+        let mut translated = segment(1, 1_250, Some(2_500), "hello world");
+        translated.translated_text = Some("  halo dunia  ".into());
+        let mut blank = segment(2, 3_000, Some(4_000), "still english");
+        blank.translated_text = Some("   \n\t ".into());
+        let missing = segment(3, 4_500, Some(5_500), "no translation");
+        let list = [translated, blank, missing];
+
+        let txt = render(ExportFormat::Txt, &s, &list);
+        assert_eq!(
+            txt,
+            "[00:01] hello world\n        halo dunia\n[00:03] still english\n[00:04] no translation\n"
+        );
+
+        let md = render(ExportFormat::Markdown, &s, &list);
+        assert!(md.contains("- Language: en\n- Target language: id\n- Model: zipformer\n"));
+        assert!(md.contains("## [00:01] hello world\n\n> halo dunia\n\n"));
+        assert!(md.contains("## [00:03] still english\n\n## [00:04] no translation\n\n"));
+        assert!(!md.contains("> \n"));
+
+        let srt = render(ExportFormat::Srt, &s, &list);
+        assert!(srt.contains("1\n00:00:01,250 --> 00:00:02,500\nhello world\nhalo dunia\n\n"));
+        assert!(srt.contains("2\n00:00:03,000 --> 00:00:04,000\nstill english\n\n"));
+        assert!(srt.contains("3\n00:00:04,500 --> 00:00:05,500\nno translation\n\n"));
+
+        let vtt = render(ExportFormat::Vtt, &s, &list);
+        assert!(vtt.contains("00:00:01.250 --> 00:00:02.500\nhello world\nhalo dunia\n\n"));
+        assert!(vtt.contains("00:00:03.000 --> 00:00:04.000\nstill english\n\n"));
+        assert!(vtt.contains("00:00:04.500 --> 00:00:05.500\nno translation\n\n"));
+
+        let mut no_target = session();
+        no_target.target_language = Some(String::new());
+        let md_no_target = render(ExportFormat::Markdown, &no_target, &segments());
+        assert!(!md_no_target.contains("Target language:"));
     }
 
     fn parse_stamp(value: &str) -> u64 {

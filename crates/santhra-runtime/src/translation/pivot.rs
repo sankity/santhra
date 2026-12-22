@@ -90,9 +90,13 @@ impl TranslationProvider for PivotProvider {
                 .collect();
         }
 
+        let hop1_options = TranslationDecodeOptions {
+            beam_size: 1,
+            ..options
+        };
         let mut hop1_out = self
             .first
-            .translate_batch_with_options(&hop1_reqs, options)
+            .translate_batch_with_options(&hop1_reqs, hop1_options)
             .into_iter();
         let mut hop2_indices = Vec::with_capacity(hop1_indices.len());
         let mut hop2_reqs = Vec::with_capacity(hop1_indices.len());
@@ -315,7 +319,9 @@ mod tests {
 
         let c1 = hop1_calls.lock().unwrap();
         assert_eq!(c1.len(), 1);
-        assert_eq!(c1[0].1, opts);
+        assert_eq!(c1[0].1.beam_size, 1);
+        assert_eq!(c1[0].1.no_repeat_ngram_size, opts.no_repeat_ngram_size);
+        assert_eq!(c1[0].1.repetition_penalty, opts.repetition_penalty);
         assert!(
             c1[0]
                 .0

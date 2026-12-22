@@ -439,7 +439,18 @@ impl Session {
                 }
 
                 let mut translation = match build_translation(&opts) {
-                    Ok(coordinator) => coordinator,
+                    Ok(Some(coordinator)) => {
+                        if let (Some(store), Some(id), Some(tgt)) = (
+                            storage.as_ref(),
+                            session_id,
+                            opts.target_language.as_deref(),
+                        ) && let Err(err) = store.set_session_target_language(id, tgt)
+                        {
+                            eprintln!("transcript target language not saved: {err:#}");
+                        }
+                        Some(coordinator)
+                    }
+                    Ok(None) => None,
                     Err(reason) => {
                         eprintln!("translation disabled: {reason}");
                         let _ = tx.send(Message::TranslationUnavailable(reason));
@@ -448,11 +459,14 @@ impl Session {
                 };
                 let mut segment_ids: HashMap<u64, i64> = HashMap::new();
                 let mut feed = |events: crate::asr::Events| {
+                    let mut changed = false;
                     if let Some(partial) = &events.partial
                         && captions.set_partial(partial).is_some()
-                        && let Some(coordinator) = translation.as_mut()
                     {
-                        coordinator.on_partial(partial);
+                        changed = true;
+                        if let Some(coordinator) = translation.as_mut() {
+                            coordinator.on_partial(partial);
+                        }
                     }
                     for segment in &events.finals {
                         if let Some(santhra_transcript::CaptionEvent::Final {
@@ -460,6 +474,7 @@ impl Session {
                             segment,
                         }) = captions.add_final(segment)
                         {
+                            changed = true;
                             let mut db_id = None;
                             if let (Some(store), Some(id)) = (storage.as_ref(), session_id) {
                                 match store.append_final(id, &segment) {
@@ -493,9 +508,11 @@ impl Session {
                         }
                     }
                     if let Some(coordinator) = translation.as_mut() {
-                        coordinator.drain(&mut captions, storage.as_ref(), &segment_ids);
+                        changed |= coordinator.drain(&mut captions, storage.as_ref(), &segment_ids);
                     }
-                    let _ = tx.send(Message::Captions(captions.snapshot()));
+                    if changed {
+                        let _ = tx.send(Message::Captions(captions.snapshot()));
+                    }
                 };
                 let mut speech_seen = false;
                 let mut since_endpoint = 0u64;
@@ -516,15 +533,26 @@ impl Session {
                 let mut attempts = 0u32;
                 let mut failure: Option<String> = None;
                 'capture: loop {
-                    for chunk in capture.rx.iter() {
-                        for events in process_chunk(
-                            &mut vad,
-                            &mut speech_seen,
-                            &mut since_endpoint,
-                            &mut transcriber,
-                            &chunk,
-                        ) {
-                            feed(events);
+                    loop {
+                        match capture.rx.recv_timeout(Duration::from_millis(100)) {
+                            Ok(chunk) => {
+                                for events in process_chunk(
+                                    &mut vad,
+                                    &mut speech_seen,
+                                    &mut since_endpoint,
+                                    &mut transcriber,
+                                    &chunk,
+                                ) {
+                                    feed(events);
+                                }
+                            }
+                            Err(mpsc::RecvTimeoutError::Timeout) => {
+                                feed(Events::default());
+                                if capture_stop.load(Ordering::Relaxed) {
+                                    break;
+                                }
+                            }
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
                         }
                     }
                     if capture_stop.load(Ordering::Relaxed) {

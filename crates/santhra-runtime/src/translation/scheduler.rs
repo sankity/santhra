@@ -13,7 +13,7 @@ use super::{
 pub const TRANSLATION_QUEUE_CAPACITY: usize = 16;
 pub const TRANSLATION_UPDATES_CAPACITY: usize = 64;
 pub const DEFAULT_MAX_BATCH_SIZE: usize = 4;
-pub const DEFAULT_MAX_BATCH_WAIT_MS: u64 = 50;
+pub const DEFAULT_MAX_BATCH_WAIT_MS: u64 = 25;
 const PARTIAL_HEADROOM_SLOTS: usize = 4;
 const LATENCY_RING_CAPACITY: usize = 128;
 const SHUTDOWN_UPDATE_RETRY_WINDOW: Duration = Duration::from_millis(50);

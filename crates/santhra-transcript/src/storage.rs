@@ -160,6 +160,11 @@ enum Command {
         notes: String,
         reply: Sender<Result<()>>,
     },
+    SetSessionTargetLanguage {
+        session_id: i64,
+        target_language: String,
+        reply: Sender<Result<()>>,
+    },
     AddBookmark {
         session_id: i64,
         segment_id: i64,
@@ -298,6 +303,18 @@ impl Storage {
         self.call(|reply| Command::SetSessionNotes {
             session_id,
             notes: notes.to_owned(),
+            reply,
+        })
+    }
+
+    pub fn set_session_target_language(
+        &self,
+        session_id: i64,
+        target_language: &str,
+    ) -> Result<()> {
+        self.call(|reply| Command::SetSessionTargetLanguage {
+            session_id,
+            target_language: target_language.to_owned(),
             reply,
         })
     }
@@ -619,6 +636,20 @@ fn run_writer(mut conn: Connection, rx: Receiver<Command>) {
                     )
                     .map(|_| ())
                     .context("set session notes");
+                let _ = reply.send(result);
+            }
+            Command::SetSessionTargetLanguage {
+                session_id,
+                target_language,
+                reply,
+            } => {
+                let result = conn
+                    .execute(
+                        "UPDATE sessions SET target_language = ?1, updated_at_ms = ?2 WHERE id = ?3",
+                        params![target_language, now_ms(), session_id],
+                    )
+                    .map(|_| ())
+                    .context("set session target language");
                 let _ = reply.send(result);
             }
             Command::AddBookmark {
@@ -1187,6 +1218,24 @@ mod tests {
             storage.session(session_id).unwrap().unwrap().notes,
             "my note"
         );
+    }
+
+    #[test]
+    fn set_session_target_language_persists() {
+        let (_dir, path) = temp_db();
+        let storage = Storage::open(&path).unwrap();
+        let session = storage
+            .create_session("s", "m", "default", Some("en".into()))
+            .unwrap();
+        assert_eq!(session.target_language, None);
+        storage
+            .set_session_target_language(session.id, "id")
+            .unwrap();
+        let fetched = storage.session(session.id).unwrap().unwrap();
+        assert_eq!(fetched.target_language.as_deref(), Some("id"));
+        assert!(fetched.updated_at_ms >= session.updated_at_ms);
+        let listed = storage.sessions(10).unwrap();
+        assert_eq!(listed[0].target_language.as_deref(), Some("id"));
     }
 
     #[test]
