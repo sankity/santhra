@@ -294,7 +294,7 @@ impl PreparedTranslationBatch {
 }
 
 pub const PARTIAL_DEBOUNCE_MS: u64 = 500;
-pub const PARTIAL_MAX_WORDS: usize = 20;
+pub const PARTIAL_MAX_WORDS: usize = 36;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum TranslationJob {

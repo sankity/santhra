@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
@@ -24,6 +24,7 @@ use santhra_transcript::{CaptionConfig, CaptionSnapshot, Captions};
 /// Recovery attempts for a capture whose source disappeared mid-session.
 const RECONNECT_ATTEMPTS: u32 = 2;
 const RECONNECT_DELAY: Duration = Duration::from_millis(500);
+const MAX_EARLY_FINALS: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Reconnect {
@@ -389,6 +390,29 @@ impl Session {
                         matches: detection.matches,
                     });
                 }
+                let mut translation: Option<TranslationCoordinator> = None;
+                let mut translation_init: Option<
+                    mpsc::Receiver<Result<Option<TranslationCoordinator>, String>>,
+                > = if opts.translation_enabled {
+                    let tr_opts = opts.clone();
+                    let (tr_tx, tr_rx) = mpsc::sync_channel(1);
+                    match std::thread::Builder::new()
+                        .name("santhra-tr-init".into())
+                        .spawn(move || {
+                            let _ = tr_tx.send(build_translation(&tr_opts));
+                        }) {
+                        Ok(_) => Some(tr_rx),
+                        Err(err) => {
+                            let reason = format!("could not start translation loader: {err}");
+                            eprintln!("translation disabled: {reason}");
+                            let _ = tx.send(Message::TranslationUnavailable(reason));
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
+                let mut early_finals: VecDeque<(u64, String, Option<i64>)> = VecDeque::new();
                 let kind =
                     ModelKind::parse(&opts.model_kind).unwrap_or(ModelKind::ZipformerTransducer);
                 let mut vad = build_vad(&opts, kind);
@@ -438,28 +462,48 @@ impl Session {
                     }
                 }
 
-                let mut translation = match build_translation(&opts) {
-                    Ok(Some(coordinator)) => {
-                        if let (Some(store), Some(id), Some(tgt)) = (
-                            storage.as_ref(),
-                            session_id,
-                            opts.target_language.as_deref(),
-                        ) && let Err(err) = store.set_session_target_language(id, tgt)
-                        {
-                            eprintln!("transcript target language not saved: {err:#}");
-                        }
-                        Some(coordinator)
-                    }
-                    Ok(None) => None,
-                    Err(reason) => {
-                        eprintln!("translation disabled: {reason}");
-                        let _ = tx.send(Message::TranslationUnavailable(reason));
-                        None
-                    }
-                };
                 let mut segment_ids: HashMap<u64, i64> = HashMap::new();
                 let mut feed = |events: crate::asr::Events| {
                     let mut changed = false;
+                    let init_result = translation_init.as_ref().map(|rx| rx.try_recv());
+                    match init_result {
+                        Some(Ok(Ok(Some(mut coordinator)))) => {
+                            if let (Some(store), Some(id), Some(tgt)) = (
+                                storage.as_ref(),
+                                session_id,
+                                opts.target_language.as_deref(),
+                            ) && let Err(err) = store.set_session_target_language(id, tgt)
+                            {
+                                eprintln!("transcript target language not saved: {err:#}");
+                            }
+                            while let Some((cap_id, text, db_id)) = early_finals.pop_front() {
+                                coordinator.on_final(
+                                    cap_id,
+                                    &text,
+                                    &mut captions,
+                                    storage.as_ref(),
+                                    db_id,
+                                );
+                            }
+                            if !captions.partial().is_empty() {
+                                coordinator.on_partial(captions.partial());
+                            }
+                            translation = Some(coordinator);
+                            translation_init = None;
+                            changed = true;
+                        }
+                        Some(Ok(Ok(None)) | Err(mpsc::TryRecvError::Disconnected)) => {
+                            translation_init = None;
+                            early_finals.clear();
+                        }
+                        Some(Ok(Err(reason))) => {
+                            eprintln!("translation disabled: {reason}");
+                            let _ = tx.send(Message::TranslationUnavailable(reason));
+                            translation_init = None;
+                            early_finals.clear();
+                        }
+                        Some(Err(mpsc::TryRecvError::Empty)) | None => {}
+                    }
                     if let Some(partial) = &events.partial
                         && captions.set_partial(partial).is_some()
                     {
@@ -504,6 +548,11 @@ impl Session {
                                     storage.as_ref(),
                                     db_id,
                                 );
+                            } else if translation_init.is_some() {
+                                if early_finals.len() >= MAX_EARLY_FINALS {
+                                    early_finals.pop_front();
+                                }
+                                early_finals.push_back((caption_id, segment.text.clone(), db_id));
                             }
                         }
                     }
@@ -607,6 +656,23 @@ impl Session {
                     events = Events::default();
                 }
                 feed(events);
+                if translation.is_none()
+                    && let Some(rx) = translation_init.take()
+                    && let Ok(Ok(Some(mut coordinator))) = rx.try_recv()
+                {
+                    if let (Some(store), Some(id), Some(tgt)) = (
+                        storage.as_ref(),
+                        session_id,
+                        opts.target_language.as_deref(),
+                    ) && let Err(err) = store.set_session_target_language(id, tgt)
+                    {
+                        eprintln!("transcript target language not saved: {err:#}");
+                    }
+                    while let Some((cap_id, text, db_id)) = early_finals.pop_front() {
+                        coordinator.on_final(cap_id, &text, &mut captions, storage.as_ref(), db_id);
+                    }
+                    translation = Some(coordinator);
+                }
                 if let Some(coordinator) = translation.as_mut() {
                     coordinator.shutdown_and_drain(&mut captions, storage.as_ref(), &segment_ids);
                     let _ = tx.send(Message::Captions(captions.snapshot()));

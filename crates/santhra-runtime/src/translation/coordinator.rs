@@ -252,6 +252,10 @@ impl TranslationCoordinator {
                                 &ctx.parent_source,
                                 &pending.raw_source,
                             ) {
+                                let parent_tr =
+                                    capitalize_if_all_caps_source(&ctx.parent_source, parent_tr);
+                                let child_tr =
+                                    capitalize_if_all_caps_source(&pending.raw_source, child_tr);
                                 // Drop any still-pending standalone parent job so it cannot overwrite the refined text.
                                 self.pending_finals.remove(&ctx.parent_id);
                                 captions.set_translation(
@@ -307,6 +311,8 @@ impl TranslationCoordinator {
                                 }
                             }
                         } else {
+                            let normalized =
+                                capitalize_if_all_caps_source(&pending.raw_source, normalized);
                             self.cache_insert(pending.cache_key, normalized.clone());
                             captions.set_translation(
                                 id,
@@ -336,11 +342,18 @@ impl TranslationCoordinator {
                     if token >= self.min_valid_partial_token
                         && token == self.next_partial_token
                         && !captions.partial().is_empty()
-                        && partial_dedup_key(&source) == partial_dedup_key(captions.partial())
+                        && is_partial_prefix(&source, captions.partial())
                     {
-                        let normalized = normalize_translation(&result.text);
-                        self.last_preview =
-                            Some((final_cache_key(&self.pair, &source), normalized.clone()));
+                        let normalized = capitalize_if_all_caps_source(
+                            &source,
+                            normalize_translation(&result.text),
+                        );
+                        if partial_dedup_key(&source) == partial_dedup_key(captions.partial()) {
+                            self.last_preview =
+                                Some((final_cache_key(&self.pair, &source), normalized.clone()));
+                        } else {
+                            self.last_preview = None;
+                        }
                         captions.set_preview(source, normalized);
                         changed = true;
                     }
@@ -656,6 +669,53 @@ fn collapse_whitespace(text: &str) -> String {
         }
         out.push_str(word);
     }
+    out
+}
+
+fn is_cjk_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{3040}'..='\u{30FF}'
+            | '\u{3400}'..='\u{4DBF}'
+            | '\u{4E00}'..='\u{9FFF}'
+            | '\u{F900}'..='\u{FAFF}'
+            | '\u{AC00}'..='\u{D7AF}'
+    )
+}
+
+fn is_partial_prefix(translated_source: &str, current_partial: &str) -> bool {
+    let src = partial_dedup_key(translated_source);
+    let cur = partial_dedup_key(current_partial);
+    if src.is_empty() || cur.is_empty() {
+        return false;
+    }
+    if cur == src {
+        return true;
+    }
+    if let Some(rest) = cur.strip_prefix(&src) {
+        return rest.starts_with(' ')
+            || src.chars().next_back().is_some_and(is_cjk_char)
+            || rest.chars().next().is_some_and(is_cjk_char);
+    }
+    false
+}
+
+fn capitalize_if_all_caps_source(raw_source: &str, translated: String) -> String {
+    if normalize_source_for_mt(raw_source) == raw_source {
+        return translated;
+    }
+    let Some((idx, ch)) = translated.char_indices().find(|(_, c)| {
+        !c.is_whitespace() && !matches!(c, '"' | '\'' | '(' | '[' | '“' | '‘' | '«' | '「')
+    }) else {
+        return translated;
+    };
+    if !ch.is_lowercase() {
+        return translated;
+    }
+    let mut out = String::with_capacity(translated.len());
+    out.push_str(&translated[..idx]);
+    out.extend(ch.to_uppercase());
+    out.push_str(&translated[idx + ch.len_utf8()..]);
     out
 }
 
@@ -1011,9 +1071,9 @@ mod tests {
             other => panic!("expected partial job, got {other:?}"),
         };
 
-        // ASR advances while token1 is still in flight; new partial stays deferred.
-        captions.set_partial("hello world");
-        coord.on_partial("hello world");
+        // ASR revises the prefix while token1 is still in flight; new partial stays deferred.
+        captions.set_partial("goodbye world");
+        coord.on_partial("goodbye world");
         assert!(jobs_rx.try_recv().is_err());
 
         updates_tx
@@ -2852,5 +2912,132 @@ mod tests {
             Ok(TranslationJob::Final { segment_id, text, .. })
                 if segment_id == id4 as i64 && text == "wir bleiben heute zu Hause"
         ));
+    }
+
+    #[test]
+    fn partial_preview_accepts_grown_prefix_without_discarding_inference() {
+        let (queue, updates_tx, jobs_rx) = TranslationQueue::test_channel();
+        let mut coord = TranslationCoordinator::new(queue, pair(), true);
+        let mut captions = captions();
+
+        captions.set_partial("on the rust page");
+        coord.on_partial("on the rust page");
+        let token1 = match jobs_rx.try_recv().unwrap() {
+            TranslationJob::Partial { token, .. } => token,
+            other => panic!("expected partial job, got {other:?}"),
+        };
+
+        // ASR appends more words while token1 is in flight.
+        captions.set_partial("on the rust page threw me out");
+        coord.on_partial("on the rust page threw me out");
+        updates_tx
+            .send(TranslationUpdate::Partial {
+                token: token1,
+                source: "on the rust page".into(),
+                result: result(token1 as i64, "pada halaman karat"),
+            })
+            .unwrap();
+
+        assert!(coord.drain(&mut captions, None, &HashMap::new()));
+        assert_eq!(
+            captions.snapshot().partial_translation.as_deref(),
+            Some("pada halaman karat")
+        );
+        // Incomplete prefix preview must NOT populate last_preview.
+        assert_eq!(coord.last_preview, None);
+
+        // Finalizing with the longer utterance must still submit a real Final job.
+        let (id, seg) = add_final(&mut captions, "on the rust page threw me out", 0, 1000);
+        coord.on_final(id, &seg.text, &mut captions, None, None);
+        let mut saw_final = false;
+        while let Ok(job) = jobs_rx.try_recv() {
+            if let TranslationJob::Final {
+                segment_id, text, ..
+            } = job
+            {
+                assert_eq!(segment_id, id as i64);
+                assert_eq!(text, "on the rust page threw me out");
+                saw_final = true;
+            }
+        }
+        assert!(
+            saw_final,
+            "prefix preview must not skip final translation job"
+        );
+
+        // A completely different prefix must still be rejected.
+        let (queue2, updates_tx2, jobs_rx2) = TranslationQueue::test_channel();
+        let mut coord2 = TranslationCoordinator::new(queue2, pair(), true);
+        let mut captions2 = self::captions();
+        captions2.set_partial("on the rust page");
+        coord2.on_partial("on the rust page");
+        let token2 = match jobs_rx2.try_recv().unwrap() {
+            TranslationJob::Partial { token, .. } => token,
+            other => panic!("expected partial job, got {other:?}"),
+        };
+        captions2.set_partial("something else entirely");
+        updates_tx2
+            .send(TranslationUpdate::Partial {
+                token: token2,
+                source: "on the rust page".into(),
+                result: result(token2 as i64, "pada halaman karat"),
+            })
+            .unwrap();
+        assert!(!coord2.drain(&mut captions2, None, &HashMap::new()));
+        assert_eq!(captions2.snapshot().partial_translation, None);
+    }
+
+    #[test]
+    fn all_caps_asr_source_capitalizes_first_letter_of_translation() {
+        let (queue, updates_tx, jobs_rx) = TranslationQueue::test_channel();
+        let mut coord = TranslationCoordinator::new(queue, pair(), true);
+        let mut captions = captions();
+
+        // ALL-CAPS source triggers sentence-case capitalization on final translation.
+        let (id1, seg1) = add_final(&mut captions, "ON THE RUST PAGE THREW ME OUT", 0, 1000);
+        coord.on_final(id1, &seg1.text, &mut captions, None, None);
+        assert!(matches!(
+            jobs_rx.try_recv(),
+            Ok(TranslationJob::Final { segment_id, .. }) if segment_id == id1 as i64
+        ));
+        updates_tx
+            .send(TranslationUpdate::Final {
+                segment_id: id1 as i64,
+                result: result(id1 as i64, "pada halaman karat..."),
+            })
+            .unwrap();
+        assert!(coord.drain(&mut captions, None, &HashMap::new()));
+        let line1 = captions
+            .snapshot()
+            .finals
+            .into_iter()
+            .find(|l| l.id == id1)
+            .expect("line1 present");
+        assert_eq!(
+            line1.translated_text.as_deref(),
+            Some("Pada halaman karat...")
+        );
+
+        // Mixed-case source leaves translation unchanged.
+        let (id2, seg2) = add_final(&mut captions, "hello world", 1000, 2000);
+        coord.on_final(id2, &seg2.text, &mut captions, None, None);
+        assert!(matches!(
+            jobs_rx.try_recv(),
+            Ok(TranslationJob::Final { segment_id, .. }) if segment_id == id2 as i64
+        ));
+        updates_tx
+            .send(TranslationUpdate::Final {
+                segment_id: id2 as i64,
+                result: result(id2 as i64, "halo dunia"),
+            })
+            .unwrap();
+        assert!(coord.drain(&mut captions, None, &HashMap::new()));
+        let line2 = captions
+            .snapshot()
+            .finals
+            .into_iter()
+            .find(|l| l.id == id2)
+            .expect("line2 present");
+        assert_eq!(line2.translated_text.as_deref(), Some("halo dunia"));
     }
 }
