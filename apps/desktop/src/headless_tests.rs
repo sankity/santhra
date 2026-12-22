@@ -427,5 +427,172 @@ fn overlay_renders_original_translated_and_both_modes_headlessly() {
             rt.find("ov-cap-partial").is_some(),
             "missing ov-cap-partial in {mode:?}"
         );
+        let texts: Vec<String> = rt.elements().into_iter().filter_map(|el| el.text).collect();
+        let has_source = texts
+            .iter()
+            .any(|t| t.contains("Welcome to Santhra offline live captions."));
+        let has_tr = texts
+            .iter()
+            .any(|t| t.contains("Selamat datang di Santhra caption langsung offline."));
+        match mode {
+            CaptionMode::Original => {
+                assert!(has_source, "Original mode missing source text");
+                assert!(!has_tr, "Original mode unexpectedly showed translation");
+            }
+            CaptionMode::Translated => {
+                assert!(!has_source, "Translated mode unexpectedly showed source");
+                assert!(has_tr, "Translated mode missing translation text");
+            }
+            CaptionMode::Both => {
+                assert!(has_source, "Both mode missing source text in overlay");
+                assert!(has_tr, "Both mode missing translation text in overlay");
+            }
+        }
     }
+}
+
+#[test]
+fn display_source_text_softens_all_caps_only() {
+    assert_eq!(
+        crate::captions_view::display_source_text("ON THE RUST PAGE WE BUILD APPS"),
+        "On the rust page we build apps"
+    );
+    assert_eq!(
+        crate::captions_view::display_source_text("Welcome to Santhra offline live captions."),
+        "Welcome to Santhra offline live captions."
+    );
+    assert_eq!(
+        crate::captions_view::display_source_text("RUSTCONF"),
+        "RUSTCONF"
+    );
+    assert_eq!(crate::captions_view::display_source_text("OK GO"), "OK GO");
+}
+
+#[test]
+fn both_mode_pending_final_keeps_two_tier_structure_without_badge() {
+    let _guard = reset_shared_for_test();
+    {
+        let mut settings = Shared::get().settings.lock().unwrap();
+        settings.experimental_translation = true;
+        settings.translation_enabled = true;
+        settings.partial_translation_enabled = true;
+        settings.target_language = Some("id".into());
+        settings.caption_mode = CaptionMode::Both;
+    }
+    bump_snapshot(CaptionSnapshot {
+        partial: String::new(),
+        partial_translation: None,
+        finals: vec![CaptionLine {
+            id: 42,
+            text: "ON THE RUST PAGE TODAY".into(),
+            start_ms: 0,
+            end_ms: Some(1500),
+            status: SegmentStatus::Final,
+            confidence: None,
+            translated_text: None,
+            translation_status: TranslationStatus::Pending,
+        }],
+    });
+
+    let mut rt = new_main_runtime();
+    let elems_pending = rt.elements();
+    let src_pending = elems_pending
+        .iter()
+        .find(|el| el.key.as_deref() == Some("cap-text-42"))
+        .expect("missing cap-text-42 while pending");
+    let tr_pending = elems_pending
+        .iter()
+        .find(|el| el.key.as_deref() == Some("cap-tr-42"))
+        .expect("missing cap-tr-42 placeholder while pending");
+    assert_eq!(src_pending.text.as_deref(), Some("On the rust page today"));
+    assert_eq!(tr_pending.text.as_deref(), Some("Translating…"));
+    assert!(
+        !elems_pending
+            .iter()
+            .any(|el| el.text.as_deref() == Some("Pending")),
+        "Both mode should suppress noisy Pending badge"
+    );
+    let src_pending_y = src_pending.rect[1];
+    let tr_pending_y = tr_pending.rect[1];
+    let src_pending_size = src_pending.text_style.as_ref().map(|s| s.size);
+
+    bump_snapshot(CaptionSnapshot {
+        partial: String::new(),
+        partial_translation: None,
+        finals: vec![CaptionLine {
+            id: 42,
+            text: "ON THE RUST PAGE TODAY".into(),
+            start_ms: 0,
+            end_ms: Some(1500),
+            status: SegmentStatus::Final,
+            confidence: None,
+            translated_text: Some("Di halaman Rust hari ini".into()),
+            translation_status: TranslationStatus::Completed,
+        }],
+    });
+    rt.invalidate();
+    rt.frame(FRAME_DT);
+    let elems_done = rt.elements();
+    let src_done = elems_done
+        .iter()
+        .find(|el| el.key.as_deref() == Some("cap-text-42"))
+        .expect("missing cap-text-42 after completion");
+    let tr_done = elems_done
+        .iter()
+        .find(|el| el.key.as_deref() == Some("cap-tr-42"))
+        .expect("missing cap-tr-42 after completion");
+    assert_eq!(src_done.text.as_deref(), Some("On the rust page today"));
+    assert_eq!(tr_done.text.as_deref(), Some("Di halaman Rust hari ini"));
+    assert_eq!(src_done.rect[1], src_pending_y);
+    assert_eq!(tr_done.rect[1], tr_pending_y);
+    assert_eq!(
+        src_done.text_style.as_ref().map(|s| s.size),
+        src_pending_size
+    );
+    let tr_size = tr_done.text_style.as_ref().map(|s| s.size).unwrap_or(0.0);
+    assert!(
+        tr_size >= 16.0,
+        "expected translated font size >= 16.0, got {tr_size}"
+    );
+}
+
+#[test]
+fn split_screen_dock_fits_inside_viewport() {
+    let _guard = reset_shared_for_test();
+    {
+        let mut settings = Shared::get().settings.lock().unwrap();
+        settings.experimental_translation = true;
+        settings.translation_enabled = true;
+        settings.partial_translation_enabled = true;
+        settings.target_language = Some("id".into());
+        settings.caption_mode = CaptionMode::Both;
+    }
+    bump_snapshot(sample_translated_snapshot());
+    let mut rt = Runtime::new(
+        State::new("main"),
+        app::view_main,
+        (800.0, 700.0),
+        Env::new(true, 1.0),
+    );
+    // Run multiple frames so SplitView layout updates stage_w before measuring dock.
+    rt.frame(0.0);
+    rt.frame(FRAME_DT);
+    rt.frame(FRAME_DT);
+
+    let source_rect = rect_of(&rt, "dock-source-trigger");
+    let mode_rect = rect_of(&rt, "caption-mode-switch");
+    let start_rect = rect_of(&rt, "transport-start");
+    let dock_rect = rect_of(&rt, "transport-dock");
+    assert!(
+        mode_rect[0] + mode_rect[2] <= 800.0,
+        "caption-mode-switch clipped: {mode_rect:?} (dock {dock_rect:?})"
+    );
+    assert!(
+        start_rect[0] + start_rect[2] <= 800.0,
+        "transport-start clipped: {start_rect:?} (dock {dock_rect:?})"
+    );
+    assert!(
+        start_rect[0] + start_rect[2] <= dock_rect[0] + dock_rect[2] + 0.5,
+        "transport-start overflows dock: src={source_rect:?} mode={mode_rect:?} start={start_rect:?} dock={dock_rect:?}"
+    );
 }

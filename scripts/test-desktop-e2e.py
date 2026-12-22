@@ -542,7 +542,12 @@ def wait_for_caption_and_translation(
             tr_nodes = find_nodes_by_key_prefix(tree, "cap-tr-", cap1)
             last_src = " ".join(joined_text(tree, n).strip() for n in src_nodes).strip()
             last_tr = " ".join(joined_text(tree, n).strip() for n in tr_nodes).strip()
-            if last_src and last_tr:
+            if last_src and last_tr and last_tr not in {
+                "Translating…",
+                "Translating...",
+                "Menerjemahkan…",
+                "Menerjemahkan...",
+            }:
                 return last_src, last_tr, tree
         time.sleep(0.4)
 

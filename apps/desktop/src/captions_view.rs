@@ -21,6 +21,35 @@ use crate::settings_view::{
 };
 use crate::theme::{self, icons};
 
+pub(crate) fn display_source_text(raw: &str) -> String {
+    let word_count = raw.split_whitespace().count();
+    let mut letters = 0usize;
+    let mut uppercase = 0usize;
+    for ch in raw.chars() {
+        if ch.is_alphabetic() {
+            letters += 1;
+            if ch.is_uppercase() {
+                uppercase += 1;
+            }
+        }
+    }
+    if word_count >= 2 && letters >= 8 && uppercase * 10 >= letters * 6 {
+        let mut out = String::with_capacity(raw.len());
+        let mut capitalized = false;
+        for ch in raw.chars() {
+            if !capitalized && ch.is_alphabetic() {
+                capitalized = true;
+                out.extend(ch.to_uppercase());
+            } else {
+                out.extend(ch.to_lowercase());
+            }
+        }
+        out
+    } else {
+        raw.to_owned()
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn captions_body(
     s: &State,
@@ -30,6 +59,7 @@ pub fn captions_body(
     overlays: &mut Vec<El>,
     narrow: bool,
     compact_dock: bool,
+    tight_dock: bool,
     dark: bool,
 ) -> El {
     let snapshot = shared.snapshot();
@@ -49,7 +79,7 @@ pub fn captions_body(
             .key("caption-lines")
             .w_full()
             .max_w(780.0)
-            .gap(16.0)
+            .gap(20.0)
             .px(pad_x)
             .pt(28.0)
             .pb(28.0)
@@ -125,6 +155,7 @@ pub fn captions_body(
         model_ok,
         narrow,
         compact_dock,
+        tight_dock,
         dark,
     );
 
@@ -282,9 +313,11 @@ fn transport_dock(
     model_ok: bool,
     narrow: bool,
     compact_dock: bool,
+    tight_dock: bool,
     dark: bool,
 ) -> El {
     let source_label = active_source_label(settings);
+    let compact_btn = compact_dock || tight_dock;
     let targets = shared.targets();
 
     let mut source_list = col().w(260.0).gap(2.0).padding(4.0);
@@ -303,6 +336,13 @@ fn transport_dock(
         }
     }
 
+    let source_max_w = if tight_dock && !compact_dock {
+        104.0
+    } else if compact_dock {
+        130.0
+    } else {
+        220.0
+    };
     let source_trigger = Button::new(source_label.clone())
         .icon(&icons::SPEAKER)
         .variant(ButtonVariant::Ghost)
@@ -317,7 +357,7 @@ fn transport_dock(
         })
         .build(kit)
         .key("dock-source-trigger")
-        .max_w(if compact_dock { 140.0 } else { 220.0 })
+        .max_w(source_max_w)
         .shrink();
 
     let source_popover = Popover::new("dock-source")
@@ -381,7 +421,7 @@ fn transport_dock(
     };
 
     let transport_btn = if running {
-        let label = if compact_dock {
+        let label = if compact_btn {
             crate::i18n::t!("stop")
         } else {
             crate::i18n::t!("stop_listening")
@@ -389,19 +429,19 @@ fn transport_dock(
         let mut btn = Button::new(label)
             .icon(&icons::STOP)
             .variant(ButtonVariant::Danger)
-            .control_size(if compact_dock {
+            .control_size(if compact_btn {
                 ControlSize::Regular
             } else {
                 ControlSize::Large
             })
             .shortcut(settings.shortcut.clone())
             .on_press(stop_session);
-        if !compact_dock {
+        if !compact_btn {
             btn = btn.show_shortcut();
         }
         btn.build(kit).key("transport-stop")
     } else {
-        let label = if compact_dock {
+        let label = if compact_btn {
             crate::i18n::t!("start")
         } else {
             crate::i18n::t!("start_listening")
@@ -409,7 +449,7 @@ fn transport_dock(
         let mut btn = Button::new(label)
             .icon(&icons::PLAY)
             .variant(ButtonVariant::Contrast)
-            .control_size(if compact_dock {
+            .control_size(if compact_btn {
                 ControlSize::Regular
             } else {
                 ControlSize::Large
@@ -417,36 +457,42 @@ fn transport_dock(
             .disabled(!model_ok)
             .shortcut(settings.shortcut.clone())
             .on_press(start_session);
-        if !compact_dock {
+        if !compact_btn {
             btn = btn.show_shortcut();
         }
         btn.build(kit).key("transport-start")
     };
 
-    let bar = row()
+    let mut bar = row()
         .key("transport-dock")
         .w_full()
         .min_w(0.0)
         .max_w(780.0)
-        .px(10.0)
+        .px(if tight_dock { 8.0 } else { 10.0 })
         .py(8.0)
-        .gap(8.0)
+        .gap(if tight_dock { 4.0 } else { 8.0 })
         .center_y()
         .radius(14.0)
         .fill(kit.c.layer_01.alpha(if dark { 0.88 } else { 0.92 }))
         .border(1.0, kit.c.border_base)
         .backdrop_blur(14.0)
-        .child(source_popover)
-        .child(mode_switch)
-        .child(spacer())
-        .child(elapsed_badge)
-        .child(copy_btn)
-        .child(transport_btn);
+        .child(source_popover);
+    if settings.effective_translation_enabled() && !compact_dock {
+        bar = bar.child(mode_switch);
+    }
+    bar = bar.child(spacer());
+    if running && !tight_dock {
+        bar = bar.child(elapsed_badge);
+    }
+    if has_text {
+        bar = bar.child(copy_btn);
+    }
+    bar = bar.child(transport_btn);
 
     row()
         .w_full()
         .min_w(0.0)
-        .px(if narrow { 12.0 } else { 24.0 })
+        .px(if narrow || tight_dock { 8.0 } else { 24.0 })
         .pb(16.0)
         .pt(8.0)
         .justify_center()
@@ -832,12 +878,16 @@ fn build_dock_copy_button(s: &State, cx: &mut Cx<State>) -> El {
     let settings = shared.settings();
     let dark = theme::resolve_dark(settings.ui_theme, cx.system_dark());
     let kit = theme::kit(dark);
+    let tight_dock = cx
+        .layout_with("captions-workspace", |r| r[2] < 740.0)
+        .unwrap_or(false);
     let snapshot = shared.snapshot();
     let text = cached_transcript_text(s, shared, &snapshot);
     CopyButton::new(text)
         .bind(&s.copy_captions_state, |s: &mut State| {
             &mut s.copy_captions_state
         })
+        .show_label(!tight_dock)
         .label(crate::i18n::t!("copy_all"))
         .copied_label(crate::i18n::t!("copied"))
         .help(crate::i18n::t!("copy_all"))
@@ -917,9 +967,13 @@ fn caption_line(
     }
     style = style.lh(style.size * 1.48);
 
-    let mut translated_style = style;
-    translated_style.size = (style.size * 0.88).max(14.0);
-    translated_style = translated_style.lh(translated_style.size * 1.48);
+    let translated_style = style;
+    let mut source_muted_style = shared.caption_style(content.italic);
+    if narrow {
+        source_muted_style.size = source_muted_style.size.min(20.0);
+    }
+    source_muted_style.size = (style.size * 0.78).clamp(11.5, 16.0);
+    source_muted_style = source_muted_style.lh(source_muted_style.size * 1.4);
 
     let primary_ink = if content.italic {
         kit.c.text_base.alpha(0.84)
@@ -945,7 +999,12 @@ fn caption_line(
         .min_w(0.0)
         .font(style)
         .color(primary_ink);
-    let badge = translation_badge(content.status, kit);
+    let badge = if content.mode == CaptionMode::Both && content.status == TranslationStatus::Pending
+    {
+        None
+    } else {
+        translation_badge(content.status, kit)
+    };
 
     let gutter = match content.start_ms {
         Some(ms) => col().w(46.0).pt(6.0).shrink().child(
@@ -963,46 +1022,64 @@ fn caption_line(
     let body = if !settings.effective_translation_enabled() || content.mode == CaptionMode::Original
     {
         original
-    } else {
-        match content.translated {
-            Some(translated) if content.mode == CaptionMode::Both => {
-                let mut muted = shared.caption_style(false);
-                if narrow {
-                    muted.size = muted.size.min(20.0);
-                }
-                muted.size = (muted.size * 0.65).max(13.0);
-                muted = muted.lh(muted.size * 1.45);
+    } else if content.mode == CaptionMode::Both {
+        let muted_source = text(display_source_text(content.text))
+            .key(text_key)
+            .selectable(true)
+            .freeze_while_selected(true)
+            .wrap_anywhere()
+            .shrink()
+            .grow(1.0)
+            .min_w(0.0)
+            .font(source_muted_style)
+            .color(kit.c.text_muted.alpha(0.82));
+        match (content.translated, content.status) {
+            (Some(translated), _) => col()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .gap(4.0)
+                .child(muted_source)
+                .child(
+                    text(translated.to_owned())
+                        .key(trans_key)
+                        .selectable(true)
+                        .freeze_while_selected(true)
+                        .wrap_anywhere()
+                        .shrink()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .font(translated_style)
+                        .color(primary_ink),
+                ),
+            (None, TranslationStatus::Pending) => {
+                let mut pending_style = shared.caption_style(true);
+                pending_style.size = translated_style.size;
+                pending_style = pending_style.lh(translated_style.size * 1.48);
                 col()
                     .grow(1.0)
                     .shrink()
                     .min_w(0.0)
                     .gap(4.0)
+                    .child(muted_source)
                     .child(
-                        text(content.text.to_owned())
-                            .key(text_key)
-                            .selectable(true)
-                            .freeze_while_selected(true)
-                            .wrap_anywhere()
-                            .shrink()
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .font(muted)
-                            .color(kit.c.text_muted),
-                    )
-                    .child(
-                        text(translated.to_owned())
+                        text(crate::i18n::t!("translating_placeholder"))
                             .key(trans_key)
-                            .selectable(true)
-                            .freeze_while_selected(true)
+                            .selectable(false)
                             .wrap_anywhere()
                             .shrink()
                             .grow(1.0)
                             .min_w(0.0)
-                            .font(translated_style)
-                            .color(primary_ink),
+                            .font(pending_style)
+                            .color(kit.c.text_faint),
                     )
             }
-            Some(translated) => text(translated.to_owned())
+            (None, TranslationStatus::Failed) => original,
+            (None, _) => muted_source,
+        }
+    } else {
+        match (content.translated, content.status) {
+            (Some(translated), _) => text(translated.to_owned())
                 .key(trans_key)
                 .selectable(true)
                 .freeze_while_selected(true)
@@ -1012,7 +1089,17 @@ fn caption_line(
                 .min_w(0.0)
                 .font(translated_style)
                 .color(primary_ink),
-            None => original,
+            (None, TranslationStatus::Pending) => text(display_source_text(content.text))
+                .key(text_key)
+                .selectable(true)
+                .freeze_while_selected(true)
+                .wrap_anywhere()
+                .shrink()
+                .grow(1.0)
+                .min_w(0.0)
+                .font(style)
+                .color(kit.c.text_muted),
+            (None, _) => original,
         }
     };
 

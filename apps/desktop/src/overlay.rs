@@ -743,8 +743,10 @@ pub fn view_overlay(_: &State, cx: &mut Cx<State>) -> El {
     let shared = Shared::get();
     let settings = shared.settings();
     let snapshot = shared.snapshot();
-    let translated_mode =
-        settings.effective_translation_enabled() && settings.caption_mode != CaptionMode::Original;
+    let both_mode =
+        settings.effective_translation_enabled() && settings.caption_mode == CaptionMode::Both;
+    let translated_only = settings.effective_translation_enabled()
+        && settings.caption_mode == CaptionMode::Translated;
     let font_key = {
         let font = shared.font.lock().unwrap();
         (font.family, font.size.to_bits())
@@ -795,34 +797,44 @@ pub fn view_overlay(_: &State, cx: &mut Cx<State>) -> El {
         ));
     } else {
         for line in finals {
-            let content = if translated_mode {
-                line.translated_text.as_deref().unwrap_or(&line.text)
-            } else {
-                &line.text
-            };
             let line_id = line.id;
-            let version = (font_key, style_key, content);
+            let version = (
+                font_key,
+                style_key,
+                both_mode,
+                translated_only,
+                line.text.as_str(),
+                line.translated_text.as_deref(),
+            );
             body = body.child(
                 rune::memo(format!("ov-cap-{line_id}"), version, || {
-                    caption(content, shared, &settings, false)
+                    overlay_caption_line(
+                        &line.text,
+                        line.translated_text.as_deref(),
+                        shared,
+                        &settings,
+                        both_mode,
+                        translated_only,
+                        false,
+                    )
                 })
                 .key(format!("ov-cap-{line_id}")),
             );
         }
         if partial_shown {
-            let content = if translated_mode {
-                snapshot
-                    .partial_translation
-                    .as_deref()
-                    .unwrap_or(&snapshot.partial)
-            } else {
-                &snapshot.partial
-            };
             body = body.child(
-                caption(content, shared, &settings, true)
-                    .key("ov-cap-partial")
-                    .streaming(true)
-                    .adaptive_stream(6.0),
+                overlay_caption_line(
+                    &snapshot.partial,
+                    snapshot.partial_translation.as_deref(),
+                    shared,
+                    &settings,
+                    both_mode,
+                    translated_only,
+                    true,
+                )
+                .key("ov-cap-partial")
+                .streaming(true)
+                .adaptive_stream(6.0),
             );
         }
     }
@@ -954,13 +966,83 @@ pub(crate) fn apply_text_highlight(
     )
 }
 
-fn caption(content: &str, shared: &Shared, settings: &Settings, italic: bool) -> El {
-    let ink = if italic {
-        settings.text_color_value().alpha(0.82)
+fn overlay_caption_line(
+    raw_text: &str,
+    translated: Option<&str>,
+    shared: &Shared,
+    settings: &Settings,
+    both_mode: bool,
+    translated_only: bool,
+    italic: bool,
+) -> El {
+    let source_display = || crate::captions_view::display_source_text(raw_text);
+    if both_mode {
+        match translated {
+            Some(tr) => col()
+                .w_full()
+                .min_w(0.0)
+                .gap(2.0)
+                .child(caption_styled(
+                    &source_display(),
+                    shared,
+                    settings,
+                    italic,
+                    0.72,
+                    if italic { 0.62 } else { 0.68 },
+                ))
+                .child(caption(tr, shared, settings, italic)),
+            None => caption_styled(
+                &source_display(),
+                shared,
+                settings,
+                italic,
+                1.0,
+                if italic { 0.68 } else { 0.72 },
+            ),
+        }
+    } else if translated_only {
+        match translated {
+            Some(tr) => caption(tr, shared, settings, italic),
+            None => caption_styled(
+                &source_display(),
+                shared,
+                settings,
+                italic,
+                1.0,
+                if italic { 0.62 } else { 0.68 },
+            ),
+        }
     } else {
-        settings.text_color_value()
-    };
-    let font = caption_text_style(shared.caption_style(italic), settings.overlay_style);
+        caption(raw_text, shared, settings, italic)
+    }
+}
+
+fn caption(content: &str, shared: &Shared, settings: &Settings, italic: bool) -> El {
+    caption_styled(
+        content,
+        shared,
+        settings,
+        italic,
+        1.0,
+        if italic { 0.82 } else { 1.0 },
+    )
+}
+
+fn caption_styled(
+    content: &str,
+    shared: &Shared,
+    settings: &Settings,
+    italic: bool,
+    size_scale: f32,
+    alpha: f32,
+) -> El {
+    let ink = settings.text_color_value().alpha(alpha);
+    let mut base = shared.caption_style(italic);
+    if (size_scale - 1.0).abs() > f32::EPSILON {
+        base.size = (base.size * size_scale).max(11.0);
+        base = base.lh(base.size * 1.38);
+    }
+    let font = caption_text_style(base, settings.overlay_style);
     let el = text(content.to_owned())
         .wrap_anywhere()
         .max_lines(settings.max_lines.max(1))

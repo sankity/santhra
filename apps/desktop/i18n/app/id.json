@@ -32,6 +32,7 @@
   "mode_both": "Keduanya",
   "badge_pending": "Tertunda",
   "badge_failed": "Gagal",
+  "translating_placeholder": "Menerjemahkan…",
   "listening_source": "Mendengarkan — {{source}} · {{language}} (auto, {{matches}} jendela)",
   "listening_source_note": "Mendengarkan — {{source}} · {{language}} (auto, {{matches}} jendela) — {{note}}",
   "listening_source_note_only": "Mendengarkan — {{source}} · {{note}}",

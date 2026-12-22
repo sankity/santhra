@@ -840,19 +840,24 @@ pub(crate) fn recognition_body(
                 false,
                 Some((src, tgt)),
                 Some(santhra_models::TranslationRoute::Pivot { first, second }),
-            ) => row().w_full().min_w(0.0).center_y().child(
+            ) => row().w_full().min_w(0.0).gap(8.0).center_y().child(
                 text(format!(
                     "{}→en→{} · {} MB · 2 models",
                     src,
                     tgt,
                     (first.total_bytes() + second.total_bytes()) / 1_000_000,
                 ))
+                .wrap()
+                .shrink()
+                .grow(1.0)
+                .min_w(0.0)
                 .font(kit.ty.small)
                 .color(kit.c.text_muted),
             ),
             _ => row()
                 .w_full()
                 .min_w(0.0)
+                .gap(8.0)
                 .center_y()
                 .justify_between()
                 .child(
@@ -863,10 +868,14 @@ pub(crate) fn recognition_body(
                         translation_entry.total_bytes() / 1_000_000,
                         translation_entry.license,
                     ))
+                    .wrap()
+                    .shrink()
+                    .grow(1.0)
+                    .min_w(0.0)
                     .font(kit.ty.small)
                     .color(kit.c.text_muted),
                 )
-                .child(translation_actions),
+                .child(translation_actions.shrink()),
         };
         exp_inner = exp_inner
             .child(Divider::horizontal().build(kit))

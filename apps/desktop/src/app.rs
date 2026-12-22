@@ -956,7 +956,12 @@ pub fn view_main(s: &State, cx: &mut Cx<State>) -> El {
     let model_ok = shared.model_ok.load(Ordering::Relaxed);
     let failed = !model_ok || s.status.starts_with("error") || s.status.starts_with("cannot");
     let narrow = cx.layout_with("split", |r| r[2] < 760.0).unwrap_or(false);
+    let stage_w = cx
+        .layout_with("captions-workspace", |r| r[2])
+        .unwrap_or(900.0);
     let compact_stage = narrow || s.inspector_pane.is_open();
+    let tight_dock = compact_stage || stage_w < 740.0;
+    let compact_dock = narrow || (s.inspector_pane.is_open() && stage_w < 540.0);
 
     let content = match s.section {
         Section::Captions => crate::captions_view::captions_body(
@@ -966,7 +971,8 @@ pub fn view_main(s: &State, cx: &mut Cx<State>) -> El {
             kit,
             &mut overlays,
             narrow,
-            compact_stage,
+            compact_dock,
+            tight_dock,
             dark,
         ),
         Section::History => crate::history_view::history_body(s, kit, &mut overlays, narrow),
