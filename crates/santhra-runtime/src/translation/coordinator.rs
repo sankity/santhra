@@ -7,8 +7,9 @@ use santhra_transcript::{Captions, Storage, TranslationStatus};
 use super::{
     LanguagePair, PARTIAL_DEBOUNCE_MS, PARTIAL_MAX_WORDS, TRANSLATION_CHUNK_WORDS, TranslationJob,
     TranslationMetricsSnapshot, TranslationQueue, TranslationUpdate,
-    is_contextual_continuation_candidate, is_incomplete_clause, join_incomplete_clause,
-    normalize_source_for_mt, normalize_translation, split_contextual_translation,
+    is_contextual_continuation_candidate_for_lang, is_incomplete_clause_for_lang,
+    join_incomplete_clause, normalize_source_for_mt, normalize_translation,
+    split_contextual_translation,
 };
 
 pub const PARTIAL_DEBOUNCE_MAX_MS: u64 = 800;
@@ -190,7 +191,7 @@ impl TranslationCoordinator {
         let parent = self.last_incomplete.take().filter(|p| {
             p.at.elapsed() <= CONTEXT_WINDOW
                 && p.words + child_words <= TRANSLATION_CHUNK_WORDS
-                && is_contextual_continuation_candidate(text)
+                && is_contextual_continuation_candidate_for_lang(text, &self.pair.source)
         });
 
         let (submit_text, context) = match parent {
@@ -211,7 +212,7 @@ impl TranslationCoordinator {
         };
         if self.enqueue_or_defer_final(caption_id, submit_text, pending, captions)
             && !joined
-            && is_incomplete_clause(text)
+            && is_incomplete_clause_for_lang(text, &self.pair.source)
         {
             // Only record incomplete clauses after standalone finals to cap chaining at 2 segments.
             self.last_incomplete = Some(IncompleteClause {
@@ -597,7 +598,7 @@ impl TranslationCoordinator {
     }
 
     fn update_last_incomplete(&mut self, caption_id: u64, text: &str, words: usize) {
-        if is_incomplete_clause(text) {
+        if is_incomplete_clause_for_lang(text, &self.pair.source) {
             self.last_incomplete = Some(IncompleteClause {
                 caption_id,
                 text: text.trim().to_owned(),
@@ -2809,5 +2810,47 @@ mod tests {
         assert!(coord.is_segment_active(2));
         assert!(coord.is_segment_active(20));
         assert!(!coord.is_segment_active(3));
+    }
+
+    #[test]
+    fn coordinator_applies_source_language_rules_for_contextual_join() {
+        let (queue, _updates_tx, jobs_rx) = TranslationQueue::test_channel();
+        let mut coord = TranslationCoordinator::new(queue, LanguagePair::new("de", "en"), false);
+        let mut captions = captions();
+
+        // German subordinator triggers contextual join when source == "de".
+        let (id1, seg1) = add_final(&mut captions, "weil der Server abgestürzt ist", 0, 1000);
+        coord.on_final(id1, &seg1.text, &mut captions, None, None);
+        assert!(matches!(
+            jobs_rx.try_recv(),
+            Ok(TranslationJob::Final { segment_id, text, .. })
+                if segment_id == id1 as i64 && text == "weil der Server abgestürzt ist"
+        ));
+
+        let (id2, seg2) = add_final(&mut captions, "haben wir ihn neu gestartet", 1000, 2000);
+        coord.on_final(id2, &seg2.text, &mut captions, None, None);
+        assert!(matches!(
+            jobs_rx.try_recv(),
+            Ok(TranslationJob::Final { segment_id, text, .. })
+                if segment_id == id2 as i64
+                    && text == "weil der Server abgestürzt ist, haben wir ihn neu gestartet"
+        ));
+
+        // Indonesian subordinator must NOT trigger join when source == "de".
+        let (id3, seg3) = add_final(&mut captions, "karena hujan turun deras", 2000, 3000);
+        coord.on_final(id3, &seg3.text, &mut captions, None, None);
+        assert!(matches!(
+            jobs_rx.try_recv(),
+            Ok(TranslationJob::Final { segment_id, text, .. })
+                if segment_id == id3 as i64 && text == "karena hujan turun deras"
+        ));
+
+        let (id4, seg4) = add_final(&mut captions, "wir bleiben heute zu Hause", 3000, 4000);
+        coord.on_final(id4, &seg4.text, &mut captions, None, None);
+        assert!(matches!(
+            jobs_rx.try_recv(),
+            Ok(TranslationJob::Final { segment_id, text, .. })
+                if segment_id == id4 as i64 && text == "wir bleiben heute zu Hause"
+        ));
     }
 }

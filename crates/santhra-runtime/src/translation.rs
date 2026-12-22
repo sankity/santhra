@@ -20,8 +20,10 @@ pub use scheduler::{
 };
 pub use segmenter::{
     TRANSLATION_CHUNK_WORDS, has_internal_clause_punct, is_contextual_continuation_candidate,
-    is_incomplete_clause, join_incomplete_clause, normalize_source_for_mt, normalize_translation,
-    segment_for_translation, split_contextual_translation, split_for_translation,
+    is_contextual_continuation_candidate_for_lang, is_incomplete_clause,
+    is_incomplete_clause_for_lang, join_incomplete_clause, normalize_source_for_mt,
+    normalize_translation, segment_for_translation, segment_for_translation_for_lang,
+    split_contextual_translation, split_for_translation, split_for_translation_for_lang,
 };
 pub use sidecar::SidecarProvider;
 
@@ -232,7 +234,10 @@ impl PreparedTranslationBatch {
             }
             let normalized = normalize_source_for_mt(&request.text);
             let start = chunks.len();
-            chunks.extend(segment_for_translation(&normalized));
+            chunks.extend(segment_for_translation_for_lang(
+                &normalized,
+                &request.pair.source,
+            ));
             slots.push(PreparedSlot::Chunks {
                 start,
                 len: chunks.len() - start,

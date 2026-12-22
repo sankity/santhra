@@ -74,8 +74,41 @@ pub fn engine_test() -> Result<String> {
     Ok(message)
 }
 
-/// Downloads the EN→ID CT2 model and translates one sentence through the
-/// in-process provider, proving CTranslate2 runs on device.
+/// Selects an installed `en→*` CT2 translation model for the smoke test,
+/// falling back to the first catalog `en→*` model if none is installed.
+fn select_smoke_translation_model_with(
+    mut is_installed: impl FnMut(&santhra_models::ModelEntry) -> bool,
+) -> Result<&'static santhra_models::ModelEntry> {
+    let mut fallback = None;
+    for entry in santhra_models::catalog() {
+        if entry.kind != santhra_models::ModelKind::Translation
+            || !matches!(
+                (entry.translation_source, entry.translation_target),
+                (Some("en"), Some(_))
+            )
+        {
+            continue;
+        }
+        if fallback.is_none() {
+            fallback = Some(entry);
+        }
+        if is_installed(entry) {
+            return Ok(entry);
+        }
+    }
+    fallback.ok_or_else(|| anyhow!("no en→* translation model in the catalog"))
+}
+
+#[cfg(target_os = "android")]
+fn select_smoke_translation_model() -> Result<&'static santhra_models::ModelEntry> {
+    select_smoke_translation_model_with(|entry| {
+        santhra_models::model_dir(entry.id)
+            .is_ok_and(|dir| santhra_models::files_present(entry, &dir))
+    })
+}
+
+/// Runs a smoke translation using an installed `en→*` CT2 model (or downloads
+/// the first catalog `en→*` model), proving CTranslate2 runs on device.
 #[cfg(target_os = "android")]
 fn translation_smoke() -> Result<String> {
     use santhra_runtime::translation::{
@@ -83,12 +116,17 @@ fn translation_smoke() -> Result<String> {
         TranslationRequest,
     };
 
-    let entry = santhra_models::entry("opus-mt-en-id-ct2-int8")
-        .ok_or_else(|| anyhow!("translation model missing from the catalog"))?;
-    let cancel = AtomicBool::new(false);
-    santhra_models::download::download_all(entry, &cancel, |_| {})?;
+    let entry = select_smoke_translation_model()?;
+    let (src, tgt) = match (entry.translation_source, entry.translation_target) {
+        (Some(src), Some(tgt)) => (src, tgt),
+        _ => bail!("translation model {} missing language pair", entry.id),
+    };
     let dir = santhra_models::model_dir(entry.id)?;
-    let pair = LanguagePair::new("en", "id");
+    if !santhra_models::files_present(entry, &dir) {
+        let cancel = AtomicBool::new(false);
+        santhra_models::download::download_all(entry, &cancel, |_| {})?;
+    }
+    let pair = LanguagePair::new(src, tgt);
     let metadata = TranslationModelMetadata {
         id: entry.id.to_owned(),
         pair: pair.clone(),
@@ -96,7 +134,8 @@ fn translation_smoke() -> Result<String> {
         license: entry.license.to_owned(),
         local_path: dir.clone(),
     };
-    let mut provider = Ct2Provider::new(metadata, &dir)?;
+    let mut provider =
+        Ct2Provider::new_with_options(metadata, &dir, 1, entry.translation_target_prefix)?;
     let result = provider.translate(&TranslationRequest {
         segment_id: 0,
         pair,
@@ -273,7 +312,7 @@ fn default_true() -> bool {
 pub struct AndroidSettings {
     #[serde(default = "default_schema_version")]
     pub schema_version: u32,
-    /// UI/spoken language: "en" or "id".
+    /// Spoken language Whisper code (e.g. "en", "id", "ja", "zh").
     pub language: String,
     pub model_id: String,
     pub vad_enabled: bool,
@@ -410,7 +449,9 @@ impl AndroidSettings {
         match self.translation_route() {
             Some(santhra_models::TranslationRoute::Direct(entry)) => entry.id,
             Some(santhra_models::TranslationRoute::Pivot { first, .. }) => first.id,
-            None => "opus-mt-en-id-ct2-int8",
+            None => select_smoke_translation_model_with(|_| false)
+                .map(|entry| entry.id)
+                .unwrap_or("opus-mt-en-id-ct2-int8"),
         }
     }
 
@@ -472,7 +513,7 @@ pub fn session_options(settings: &AndroidSettings) -> Result<santhra_runtime::Se
         save_transcripts: settings.save_transcripts,
         chunk_ms: 100,
         buffer_ms: 2500,
-        // SessionOptions language fields use short codes ("en"/"id") like the
+        // SessionOptions language fields use short Whisper codes (e.g. "en", "id", "ja") like the
         // desktop settings: translation pairs and Whisper both expect codes.
         language: Some(settings.language.clone()),
         detect_language: false,
@@ -847,5 +888,30 @@ translation_enabled = true
         assert!(rows.contains(&santhra_models::VAD_MODEL_ID), "{rows:?}");
         assert!(rows.contains(&"opus-mt-ja-en-ct2-int8"), "{rows:?}");
         assert!(rows.contains(&"opus-mt-en-id-ct2-int8"), "{rows:?}");
+    }
+
+    #[test]
+    fn select_smoke_translation_model_prefers_installed_en_source_and_falls_back() {
+        let installed_en_ja =
+            select_smoke_translation_model_with(|e| e.id == "opus-mt-en-ja-ct2-int8").unwrap();
+        assert_eq!(installed_en_ja.id, "opus-mt-en-ja-ct2-int8");
+
+        let expected_fallback = santhra_models::catalog()
+            .iter()
+            .find(|e| {
+                e.kind == santhra_models::ModelKind::Translation
+                    && matches!(
+                        (e.translation_source, e.translation_target),
+                        (Some("en"), Some(_))
+                    )
+            })
+            .unwrap();
+
+        let non_en_installed =
+            select_smoke_translation_model_with(|e| e.id == "opus-mt-ja-en-ct2-int8").unwrap();
+        assert_eq!(non_en_installed.id, expected_fallback.id);
+
+        let none_installed = select_smoke_translation_model_with(|_| false).unwrap();
+        assert_eq!(none_installed.id, expected_fallback.id);
     }
 }

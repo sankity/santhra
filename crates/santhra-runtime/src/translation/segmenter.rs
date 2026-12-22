@@ -10,79 +10,447 @@ const MAX_TOTAL_LENGTH_RATIO: f32 = 2.50;
 const OPENING_WRAP: &[char] = &['"', '\'', '“', '‘', '('];
 const CLOSING_WRAP: &[char] = &['"', '\'', '”', '’', ')'];
 const CLAUSE_TRIM_END: &[char] = &[
-    ',', '.', ';', ':', '!', '?', '—', '–', '"', '\'', '”', '’', ')',
+    ',', '.', ';', ':', '!', '?', '।', '—', '–', '"', '\'', '”', '’', ')',
 ];
 
-const SUBORDINATORS: &[&str] = &[
-    "because", "if", "although", "though", "when", "while", "before", "after", "since", "unless",
-    "until", "whereas", "karena", "jika", "kalau", "meskipun", "walaupun", "ketika", "saat",
-    "sebelum", "setelah", "selama", "kecuali",
-];
+struct LangRules {
+    subordinators: &'static [&'static str],
+    conjunctions: &'static [&'static str],
+    abbreviations: &'static [&'static str],
+    continuation_reject_openers: &'static [&'static str],
+    discourse_openers: &'static [(&'static str, &'static str)],
+    question_aux_openers: &'static [(&'static str, &'static [&'static str])],
+}
+
+const EMPTY_RULES: LangRules = LangRules {
+    subordinators: &[],
+    conjunctions: &[],
+    abbreviations: &[],
+    continuation_reject_openers: &[],
+    discourse_openers: &[],
+    question_aux_openers: &[],
+};
 
 const WHEN_AUXILIARIES: &[&str] = &[
     "did", "do", "does", "is", "are", "was", "were", "will", "would", "can", "could", "should",
     "shall", "has", "have", "had",
 ];
 
-const CONTINUATION_REJECT_OPENERS: &[&str] = &[
-    "what",
-    "who",
-    "where",
-    "why",
-    "how",
-    "apa",
-    "siapa",
-    "dimana",
-    "mengapa",
-    "kenapa",
-    "bagaimana",
-    "because",
-    "although",
-    "karena",
-    "meskipun",
-    "walaupun",
-];
+const EN_RULES: LangRules = LangRules {
+    subordinators: &[
+        "because", "if", "although", "though", "when", "while", "before", "after", "since",
+        "unless", "until", "whereas",
+    ],
+    conjunctions: &[
+        "and",
+        "but",
+        "or",
+        "so",
+        "because",
+        "although",
+        "though",
+        "while",
+        "when",
+        "where",
+        "if",
+        "unless",
+        "otherwise",
+        "however",
+        "then",
+        "that",
+        "which",
+    ],
+    abbreviations: &[
+        "dr.", "mr.", "mrs.", "ms.", "prof.", "sr.", "jr.", "st.", "vs.", "etc.", "e.g.", "i.e.",
+        "no.", "a.m.", "p.m.",
+    ],
+    continuation_reject_openers: &["what", "who", "where", "why", "how", "because", "although"],
+    discourse_openers: &[
+        ("after", "all"),
+        ("after", "that"),
+        ("before", "that"),
+        ("since", "then"),
+        ("if", "so"),
+        ("even", "so"),
+    ],
+    question_aux_openers: &[("when", WHEN_AUXILIARIES)],
+};
 
-const ABBREVIATIONS: &[&str] = &[
-    "dr.", "mr.", "mrs.", "ms.", "prof.", "sr.", "jr.", "st.", "vs.", "etc.", "e.g.", "i.e.",
-    "no.", "rp.", "a.m.", "p.m.",
-];
+const ID_RULES: LangRules = LangRules {
+    subordinators: &[
+        "karena", "jika", "kalau", "meskipun", "walaupun", "ketika", "saat", "sebelum", "setelah",
+        "selama", "kecuali",
+    ],
+    conjunctions: &[
+        "dan",
+        "tetapi",
+        "tapi",
+        "atau",
+        "karena",
+        "soalnya",
+        "meskipun",
+        "walaupun",
+        "ketika",
+        "saat",
+        "sementara",
+        "kalau",
+        "jika",
+        "sehingga",
+        "lalu",
+        "kemudian",
+    ],
+    abbreviations: &[
+        "dr.", "prof.", "rp.", "no.", "st.", "dsb.", "dll.", "dkk.", "yth.", "sdr.", "sdri.",
+    ],
+    continuation_reject_openers: &[
+        "apa",
+        "siapa",
+        "dimana",
+        "mengapa",
+        "kenapa",
+        "bagaimana",
+        "karena",
+        "meskipun",
+        "walaupun",
+    ],
+    discourse_openers: &[
+        ("karena", "itu"),
+        ("kalau", "begitu"),
+        ("setelah", "itu"),
+        ("sebelum", "itu"),
+        ("meskipun", "begitu"),
+        ("meskipun", "demikian"),
+        ("walaupun", "begitu"),
+        ("walaupun", "demikian"),
+    ],
+    question_aux_openers: &[],
+};
 
-const CONJUNCTIONS: &[&str] = &[
-    "and",
-    "but",
-    "or",
-    "so",
-    "because",
-    "although",
-    "though",
-    "while",
-    "when",
-    "where",
-    "if",
-    "unless",
-    "otherwise",
-    "however",
-    "then",
-    "that",
-    "which",
-    "dan",
-    "tetapi",
-    "tapi",
-    "atau",
-    "karena",
-    "soalnya",
-    "meskipun",
-    "walaupun",
-    "ketika",
-    "saat",
-    "sementara",
-    "kalau",
-    "jika",
-    "sehingga",
-    "lalu",
-    "kemudian",
-];
+const LEGACY_EN_ID_RULES: LangRules = LangRules {
+    subordinators: &[
+        "because", "if", "although", "though", "when", "while", "before", "after", "since",
+        "unless", "until", "whereas", "karena", "jika", "kalau", "meskipun", "walaupun", "ketika",
+        "saat", "sebelum", "setelah", "selama", "kecuali",
+    ],
+    conjunctions: &[
+        "and",
+        "but",
+        "or",
+        "so",
+        "because",
+        "although",
+        "though",
+        "while",
+        "when",
+        "where",
+        "if",
+        "unless",
+        "otherwise",
+        "however",
+        "then",
+        "that",
+        "which",
+        "dan",
+        "tetapi",
+        "tapi",
+        "atau",
+        "karena",
+        "soalnya",
+        "meskipun",
+        "walaupun",
+        "ketika",
+        "saat",
+        "sementara",
+        "kalau",
+        "jika",
+        "sehingga",
+        "lalu",
+        "kemudian",
+    ],
+    abbreviations: &[
+        "dr.", "mr.", "mrs.", "ms.", "prof.", "sr.", "jr.", "st.", "vs.", "etc.", "e.g.", "i.e.",
+        "no.", "rp.", "a.m.", "p.m.", "dsb.", "dll.", "dkk.", "yth.", "sdr.", "sdri.",
+    ],
+    continuation_reject_openers: &[
+        "what",
+        "who",
+        "where",
+        "why",
+        "how",
+        "apa",
+        "siapa",
+        "dimana",
+        "mengapa",
+        "kenapa",
+        "bagaimana",
+        "because",
+        "although",
+        "karena",
+        "meskipun",
+        "walaupun",
+    ],
+    discourse_openers: &[
+        ("after", "all"),
+        ("after", "that"),
+        ("before", "that"),
+        ("since", "then"),
+        ("if", "so"),
+        ("even", "so"),
+        ("karena", "itu"),
+        ("kalau", "begitu"),
+        ("setelah", "itu"),
+        ("sebelum", "itu"),
+        ("meskipun", "begitu"),
+        ("meskipun", "demikian"),
+        ("walaupun", "begitu"),
+        ("walaupun", "demikian"),
+    ],
+    question_aux_openers: &[("when", WHEN_AUXILIARIES)],
+};
+
+const ES_RULES: LangRules = LangRules {
+    subordinators: &[
+        "porque", "aunque", "cuando", "mientras", "antes", "después", "desde", "hasta", "si",
+        "salvo", "excepto",
+    ],
+    conjunctions: &[
+        "y", "e", "pero", "sino", "o", "u", "porque", "aunque", "mientras", "cuando", "donde",
+        "si", "entonces", "además", "luego", "que", "cual",
+    ],
+    // Intentionally excludes "no." because Spanish "no." ends sentences.
+    abbreviations: &[
+        "dr.", "dra.", "sr.", "sra.", "srta.", "prof.", "etc.", "ej.", "p.ej.", "núm.", "av.",
+        "vs.",
+    ],
+    continuation_reject_openers: &[
+        "qué", "quién", "quiénes", "dónde", "cuándo", "por", "cómo", "cuál", "porque", "aunque",
+    ],
+    discourse_openers: &[("después", "de"), ("antes", "de"), ("si", "no")],
+    question_aux_openers: &[],
+};
+
+const FR_RULES: LangRules = LangRules {
+    subordinators: &[
+        "parce", "puisque", "si", "quand", "lorsque", "pendant", "avant", "après", "depuis",
+        "quoique", "tandis", "sauf",
+    ],
+    // Intentionally excludes "or" to avoid ambiguity with English.
+    conjunctions: &[
+        "et",
+        "mais",
+        "ou",
+        "donc",
+        "car",
+        "parce",
+        "puisque",
+        "quand",
+        "lorsque",
+        "pendant",
+        "si",
+        "alors",
+        "ensuite",
+        "puis",
+        "cependant",
+        "toutefois",
+        "que",
+        "qui",
+    ],
+    abbreviations: &[
+        "m.", "mme.", "mlle.", "dr.", "prof.", "etc.", "ex.", "vs.", "st.", "av.",
+    ],
+    continuation_reject_openers: &[
+        "quoi", "qui", "où", "pourquoi", "comment", "quand", "quel", "quelle", "parce", "puisque",
+        "quoique",
+    ],
+    discourse_openers: &[
+        ("après", "tout"),
+        ("avant", "tout"),
+        ("depuis", "lors"),
+        ("quand", "même"),
+    ],
+    question_aux_openers: &[],
+};
+
+const DE_RULES: LangRules = LangRules {
+    subordinators: &[
+        "weil", "da", "wenn", "falls", "obwohl", "obgleich", "während", "bevor", "nachdem", "seit",
+        "seitdem", "bis", "sobald", "solange", "sofern", "außer",
+    ],
+    conjunctions: &[
+        "und", "aber", "oder", "denn", "sondern", "weil", "obwohl", "während", "wenn", "falls",
+        "bevor", "nachdem", "deshalb", "darum", "jedoch", "dann", "dass", "welche",
+    ],
+    abbreviations: &[
+        "dr.", "prof.", "hr.", "fr.", "usw.", "etc.", "z.b.", "bzw.", "d.h.", "ca.", "nr.", "str.",
+        "vs.",
+    ],
+    continuation_reject_openers: &[
+        "was", "wer", "wo", "warum", "wieso", "weshalb", "wie", "wann", "weil", "obwohl",
+    ],
+    discourse_openers: &[("seit", "dem"), ("wenn", "schon"), ("da", "her")],
+    question_aux_openers: &[],
+};
+
+const PT_RULES: LangRules = LangRules {
+    subordinators: &[
+        "porque", "se", "embora", "quando", "enquanto", "antes", "depois", "desde", "até", "caso",
+        "salvo", "exceto",
+    ],
+    conjunctions: &[
+        "e", "mas", "porém", "contudo", "ou", "porque", "pois", "embora", "enquanto", "quando",
+        "onde", "se", "então", "depois", "logo", "que", "qual",
+    ],
+    abbreviations: &[
+        "dr.", "dra.", "sr.", "sra.", "srta.", "prof.", "etc.", "ex.", "núm.", "av.", "vs.",
+    ],
+    continuation_reject_openers: &[
+        "quem", "onde", "quando", "como", "qual", "quais", "porque", "embora",
+    ],
+    discourse_openers: &[("depois", "disso"), ("antes", "disso"), ("se", "não")],
+    question_aux_openers: &[],
+};
+
+const RU_RULES: LangRules = LangRules {
+    subordinators: &[
+        "потому",
+        "если",
+        "хотя",
+        "когда",
+        "пока",
+        "перед",
+        "после",
+        "поскольку",
+        "чтобы",
+        "прежде",
+        "кроме",
+    ],
+    conjunctions: &[
+        "и",
+        "а",
+        "но",
+        "или",
+        "однако",
+        "потому",
+        "поскольку",
+        "хотя",
+        "когда",
+        "пока",
+        "если",
+        "тогда",
+        "потом",
+        "затем",
+        "поэтому",
+        "что",
+        "чтобы",
+        "который",
+    ],
+    abbreviations: &[
+        "г.",
+        "гг.",
+        "д.",
+        "др.",
+        "пр.",
+        "т.д.",
+        "т.п.",
+        "т.е.",
+        "проф.",
+        "ул.",
+        "стр.",
+        "руб.",
+    ],
+    continuation_reject_openers: &[
+        "что",
+        "кто",
+        "где",
+        "куда",
+        "откуда",
+        "почему",
+        "зачем",
+        "как",
+        "когда",
+        "какой",
+        "потому",
+        "хотя",
+    ],
+    discourse_openers: &[
+        ("после", "этого"),
+        ("перед", "этим"),
+        ("кроме", "того"),
+        ("если", "что"),
+    ],
+    question_aux_openers: &[],
+};
+
+const HI_RULES: LangRules = LangRules {
+    subordinators: &[
+        "क्योंकि",
+        "अगर",
+        "यदि",
+        "हालांकि",
+        "यद्यपि",
+        "जब",
+        "जबकि",
+        "जबतक",
+        "बल्कि",
+        "सिवाय",
+    ],
+    conjunctions: &[
+        "और",
+        "तथा",
+        "एवं",
+        "लेकिन",
+        "पर",
+        "परंतु",
+        "मगर",
+        "या",
+        "अथवा",
+        "क्योंकि",
+        "अगर",
+        "यदि",
+        "हालांकि",
+        "जब",
+        "जबकि",
+        "इसलिए",
+        "तो",
+        "फिर",
+        "कि",
+    ],
+    abbreviations: &["डॉ.", "प्रो.", "श्री.", "पं.", "इत्यादि.", "आदि."],
+    continuation_reject_openers: &[
+        "क्या",
+        "कौन",
+        "कहाँ",
+        "कहां",
+        "क्यों",
+        "कैसे",
+        "कब",
+        "क्योंकि",
+        "हालांकि",
+        "यद्यपि",
+    ],
+    discourse_openers: &[("अगर", "ऐसा"), ("यदि", "ऐसा")],
+    question_aux_openers: &[],
+};
+
+fn lang_rules(source_lang: &str) -> &'static LangRules {
+    let trimmed = source_lang.trim();
+    let base = trimmed
+        .split(['-', '_'])
+        .next()
+        .unwrap_or(trimmed)
+        .to_ascii_lowercase();
+    match base.as_str() {
+        "en" => &EN_RULES,
+        "id" => &ID_RULES,
+        "es" => &ES_RULES,
+        "fr" => &FR_RULES,
+        "de" => &DE_RULES,
+        "pt" => &PT_RULES,
+        "ru" => &RU_RULES,
+        "hi" => &HI_RULES,
+        _ => &EMPTY_RULES,
+    }
+}
 
 pub fn normalize_source_for_mt(text: &str) -> String {
     let word_count = text.split_whitespace().count();
@@ -103,10 +471,30 @@ pub fn normalize_source_for_mt(text: &str) -> String {
 }
 
 pub fn segment_for_translation(text: &str) -> Vec<String> {
-    split_for_translation(text, TRANSLATION_CHUNK_WORDS)
+    split_for_translation_with_rules(text, TRANSLATION_CHUNK_WORDS, &LEGACY_EN_ID_RULES)
+}
+
+pub fn segment_for_translation_for_lang(text: &str, source_lang: &str) -> Vec<String> {
+    split_for_translation_with_rules(text, TRANSLATION_CHUNK_WORDS, lang_rules(source_lang))
 }
 
 pub fn split_for_translation(text: &str, max_words: usize) -> Vec<String> {
+    split_for_translation_with_rules(text, max_words, &LEGACY_EN_ID_RULES)
+}
+
+pub fn split_for_translation_for_lang(
+    text: &str,
+    max_words: usize,
+    source_lang: &str,
+) -> Vec<String> {
+    split_for_translation_with_rules(text, max_words, lang_rules(source_lang))
+}
+
+fn split_for_translation_with_rules(
+    text: &str,
+    max_words: usize,
+    rules: &LangRules,
+) -> Vec<String> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return Vec::new();
@@ -124,12 +512,12 @@ pub fn split_for_translation(text: &str, max_words: usize) -> Vec<String> {
     }
     let mut start = 0;
     for idx in 0..words.len() {
-        if idx + 1 < words.len() && is_sentence_boundary(words[idx], words[idx + 1]) {
-            split_long_sentence(&words[start..=idx], max_words, &mut out);
+        if idx + 1 < words.len() && is_sentence_boundary(words[idx], words[idx + 1], rules) {
+            split_long_sentence(&words[start..=idx], max_words, rules, &mut out);
             start = idx + 1;
         }
     }
-    split_long_sentence(&words[start..], max_words, &mut out);
+    split_long_sentence(&words[start..], max_words, rules, &mut out);
     out
 }
 
@@ -162,6 +550,14 @@ pub fn has_internal_clause_punct(text: &str) -> bool {
 }
 
 pub fn is_incomplete_clause(text: &str) -> bool {
+    is_incomplete_clause_with_rules(text, &LEGACY_EN_ID_RULES)
+}
+
+pub fn is_incomplete_clause_for_lang(text: &str, source_lang: &str) -> bool {
+    is_incomplete_clause_with_rules(text, lang_rules(source_lang))
+}
+
+fn is_incomplete_clause_with_rules(text: &str, rules: &LangRules) -> bool {
     let trimmed = text.trim();
     if trimmed.is_empty() || has_internal_clause_punct(trimmed) {
         return false;
@@ -170,7 +566,7 @@ pub fn is_incomplete_clause(text: &str) -> bool {
         .trim_end_matches(CLOSING_WRAP)
         .chars()
         .last()
-        .is_some_and(|ch| matches!(ch, '.' | '?' | '!' | '…'))
+        .is_some_and(|ch| matches!(ch, '.' | '?' | '!' | '…' | '।'))
     {
         return false;
     }
@@ -179,10 +575,11 @@ pub fn is_incomplete_clause(text: &str) -> bool {
         return false;
     }
     let first = normalize_word(words[0]);
-    if SUBORDINATORS.contains(&first.as_str()) {
+    if rules.subordinators.contains(&first.as_str()) {
         let non_clause_opener = words.get(1).is_some_and(|w| {
             let second = normalize_word(w);
-            is_when_question(&first, &second) || is_discourse_opener(&first, &second)
+            is_question_aux_opener(rules, &first, &second)
+                || is_discourse_opener(rules, &first, &second)
         });
         if !non_clause_opener {
             return true;
@@ -193,6 +590,14 @@ pub fn is_incomplete_clause(text: &str) -> bool {
 }
 
 pub fn is_contextual_continuation_candidate(text: &str) -> bool {
+    is_contextual_continuation_candidate_with_rules(text, &LEGACY_EN_ID_RULES)
+}
+
+pub fn is_contextual_continuation_candidate_for_lang(text: &str, source_lang: &str) -> bool {
+    is_contextual_continuation_candidate_with_rules(text, lang_rules(source_lang))
+}
+
+fn is_contextual_continuation_candidate_with_rules(text: &str, rules: &LangRules) -> bool {
     let trimmed = text.trim();
     if trimmed.is_empty() || has_internal_clause_punct(trimmed) {
         return false;
@@ -205,7 +610,7 @@ pub fn is_contextual_continuation_candidate(text: &str) -> bool {
         return false;
     }
     let first = normalize_word(words[0]);
-    !CONTINUATION_REJECT_OPENERS.contains(&first.as_str())
+    !rules.continuation_reject_openers.contains(&first.as_str())
 }
 
 pub fn join_incomplete_clause(first: &str, second: &str) -> String {
@@ -280,25 +685,18 @@ pub fn split_contextual_translation(
     Some((left_text, right_text))
 }
 
-fn is_when_question(first: &str, second: &str) -> bool {
-    first == "when" && WHEN_AUXILIARIES.contains(&second)
+fn is_question_aux_opener(rules: &LangRules, first: &str, second: &str) -> bool {
+    rules
+        .question_aux_openers
+        .iter()
+        .any(|(opener, auxes)| *opener == first && auxes.contains(&second))
 }
 
-fn is_discourse_opener(first: &str, second: &str) -> bool {
-    matches!(
-        (first, second),
-        ("after", "all" | "that")
-            | ("before", "that")
-            | ("since", "then")
-            | ("if", "so")
-            | ("even", "so")
-            | ("karena", "itu")
-            | ("kalau", "begitu")
-            | ("setelah", "itu")
-            | ("sebelum", "itu")
-            | ("meskipun", "begitu" | "demikian")
-            | ("walaupun", "begitu" | "demikian")
-    )
+fn is_discourse_opener(rules: &LangRules, first: &str, second: &str) -> bool {
+    rules
+        .discourse_openers
+        .iter()
+        .any(|(a, b)| *a == first && *b == second)
 }
 
 fn has_at_least_two_alnum_words(words: &[&str]) -> bool {
@@ -315,22 +713,20 @@ fn normalize_word(word: &str) -> String {
         .to_lowercase()
 }
 
-fn is_sentence_boundary(word: &str, next: &str) -> bool {
+fn is_sentence_boundary(word: &str, next: &str, rules: &LangRules) -> bool {
     let stripped = word.trim_end_matches(CLOSING_WRAP);
     let Some(last) = stripped.chars().last() else {
         return false;
     };
     match last {
-        '?' | '!' => true,
+        '?' | '!' | '।' => true,
         '…' => starts_sentence(next),
         '.' => {
             if stripped.ends_with("..") {
                 return starts_sentence(next);
             }
-            let core = stripped
-                .trim_start_matches(OPENING_WRAP)
-                .to_ascii_lowercase();
-            !ABBREVIATIONS.contains(&core.as_str())
+            let core = stripped.trim_start_matches(OPENING_WRAP).to_lowercase();
+            !rules.abbreviations.contains(&core.as_str())
         }
         _ => false,
     }
@@ -343,9 +739,14 @@ fn starts_sentence(word: &str) -> bool {
         .is_some_and(|ch| ch.is_uppercase())
 }
 
-fn split_long_sentence(mut words: &[&str], max_words: usize, out: &mut Vec<String>) {
+fn split_long_sentence(
+    mut words: &[&str],
+    max_words: usize,
+    rules: &LangRules,
+    out: &mut Vec<String>,
+) {
     while words.len() > max_words {
-        let split_at = choose_split(words, max_words);
+        let split_at = choose_split(words, max_words, rules);
         out.push(words[..split_at].join(" "));
         words = &words[split_at..];
     }
@@ -354,7 +755,7 @@ fn split_long_sentence(mut words: &[&str], max_words: usize, out: &mut Vec<Strin
     }
 }
 
-fn choose_split(words: &[&str], max_words: usize) -> usize {
+fn choose_split(words: &[&str], max_words: usize, rules: &LangRules) -> usize {
     let len = words.len();
     let n_chunks = len.div_ceil(max_words);
     let balanced = len.div_ceil(n_chunks);
@@ -375,7 +776,7 @@ fn choose_split(words: &[&str], max_words: usize) -> usize {
     }
 
     let conj_lo = (max_words / 2).max(min_side).max(min_for_count);
-    if let Some(idx) = best_split(conj_lo, hi, target, |i| is_conjunction(words[i])) {
+    if let Some(idx) = best_split(conj_lo, hi, target, |i| is_conjunction(words[i], rules)) {
         return idx;
     }
 
@@ -510,12 +911,12 @@ fn split_long_cjk_sentence(chars: &[char], max_cjk_chars: usize, out: &mut Vec<S
     }
 }
 
-fn is_conjunction(word: &str) -> bool {
+fn is_conjunction(word: &str, rules: &LangRules) -> bool {
     let core = word
         .trim_start_matches(OPENING_WRAP)
         .trim_end_matches(CLAUSE_TRIM_END)
-        .to_ascii_lowercase();
-    CONJUNCTIONS.contains(&core.as_str())
+        .to_lowercase();
+    rules.conjunctions.contains(&core.as_str())
 }
 
 #[cfg(test)]
@@ -1243,5 +1644,234 @@ mod tests {
         assert_eq!(normalize_source_for_mt(zh), zh);
         assert_eq!(normalize_source_for_mt(ja), ja);
         assert_eq!(normalize_source_for_mt(hi), hi);
+    }
+
+    #[test]
+    fn splits_per_language_conjunctions_and_cjk_for_lang() {
+        let cases = [
+            (
+                "es",
+                "estamos revisando todos los registros del servidor principal ahora mismo porque necesitamos confirmar cada detalle técnico antes del cierre",
+                "porque ",
+            ),
+            (
+                "fr",
+                "nous vérifions tous les journaux du serveur principal maintenant parce qu'il faut confirmer chaque détail technique ce soir",
+                "parce ",
+            ),
+            (
+                "de",
+                "wir prüfen gerade alle protokolle auf dem zentralen server weil gestern nacht unerwartet ein kritischer fehler aufgetreten ist",
+                "weil ",
+            ),
+            (
+                "pt",
+                "nós revisamos todos os registros do servidor principal agora mesmo porque precisamos confirmar cada detalhe técnico antes da reunião",
+                "porque ",
+            ),
+            (
+                "ru",
+                "мы внимательно проверили все журналы основного сервера вчера вечером потому что нужно было быстро найти причину сбоя системы",
+                "потому ",
+            ),
+            (
+                "hi",
+                "हम लोग आज सुबह मुख्य सर्वर के सभी लॉग क्योंकि हमें कल रात हुई गंभीर तकनीकी खराबी जाननी थी",
+                "क्योंकि ",
+            ),
+        ];
+
+        for (lang, text, expected_prefix) in cases {
+            let chunks = split_for_translation_for_lang(text, 12, lang);
+            assert_eq!(chunks.len(), 2, "lang={lang} chunks={chunks:?}");
+            assert!(
+                chunks[1].starts_with(expected_prefix),
+                "lang={lang} expected second chunk to start with {expected_prefix:?}, got {:?}",
+                chunks[1]
+            );
+            assert_eq!(chunks.join(" "), text, "lang={lang}");
+        }
+
+        // Case-insensitive Cyrillic conjunction split via Unicode to_lowercase().
+        let ru_upper = "мы внимательно проверили все журналы основного сервера вчера вечером ПОТОМУ что нужно было быстро найти причину сбоя системы";
+        let ru_chunks = split_for_translation_for_lang(ru_upper, 12, "ru");
+        assert_eq!(ru_chunks.len(), 2);
+        assert!(ru_chunks[1].starts_with("ПОТОМУ "));
+
+        // CJK segmentation still works through _for_lang.
+        assert_eq!(
+            segment_for_translation_for_lang("你好世界。今天天气很好！", "zh-CN"),
+            vec!["你好世界。", "今天天气很好！"]
+        );
+        assert_eq!(
+            segment_for_translation_for_lang("こんにちは。元気ですか？", "ja_JP"),
+            vec!["こんにちは。", "元気ですか？"]
+        );
+    }
+
+    #[test]
+    fn preserves_per_language_abbreviations_and_handles_spanish_no_and_hindi_danda() {
+        for (lang, text) in [
+            ("de", "Das gilt z.B. für Dr. Müller."),
+            ("fr", "Mme. Laurent parle avec Dr. Bernard."),
+            ("es", "Srta. Gómez llegó temprano hoy."),
+            ("ru", "Мы купили книги, журналы и Т.Д. вчера."),
+            ("hi", "डॉ. शर्मा कल सुबह आएंगे।"),
+        ] {
+            assert_eq!(
+                segment_for_translation_for_lang(text, lang),
+                vec![text],
+                "lang={lang}"
+            );
+        }
+
+        // Spanish "no." ends sentences, whereas English "No." is an abbreviation.
+        assert_eq!(
+            segment_for_translation_for_lang("Dijo que no. Luego se fue.", "es"),
+            vec!["Dijo que no.", "Luego se fue."]
+        );
+        assert_eq!(
+            segment_for_translation_for_lang("Room No. 3 is open.", "en"),
+            vec!["Room No. 3 is open."]
+        );
+
+        // Hindi danda splits sentences and terminates incomplete clauses.
+        assert_eq!(
+            segment_for_translation_for_lang("क्योंकि बारिश हो रही थी। हम घर पर रहे।", "hi"),
+            vec!["क्योंकि बारिश हो रही थी।", "हम घर पर रहे।"]
+        );
+        assert!(!is_incomplete_clause_for_lang(
+            "क्योंकि बारिश हो रही थी।",
+            "hi"
+        ));
+        assert!(is_incomplete_clause_for_lang("क्योंकि बारिश हो रही थी", "hi"));
+    }
+
+    #[test]
+    fn per_language_incomplete_and_continuation_rules() {
+        for (name, rules) in [
+            ("es", &ES_RULES),
+            ("fr", &FR_RULES),
+            ("de", &DE_RULES),
+            ("pt", &PT_RULES),
+            ("ru", &RU_RULES),
+            ("hi", &HI_RULES),
+            ("id", &ID_RULES),
+        ] {
+            for &(first, _) in rules.discourse_openers {
+                assert!(
+                    rules.subordinators.contains(&first),
+                    "unreachable discourse_opener first={first:?} in {name}"
+                );
+            }
+        }
+
+        for (lang, incomplete, discourse, normal_cont, rejected_cont) in [
+            (
+                "es",
+                "porque el servidor se cayó",
+                "después de todo funcionó bien",
+                "lo reiniciamos de inmediato",
+                "qué pasó después ayer",
+            ),
+            (
+                "fr",
+                "parce que le serveur plante",
+                "après tout nous avons essayé",
+                "nous avons redémarré vite",
+                "pourquoi le serveur plante",
+            ),
+            (
+                "de",
+                "weil der Server abgestürzt ist",
+                "seit dem Tag läuft alles",
+                "haben wir ihn neu gestartet",
+                "warum der Server abstürzte",
+            ),
+            (
+                "pt",
+                "porque o servidor caiu agora",
+                "depois disso reiniciamos tudo",
+                "reiniciamos o serviço rápido",
+                "onde está o registro",
+            ),
+            (
+                "ru",
+                "потому что сервер внезапно упал",
+                "после этого всё заработало",
+                "мы сразу перезапустили службу",
+                "почему сервер внезапно упал",
+            ),
+            (
+                "hi",
+                "क्योंकि सर्वर अचानक बंद हुआ",
+                "अगर ऐसा है तो ठीक",
+                "हमने सेवा तुरंत चालू की",
+                "क्या यह सेवा चालू हुई",
+            ),
+        ] {
+            let first = normalize_word(discourse.split_whitespace().next().unwrap());
+            assert!(
+                lang_rules(lang).subordinators.contains(&first.as_str()),
+                "discourse test for lang={lang} must start with a subordinator: {discourse:?}"
+            );
+            assert!(
+                is_incomplete_clause_for_lang(incomplete, lang),
+                "expected incomplete for lang={lang}: {incomplete:?}"
+            );
+            assert!(
+                !is_incomplete_clause_for_lang(discourse, lang),
+                "expected discourse opener rejected for lang={lang}: {discourse:?}"
+            );
+            assert!(
+                is_contextual_continuation_candidate_for_lang(normal_cont, lang),
+                "expected continuation accepted for lang={lang}: {normal_cont:?}"
+            );
+            assert!(
+                !is_contextual_continuation_candidate_for_lang(rejected_cont, lang),
+                "expected continuation rejected for lang={lang}: {rejected_cont:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn isolates_rules_across_languages_and_normalizes_locale_tags() {
+        // French "or" must not trigger English conjunction split.
+        let or_text = "alpha beta gamma delta epsilon zeta eta or theta iota kappa lambda mu nu xi omicron pi rho";
+        let fr_chunks = split_for_translation_for_lang(or_text, 12, "fr");
+        assert_eq!(fr_chunks.len(), 2);
+        assert!(
+            !fr_chunks[1].starts_with("or "),
+            "unexpected EN 'or' split in fr: {fr_chunks:?}"
+        );
+        let en_chunks = split_for_translation_for_lang(or_text, 12, "en-US");
+        assert_eq!(en_chunks.len(), 2);
+        assert!(en_chunks[1].starts_with("or "));
+
+        // Subordinators do not leak across languages.
+        assert!(!is_incomplete_clause_for_lang(
+            "because the server crashed",
+            "es"
+        ));
+        assert!(!is_incomplete_clause_for_lang(
+            "because the server crashed",
+            "fr"
+        ));
+        assert!(!is_incomplete_clause_for_lang(
+            "karena hujan turun deras",
+            "en"
+        ));
+        assert!(is_incomplete_clause_for_lang(
+            "because the server crashed",
+            "EN_gb"
+        ));
+        assert!(is_incomplete_clause_for_lang(
+            "karena hujan turun deras",
+            "id-ID"
+        ));
+        assert!(!is_incomplete_clause_for_lang(
+            "because the server crashed",
+            "zh"
+        ));
     }
 }
